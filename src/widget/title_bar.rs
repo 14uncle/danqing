@@ -39,6 +39,9 @@ pub enum LogoKind {
     /// 落版：玉色描边竖版纸张 (玻璃白内填, 与日志的横向视窗一眼区分) +
     /// 纸内三条排版行 + 右下角一枚朱砂印章 (白文) = 定稿盖印。
     Luoban,
+    /// 围炉：玉色火塘圆框 + 玻璃白内填 + 三块围坐玉件 + 中心朱砂火点
+    /// (一个烧着火、三面围坐的炉膛; 朱砂只做这一处点睛)。
+    Weilu,
 }
 
 /// 标题栏按钮布局样式。
@@ -1134,6 +1137,45 @@ impl Widget for TitleBar {
                     Rect::from_xywh(x + d(176.0), y + d(92.0), d(44.0), d(42.0)),
                     self.logo_dot_color,
                     d(6.0),
+                );
+            }
+            LogoKind::Weilu => {
+                // ── 围炉：火塘 + 三块围坐玉件 + 朱砂火点 ──
+                // 圆框火塘 (玉色) + 玻璃白内填; 三件围坐品按三角分布;
+                // 火点在几何中心, 是全家唯一「中心朱砂」的变体。
+                let x = logo_rect.origin.x;
+                let y = logo_rect.origin.y;
+                let s = logo_size;
+                let px = |v: f32| x + s * (v / 256.0);
+                let py = |v: f32| y + s * (v / 256.0);
+                let u = |v: f32| s * (v / 256.0);
+
+                // 火塘外框: 玉色近圆 (SVG 24,24,208,208)。
+                rects.push_rect(
+                    Rect::from_xywh(px(24.0), py(24.0), u(208.0), u(208.0)),
+                    BRAND_JADE,
+                    u(56.0),
+                );
+                // 玻璃白内填 (inset 20/256), 形成描边环。
+                rects.push_rect(
+                    Rect::from_xywh(px(44.0), py(44.0), u(168.0), u(168.0)),
+                    LOGO_GLASS_FILL,
+                    u(36.0),
+                );
+                // 三块围坐玉件 (36×36): 顶部与左右下各一, 围绕中心火点。
+                let seats = [(110.0, 52.0), (62.0, 146.0), (158.0, 146.0)];
+                for (sx, sy) in seats {
+                    rects.push_rect(
+                        Rect::from_xywh(px(sx), py(sy), u(36.0), u(36.0)),
+                        BRAND_JADE,
+                        u(12.0),
+                    );
+                }
+                // 朱砂火点: 唯一朱砂, 正中心。
+                rects.push_rect(
+                    Rect::from_xywh(px(106.0), py(106.0), u(44.0), u(44.0)),
+                    self.logo_dot_color,
+                    u(22.0),
                 );
             }
             LogoKind::Luoban => {
@@ -2431,5 +2473,81 @@ mod tests {
         let seal_white = rgba_of(LOGO_SEAL_FILL);
         let whites = items.iter().filter(|(c, _)| *c == seal_white).count();
         assert_eq!(whites, 1, "印章白文内块应恰一块");
+    }
+
+    /// 围炉 logo 几何锁: 玉色火塘圆框 + 玻璃白内填 + 三块围坐玉件 +
+    /// 中心朱砂火点 (256 设计空间; 朱砂是全 logo 唯一且居中)。
+    #[test]
+    fn weilu_logo_paints_hearth_seats_and_fire() {
+        let mut bar = TitleBar::themed(&LightTheme, "围炉").logo_kind(LogoKind::Weilu);
+        assert_eq!(bar.logo_variant(), LogoKind::Weilu);
+        let area = title_bar_area();
+        let mut texts = TextBatch::new();
+        bar.layout(Constraints::tight(area.size), &mut texts);
+
+        let mut rects = RectBatch::new();
+        texts.clear();
+        bar.paint(area, &mut rects, &mut texts);
+
+        let logo_r = bar.logo_rect(area);
+        let s = logo_r.size.width;
+        let close = |a: f32, b: f32| (a - b).abs() < s / 256.0 * 0.5;
+        let px = |v: f32| logo_r.origin.x + s * (v / 256.0);
+        let py = |v: f32| logo_r.origin.y + s * (v / 256.0);
+
+        let jade = rgba_of(BRAND_JADE);
+        let cin = rgba_of(BRAND_CINNABAR);
+        let items: Vec<_> = rects
+            .instance_rects()
+            .iter()
+            .zip(rects.instance_colors())
+            .map(|(r, c)| (c, *r))
+            .collect();
+
+        // 玉色件: 1 个火塘框 (208) + 3 块围坐玉件 (36) = 4。
+        let jades: Vec<_> = items
+            .iter()
+            .filter(|(c, _)| *c == jade)
+            .map(|(_, r)| *r)
+            .collect();
+        assert_eq!(jades.len(), 4, "玉色件应恰四块 (框+三座): {jades:?}");
+        assert!(
+            jades
+                .iter()
+                .any(|r| close(r.size.width, s * (208.0 / 256.0))),
+            "须有 208/256 的火塘外框"
+        );
+        let seats: Vec<_> = jades
+            .iter()
+            .filter(|r| close(r.size.width, s * (36.0 / 256.0)))
+            .collect();
+        assert_eq!(seats.len(), 3, "围坐玉件应恰三块: {seats:?}");
+        assert!(
+            seats
+                .iter()
+                .any(|r| close(r.origin.x, px(110.0)) && close(r.origin.y, py(52.0))),
+            "顶部围坐件应在 (110,52)/256"
+        );
+
+        // 玻璃白内填: 恰一块, inset 20/256。
+        let glass = rgba_of(LOGO_GLASS_FILL);
+        let fills: Vec<_> = items
+            .iter()
+            .filter(|(c, _)| *c == glass)
+            .map(|(_, r)| *r)
+            .collect();
+        assert_eq!(fills.len(), 1, "玻璃内填应恰一块: {fills:?}");
+        assert!(close(fills[0].origin.x, px(44.0)) && close(fills[0].origin.y, py(44.0)));
+
+        // 朱砂火点: 唯一, 几何居中 (106,106,44,44)。
+        let fires: Vec<_> = items
+            .iter()
+            .filter(|(c, _)| *c == cin)
+            .map(|(_, r)| *r)
+            .collect();
+        assert_eq!(fires.len(), 1, "朱砂火点应恰一处: {fires:?}");
+        assert!(close(fires[0].origin.x, px(106.0)) && close(fires[0].origin.y, py(106.0)));
+        let center = fires[0].origin.x + fires[0].size.width / 2.0;
+        assert!(close(center, px(128.0)), "火点须在 logo 中心");
     }
 }

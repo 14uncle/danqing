@@ -598,6 +598,18 @@ fn input_row(t: &LightTheme) -> impl Widget + 'static {
         )
 }
 
+/// 自动换行文本：窄宽容器内按字断行（聊天正文同款能力）。
+fn wrap_row(t: &LightTheme) -> impl Widget + 'static {
+    UiBox::new(Color::TRANSPARENT)
+        .width(280.0)
+        .child(
+            Text::new("围炉夜话：这段文字在 280 像素宽度内自动换行。\n显式换行也会生效；不调用 .wrap() 时仍是单行控件。")
+                .wrap()
+                .font_size(t.font_size_body())
+                .color(t.text_primary()),
+        )
+}
+
 /// 图标输入区:IconInput + 实时回显 + 图标点击搜索。
 fn icon_input_row(t: &LightTheme) -> impl Widget + 'static {
     Row::new()
@@ -1094,12 +1106,14 @@ fn page_base(t: &LightTheme) -> impl Widget + 'static {
             .child(card(
                 t,
                 "TitleBar 内嵌输入槽",
-                TitleBar::themed(t, "搜索/过滤进标题栏").embed(
-                    TextInput::themed(t)
-                        .font_size(t.font_size_body())
-                        .chromeless()
-                        .placeholder("在标题栏内输入...", t.text_secondary()),
-                ),
+                TitleBar::themed(t, "围炉 logo · 内嵌输入槽")
+                    .logo_kind(danqing::widget::LogoKind::Weilu)
+                    .embed(
+                        TextInput::themed(t)
+                            .font_size(t.font_size_body())
+                            .chromeless()
+                            .placeholder("在标题栏内输入...", t.text_secondary()),
+                    ),
             )),
     )
 }
@@ -1596,6 +1610,7 @@ fn page_form(t: &LightTheme) -> impl Widget + 'static {
             .gap(t.spacing_lg())
             .cross_stretch()
             .child(card(t, "单行输入", input_row(t)))
+            .child(card(t, "自动换行文本", wrap_row(t)))
             .child(card(t, "图标输入", icon_input_row(t)))
             .child(card(t, "多行输入", textarea_card(t)))
             .child(card(t, "下拉选择器", dropdown_card(t)))

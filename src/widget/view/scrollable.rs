@@ -34,6 +34,9 @@ const MAX_CONTENT_SIZE: f32 = 1_000_000.0;
 /// 语义见 [`Scrollable::bind_visible`]。
 type VisibleBinding = Box<dyn Fn(&dyn std::any::Any) -> (u64, f32, f32)>;
 
+/// 跟随底部绑定闭包: 每帧从应用状态读取 revision。
+type FollowBinding = Box<dyn Fn(&dyn std::any::Any) -> u64>;
+
 /// 主题绑定：每帧从应用状态产出随主题流动的颜色。
 type ThemeBinding = Box<dyn Fn(&dyn std::any::Any) -> ScrollableColors>;
 
@@ -84,6 +87,12 @@ pub struct Scrollable {
     theme_binding: Option<ThemeBinding>,
     /// 已应用的绑定 revision; 仅在 revision 变化时纠偏, 滚轮自由。
     applied_rev: u64,
+    /// 跟随底部绑定闭包：每帧读取 revision (如聊天消息版本)。
+    follow_binding: Option<FollowBinding>,
+    /// 已应用的跟随 revision; 仅在变化时吸附。
+    follow_rev: u64,
+    /// 本帧是否需要吸附到底部（在 layout 拿到内容高度后执行）。
+    follow_pending: bool,
 }
 
 impl Scrollable {
@@ -110,6 +119,9 @@ impl Scrollable {
             visible_binding: None,
             theme_binding: None,
             applied_rev: 0,
+            follow_binding: None,
+            follow_rev: 0,
+            follow_pending: false,
         }
     }
 
@@ -127,6 +139,22 @@ impl Scrollable {
                 .downcast_ref::<S>()
                 .expect("Scrollable 主题绑定的状态类型不匹配");
             ScrollableColors::from_theme(&f(state))
+        }));
+        self
+    }
+
+    /// 绑定「跟随底部」：revision 变化时把纵向偏移吸到底部。
+    ///
+    /// 与 [`Self::bind_visible`] 同构（状态驱动、每帧读取），但吸附在
+    /// **layout 之后**执行——新内容的尺寸只有布局完才知道。revision 不变时
+    /// 不打扰用户滚动；内容不足一屏时偏移钳为 0。
+    ///
+    /// 典型用法：聊天正文外层绑定 `app.chat_rev`，新消息到达即跟随。
+    pub fn bind_follow_bottom<S: 'static>(mut self, f: impl Fn(&S) -> u64 + 'static) -> Self {
+        self.follow_binding = Some(Box::new(move |state: &dyn std::any::Any| {
+            f(state
+                .downcast_ref::<S>()
+                .expect("Scrollable 跟随底部绑定的状态类型不匹配"))
         }));
         self
     }
@@ -318,6 +346,13 @@ impl Widget for Scrollable {
             self.thumb_color = c.thumb_color;
         }
         self.child.sync(state);
+        if let Some(binding) = &self.follow_binding {
+            let rev = binding(state);
+            if rev != self.follow_rev {
+                self.follow_rev = rev;
+                self.follow_pending = true;
+            }
+        }
         if let Some(binding) = &self.visible_binding {
             let (rev, top, height) = binding(state);
             // 视口未就绪 (首帧 sync 在 layout 前, viewport 仍为 ZERO) 时不消费
@@ -337,6 +372,11 @@ impl Widget for Scrollable {
     fn layout(&mut self, constraints: Constraints, texts: &mut TextBatch) -> Size {
         self.viewport_size = constraints.max();
         self.child_size = self.child.layout(self.child_constraints(), texts);
+        // 跟随底部：内容高度已定, 此刻吸附才是真正的最底部 (sync 时尺寸还旧)。
+        if self.follow_pending {
+            self.follow_pending = false;
+            self.scroll_offset.y = self.max_offset().y;
+        }
         // 子组件可能比视口小;滚动偏移需要重新限幅。
         self.clamp_offset();
         self.area.set(Rect::new(Point::ZERO, self.viewport_size));
@@ -552,6 +592,49 @@ mod tests {
         scroll.sync(&State { rev: 1, top: 800.0 });
         assert!((scroll.scroll_offset.y - 750.0).abs() < f32::EPSILON);
         assert_eq!(scroll.applied_rev, 1);
+    }
+
+    #[test]
+    fn bind_follow_bottom_jumps_on_revision_and_keeps_manual_scroll() {
+        struct State {
+            rev: u64,
+        }
+        let mut texts = TextBatch::new();
+        let mut scroll = Scrollable::new(UiBox::new(Color::BLACK).size(100.0, 1000.0))
+            .bind_follow_bottom(|s: &State| s.rev);
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        assert!(scroll.scroll_offset.y.abs() < f32::EPSILON);
+
+        // revision 变化: 下一帧 layout 完成后吸到底部 (1000 - 100 = 900)。
+        scroll.sync(&State { rev: 1 });
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        assert!((scroll.scroll_offset.y - 900.0).abs() < f32::EPSILON);
+
+        // revision 不变: 用户滚回顶部后不得被拉回 (滚轮自由)。
+        scroll.handle_wheel((0.0, 900.0 / 25.0));
+        scroll.sync(&State { rev: 1 });
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        assert!(scroll.scroll_offset.y.abs() < f32::EPSILON);
+
+        // 新 revision: 再次吸附。
+        scroll.sync(&State { rev: 2 });
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        assert!((scroll.scroll_offset.y - 900.0).abs() < f32::EPSILON);
+    }
+
+    /// 内容不足一屏时跟随底部不得产生负偏移。
+    #[test]
+    fn bind_follow_bottom_clamps_short_content_to_zero() {
+        struct State {
+            rev: u64,
+        }
+        let mut texts = TextBatch::new();
+        let mut scroll = Scrollable::new(UiBox::new(Color::BLACK).size(100.0, 50.0))
+            .bind_follow_bottom(|s: &State| s.rev);
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        scroll.sync(&State { rev: 1 });
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        assert!(scroll.scroll_offset.y.abs() < f32::EPSILON);
     }
 
     /// 子组件在子坐标系底部推图像; 视口高 100。

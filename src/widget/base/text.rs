@@ -6,6 +6,7 @@
 use std::any::Any;
 
 use crate::render::{RectBatch, TextBatch};
+use crate::text::break_lines;
 use crate::widget::Widget;
 use crate::{Color, Constraints, LightTheme, Rect, Size, Theme};
 
@@ -26,6 +27,8 @@ pub struct Text {
     color_binding: Option<ColorBinding>,
     font_size: u16,
     color: Color,
+    /// 是否按约束宽度自动换行 (默认单行，行为不变)。
+    wrap: bool,
 }
 
 impl Text {
@@ -37,6 +40,7 @@ impl Text {
             color_binding: None,
             font_size: LightTheme.font_size_body(),
             color: Color::BLACK,
+            wrap: false,
         }
     }
 
@@ -50,6 +54,15 @@ impl Text {
             f(state)
         }));
         text
+    }
+
+    /// 开启按约束宽度自动换行。
+    ///
+    /// 默认关闭（单行、按内容测宽）。开启后宽度取约束上限，复用
+    /// [`crate::text::break_lines`] 断行（`\n` 强制换行），高度 = 行数 × 行高。
+    pub fn wrap(mut self) -> Self {
+        self.wrap = true;
+        self
     }
 
     /// 设置字号 (逻辑像素)。
@@ -89,13 +102,44 @@ impl Widget for Text {
     }
 
     fn layout(&mut self, constraints: Constraints, texts: &mut TextBatch) -> Size {
+        let line_height = texts.line_height(f32::from(self.font_size));
+        if self.wrap {
+            // 换行宽度取约束上限；上限不可得时退回内容宽度（不换行）。
+            let width = if constraints.max_width.is_finite() {
+                constraints.max_width
+            } else {
+                texts.measure(&self.content, self.font_size)
+            };
+            let lines = break_lines(&self.content, width, &mut |ch| {
+                texts.measure(&ch.to_string(), self.font_size)
+            });
+            return constraints.constrain(Size::new(width, line_height * lines.len() as f32));
+        }
         let width = texts.measure(&self.content, self.font_size);
-        let height = texts.line_height(f32::from(self.font_size));
-        constraints.constrain(Size::new(width, height))
+        constraints.constrain(Size::new(width, line_height))
     }
 
     fn paint(&self, area: Rect, _rects: &mut RectBatch, texts: &mut TextBatch) {
-        let baseline = area.origin.y + texts.ascent(f32::from(self.font_size));
+        let font = f32::from(self.font_size);
+        if self.wrap {
+            let lines = break_lines(&self.content, area.size.width, &mut |ch| {
+                texts.measure(&ch.to_string(), self.font_size)
+            });
+            let line_height = texts.line_height(font);
+            let ascent = texts.ascent(font);
+            for (index, line) in lines.iter().enumerate() {
+                let segment = char_slice(&self.content, line.start, line.end);
+                texts.push_text(
+                    segment,
+                    area.origin.x,
+                    area.origin.y + ascent + index as f32 * line_height,
+                    self.font_size,
+                    self.color,
+                );
+            }
+            return;
+        }
+        let baseline = area.origin.y + texts.ascent(font);
 
         // 检测 "..." 并拆分渲染：前段 baseline 不变，省略号底边对齐
         if let Some(prefix) = self.content.strip_suffix("...") {
@@ -126,6 +170,21 @@ impl Widget for Text {
             );
         }
     }
+}
+
+/// 按字符下标切子串（`break_lines` 返回的是字符索引，不是字节偏移）。
+fn char_slice(text: &str, start: usize, end: usize) -> &str {
+    let start_byte = text
+        .char_indices()
+        .nth(start)
+        .map(|(index, _)| index)
+        .unwrap_or(text.len());
+    let end_byte = text
+        .char_indices()
+        .nth(end)
+        .map(|(index, _)| index)
+        .unwrap_or(text.len());
+    text.get(start_byte..end_byte).unwrap_or("")
 }
 
 #[cfg(test)]
@@ -174,6 +233,60 @@ mod tests {
         text.paint(area, &mut RectBatch::new(), &mut texts);
         assert!(!texts.is_empty(), "应有字形输出");
         // strip_suffix("...") 应返回 Some("清空"), 走拆分渲染分支
+    }
+
+    #[test]
+    fn wrap_splits_long_line_by_width() {
+        let mut texts = TextBatch::new();
+        let mut text = Text::new("你好世界").wrap();
+        let char_w = texts.measure("你", text.font_size);
+        let max_width = char_w * 2.0 + char_w * 0.25;
+        let line_h = texts.line_height(f32::from(text.font_size));
+        let size = text.layout(Constraints::loose(Size::new(max_width, 1000.0)), &mut texts);
+        assert!(
+            size.height > line_h * 1.5,
+            "四个全角字符在 2 字宽约束下应断成两行, 实得高度 {}",
+            size.height
+        );
+    }
+
+    #[test]
+    fn wrap_honors_explicit_newline() {
+        let mut texts = TextBatch::new();
+        let mut text = Text::new("甲\n乙").wrap();
+        let line_h = texts.line_height(f32::from(text.font_size));
+        let size = text.layout(Constraints::loose(Size::new(500.0, 1000.0)), &mut texts);
+        assert!(
+            (size.height - line_h * 2.0).abs() < 0.5,
+            "显式换行应产生两行高度, 实得 {}",
+            size.height
+        );
+    }
+
+    #[test]
+    fn wrap_empty_content_is_one_line() {
+        let mut texts = TextBatch::new();
+        let mut text = Text::new("").wrap();
+        let line_h = texts.line_height(f32::from(text.font_size));
+        let size = text.layout(Constraints::loose(Size::new(200.0, 1000.0)), &mut texts);
+        assert!(
+            (size.height - line_h).abs() < 0.5,
+            "空内容应占一行高度, 实得 {}",
+            size.height
+        );
+    }
+
+    #[test]
+    fn wrap_off_keeps_single_line_height() {
+        let mut texts = TextBatch::new();
+        let mut text = Text::new("你好世界");
+        let line_h = texts.line_height(f32::from(text.font_size));
+        let size = text.layout(Constraints::loose(Size::new(20.0, 1000.0)), &mut texts);
+        assert!(
+            size.height <= line_h * 1.05,
+            "默认单行控件不得因窄约束自行增高, 实得 {}",
+            size.height
+        );
     }
 
     #[test]
