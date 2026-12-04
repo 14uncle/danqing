@@ -288,8 +288,13 @@ impl Tabs {
     }
 
     /// 钳制 active 到合法范围。
+    ///
+    /// 界以 `labels` 为准而不是 `children`: 产品可以把 `Tabs` 当**纯页签条**用
+    /// (标题栏导航, 面板交给 `MultiPanel` 保活), 此时 children 为空但页签照常
+    /// 存在。按 children 判界会把 active 每帧打回 0 —— 点击后消息照发 (页面切了),
+    /// 选中态却永远停在第 0 个 (2026-12-04 围炉实机 bug)。
     fn clamp_active(&mut self) {
-        let len = self.children.len();
+        let len = self.labels.len();
         if len == 0 {
             self.active = 0;
         } else if self.active >= len {
@@ -892,6 +897,41 @@ mod tests {
         };
         let _ = tabs.event(&panel_click, Rect::new(Point::ZERO, size), &mut msgs);
         assert_eq!(tabs.active, 1, "面板区域点击不应改变 active");
+    }
+
+    /// 纯页签条 (无面板子组件) 的选中态语义: 点击后 active 跟手, sync 也不会
+    /// 被钳回 0。回归 2026-12-04 围炉实机 bug —— `clamp_active` 按 children 判界,
+    /// 空 children 每帧把 active 重置为 0, 页面切了而高亮不动。
+    /// A/B: 把判界改回 children.len() 须精确红。
+    #[test]
+    fn bar_only_tabs_keep_selection_after_click_and_sync() {
+        let mut tabs = Tabs::default()
+            .tab("聊天")
+            .tab("台账")
+            .tab("复盘")
+            .tab("设置")
+            .bind(|s: &State| s.active)
+            .on_change(|idx| idx);
+        let mut texts = TextBatch::default();
+        tabs.sync(&State { active: 0 });
+        let size = tabs.layout(loose(), &mut texts);
+
+        let hit = tabs.hit_rects[2];
+        let click = Event::MouseInput {
+            button: MouseButton::Left,
+            pressed: true,
+            position: Point::new(hit.origin.x + hit.size.width / 2.0, hit.size.height / 2.0),
+        };
+        let mut msgs = MsgQueue::new();
+        tabs.event(&click, Rect::new(Point::ZERO, size), &mut msgs);
+
+        assert_eq!(tabs.active, 2, "点击后选中态必须落到被点的页签上");
+        assert_eq!(msgs.len(), 1, "切换消息照发");
+        assert_eq!(*msgs[0].downcast_ref::<usize>().unwrap(), 2);
+
+        // 应用状态跟进后 sync 不得把 active 钳回 0。
+        tabs.sync(&State { active: 2 });
+        assert_eq!(tabs.active, 2, "纯页签条 sync 后选中态保持");
     }
 
     #[test]
