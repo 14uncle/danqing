@@ -147,6 +147,9 @@ const BADGE_DOT_GAP: f32 = 2.0;
 const HOVER_FILL_PAD_X: f32 = 2.0;
 /// hover 底色的上下内缩 (不贴页签栏上下边)。
 const HOVER_FILL_PAD_Y: f32 = 4.0;
+/// hover 底色整体下移量: 文字基线走标题口径后比页签几何中心低约半个 descent,
+/// 底色跟着下移保持视觉居中 (2026-12-04 用户目视)。
+const HOVER_FILL_SHIFT_Y: f32 = 2.0;
 /// 角标绑定下标上限 (笔误防线): 超出视为 builder 打错 —— 拒绝预约, 防天文下标
 /// (如 `usize::MAX`) 把 `badge_bindings` 撑爆。真实页签数远低于此。
 const BADGE_BIND_MAX_INDEX: usize = 64;
@@ -535,7 +538,7 @@ impl Widget for Tabs {
                     rects.push_rect(
                         Rect::from_xywh(
                             area.origin.x + hit.origin.x + HOVER_FILL_PAD_X,
-                            area.origin.y + hit.origin.y + HOVER_FILL_PAD_Y,
+                            area.origin.y + hit.origin.y + HOVER_FILL_PAD_Y + HOVER_FILL_SHIFT_Y,
                             (hit.size.width - HOVER_FILL_PAD_X * 2.0).max(0.0),
                             (hit.size.height - HOVER_FILL_PAD_Y * 2.0).max(0.0),
                         ),
