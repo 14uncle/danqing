@@ -1961,8 +1961,9 @@ mod tests {
             (left + right) / 2.0
         );
         assert!(
-            embed.size.width <= right - left,
-            "槽宽取子节点自然宽, 不得越出余宽"
+            embed.size.width < (right - left) - 1.0,
+            "槽宽必须取子节点自然宽、明显窄于余宽 —— 退化成整槽宽时中心同样落在中点, \
+             只断言居中测不出实现坏掉 (变异探针实测)"
         );
     }
 
