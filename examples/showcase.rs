@@ -1656,6 +1656,7 @@ fn page_view(t: &LightTheme) -> impl Widget + 'static {
 /// Tabs 演示：三个 tab 切换不同内容。
 fn tabs_card(t: &LightTheme) -> impl Widget + 'static {
     Tabs::new(t)
+        .hover_highlight()
         .tab("概览")
         .tab("设置")
         .tab("关于")

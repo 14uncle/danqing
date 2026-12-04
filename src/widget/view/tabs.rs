@@ -43,6 +43,8 @@ struct TabColors {
     inactive: Color,
     indicator: Color,
     hover: Color,
+    /// 悬停页签的底色 (仅 [`Tabs::hover_highlight`] 开启时绘制)。
+    hover_fill: Color,
 }
 
 impl TabColors {
@@ -54,6 +56,7 @@ impl TabColors {
             inactive: theme.text_secondary(),
             indicator: theme.accent(),
             hover: theme.text_primary(),
+            hover_fill: theme.surface_variant(),
         }
     }
 }
@@ -103,6 +106,13 @@ pub struct Tabs {
     color_indicator: Color,
     /// hover 文字色。
     color_hover: Color,
+    /// hover 页签底色 (随主题刷新)。
+    color_hover_fill: Color,
+    /// 是否绘制 hover 底色 —— 默认关, 既有产品观感不变
+    /// (标题栏导航这类「页签即按钮」的场景用 [`Tabs::hover_highlight`] 打开)。
+    hover_highlight: bool,
+    /// hover 底色圆角。
+    hover_radius: f32,
     /// tab 文字字号。
     font_size: u16,
     /// icon 尺寸 (正方形，逻辑像素)。
@@ -160,6 +170,9 @@ impl Tabs {
             color_inactive: colors.inactive,
             color_indicator: colors.indicator,
             color_hover: colors.hover,
+            color_hover_fill: colors.hover_fill,
+            hover_highlight: false,
+            hover_radius: theme.radius_sm(),
             font_size,
             icon_size: 16.0,
             icon_gap: 4.0,
@@ -211,6 +224,15 @@ impl Tabs {
     /// 设置 icon 与文字间距 (逻辑像素，默认 4)。
     pub fn icon_gap(mut self, gap: f32) -> Self {
         self.icon_gap = gap;
+        self
+    }
+
+    /// 开启 hover 高亮：鼠标悬停的页签画一块 `surface_variant` 圆角底。
+    ///
+    /// 默认关 —— 既有产品的页签观感不变。页签被当**导航按钮**用
+    /// (标题栏导航、工具条) 时打开: 只换文字色的一档色差太弱, 用户看不出可点。
+    pub fn hover_highlight(mut self) -> Self {
+        self.hover_highlight = true;
         self
     }
 
@@ -401,6 +423,7 @@ impl Widget for Tabs {
             self.color_inactive = c.inactive;
             self.color_indicator = c.indicator;
             self.color_hover = c.hover;
+            self.color_hover_fill = c.hover_fill;
         }
         if let Some(binding) = &self.binding {
             self.active = binding(state);
@@ -465,6 +488,24 @@ impl Widget for Tabs {
         for (i, label) in self.labels.iter().enumerate() {
             // 文字
             if let Some(text_info) = self.tab_areas.get(i) {
+                // hover 底色: 画在文字之下、压在页签热区上 (四边内缩, 不与指示线抢位)。
+                if self.hover_highlight
+                    && self.hovered == Some(i)
+                    && self.active != i
+                    && let Some(hit) = self.hit_rects.get(i)
+                {
+                    let (pad_x, pad_y) = (2.0, 4.0);
+                    rects.push_rect(
+                        Rect::from_xywh(
+                            area.origin.x + hit.origin.x + pad_x,
+                            area.origin.y + hit.origin.y + pad_y,
+                            (hit.size.width - pad_x * 2.0).max(0.0),
+                            (hit.size.height - pad_y * 2.0).max(0.0),
+                        ),
+                        self.color_hover_fill,
+                        self.hover_radius,
+                    );
+                }
                 let has_icon = self.icons.get(i).and_then(|o| o.as_ref()).is_some();
                 // 有 icon 时文字右移 icon_size + icon_gap
                 let text_x = area.origin.x
@@ -932,6 +973,54 @@ mod tests {
         // 应用状态跟进后 sync 不得把 active 钳回 0。
         tabs.sync(&State { active: 2 });
         assert_eq!(tabs.active, 2, "纯页签条 sync 后选中态保持");
+    }
+
+    /// hover 高亮是 opt-in: 开启后悬停页签画一块 `surface_variant` 圆角底
+    /// (只换文字色的色差太弱, 导航型页签看不出可点); 默认关零痕迹。
+    #[test]
+    fn hover_highlight_is_opt_in_and_uses_surface_variant() {
+        let build = |enabled: bool| {
+            let mut tabs = Tabs::default()
+                .tab("聊天")
+                .tab("台账")
+                .child(Text::new("a"))
+                .child(Text::new("b"));
+            if enabled {
+                tabs = tabs.hover_highlight();
+            }
+            tabs.sync(&State { active: 0 });
+            let mut texts = TextBatch::default();
+            let size = tabs.layout(loose(), &mut texts);
+            let hit = tabs.hit_rects[1];
+            let mut msgs = MsgQueue::new();
+            tabs.event(
+                &Event::CursorMoved(Point::new(
+                    hit.origin.x + hit.size.width / 2.0,
+                    hit.size.height / 2.0,
+                )),
+                Rect::new(Point::ZERO, size),
+                &mut msgs,
+            );
+            let mut rects = RectBatch::default();
+            tabs.paint(Rect::new(Point::ZERO, size), &mut rects, &mut texts);
+            rects
+        };
+        let l = crate::render::LinearRgba::from(crate::LightTheme.surface_variant());
+        let expected = [l.r, l.g, l.b, l.a];
+        let with = build(true);
+        assert_eq!(
+            with.instance_colors()
+                .iter()
+                .filter(|c| **c == expected)
+                .count(),
+            1,
+            "悬停页签应画一块 surface_variant 底色"
+        );
+        let without = build(false);
+        assert!(
+            !without.instance_colors().contains(&expected),
+            "默认关闭时不得画 hover 底色"
+        );
     }
 
     #[test]
