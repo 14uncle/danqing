@@ -75,6 +75,10 @@ impl TabColors {
 ///     .child(设置面板)
 ///     .bind(|app: &App| app.tab_index)
 /// ```
+///
+/// 也支持**只挂页签、不挂面板**（标题栏导航条等「页签即按钮」的场景，面板交给
+/// [`MultiPanel`](crate::widget::MultiPanel) 保活）：此时不占面板间距、宽度按
+/// 页签内容计，选中态照常跟随 `active`。挂面板时页签数与面板数须一致。
 pub struct Tabs {
     /// tab 标签文字。
     labels: Vec<String>,
@@ -467,6 +471,15 @@ impl Widget for Tabs {
 
     fn layout(&mut self, constraints: Constraints, texts: &mut TextBatch) -> Size {
         self.clamp_active();
+        // 契约: 要么纯页签条 (不挂面板), 要么页签数与面板数一一对应。
+        // 少挂面板时面板会静默消失 (paint/event 按 active 取不到), 与「画错面板」
+        // 相比更难察觉 —— 构建期就该拦下 (评审 O2, 2026-12-04)。
+        debug_assert!(
+            self.children.is_empty() || self.children.len() == self.labels.len(),
+            "Tabs 页签数与面板数不一致: {} 页签 / {} 面板",
+            self.labels.len(),
+            self.children.len()
+        );
         // 无 tab 时直接返回零尺寸
         if self.labels.is_empty() {
             self.tab_areas.clear();
