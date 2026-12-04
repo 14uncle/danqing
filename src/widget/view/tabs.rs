@@ -143,6 +143,10 @@ const INDICATOR_PAD: f32 = 8.0;
 const BADGE_DOT_D: f32 = 6.0;
 /// 角标圆点与标题右缘的间距 (D1: 右缘外 2px)。
 const BADGE_DOT_GAP: f32 = 2.0;
+/// hover 底色的左右内缩 (与相邻页签热区留缝)。
+const HOVER_FILL_PAD_X: f32 = 2.0;
+/// hover 底色的上下内缩 (不贴页签栏上下边)。
+const HOVER_FILL_PAD_Y: f32 = 4.0;
 /// 角标绑定下标上限 (笔误防线): 超出视为 builder 打错 —— 拒绝预约, 防天文下标
 /// (如 `usize::MAX`) 把 `badge_bindings` 撑爆。真实页签数远低于此。
 const BADGE_BIND_MAX_INDEX: usize = 64;
@@ -380,10 +384,7 @@ impl Tabs {
             let title_x = x + tab_pad;
             // 与标题栏标题文字同一条基线口径, 否则嵌进标题栏时页签比标题高
             // 半个 descent (见 `crate::widget::title_text_baseline`)。
-            let baseline = crate::widget::title_text_baseline(
-                self.tab_bar_height,
-                texts.ascent(f32::from(self.font_size)),
-            );
+            let baseline = texts.title_baseline(self.tab_bar_height, f32::from(self.font_size));
             // origin.x 存标题起始 x (用于 paint 定位 icon 和文字)
             // size.width 存标题总宽 (用于指示线宽度计算)
             self.tab_areas[i] = Rect::new(Point::new(title_x, baseline), Size::new(title_w, 0.0));
@@ -531,13 +532,12 @@ impl Widget for Tabs {
                     && self.active != i
                     && let Some(hit) = self.hit_rects.get(i)
                 {
-                    let (pad_x, pad_y) = (2.0, 4.0);
                     rects.push_rect(
                         Rect::from_xywh(
-                            area.origin.x + hit.origin.x + pad_x,
-                            area.origin.y + hit.origin.y + pad_y,
-                            (hit.size.width - pad_x * 2.0).max(0.0),
-                            (hit.size.height - pad_y * 2.0).max(0.0),
+                            area.origin.x + hit.origin.x + HOVER_FILL_PAD_X,
+                            area.origin.y + hit.origin.y + HOVER_FILL_PAD_Y,
+                            (hit.size.width - HOVER_FILL_PAD_X * 2.0).max(0.0),
+                            (hit.size.height - HOVER_FILL_PAD_Y * 2.0).max(0.0),
                         ),
                         self.color_hover_fill,
                         self.hover_radius,

@@ -1259,8 +1259,7 @@ impl Widget for TitleBar {
 
         // 标题文字，垂直居中。
         let font_size = self.font_size;
-        let baseline = area.origin.y
-            + super::title_text_baseline(area.size.height, texts.ascent(f32::from(font_size)));
+        let baseline = area.origin.y + texts.title_baseline(area.size.height, f32::from(font_size));
         texts.push_text(
             &self.title,
             logo_rect.origin.x + logo_rect.size.width + self.logo_gap,

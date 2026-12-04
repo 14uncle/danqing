@@ -179,6 +179,17 @@ impl TextBatch {
         (box_h - self.line_height(px)) / 2.0 + self.ascent(px)
     }
 
+    /// 标题类文字的基线偏移: `box_h / 2 + ascent(px) / 2`。
+    ///
+    /// [`TitleBar`](crate::widget::TitleBar) 的标题一直用这一式 (基线抬到
+    /// 盒子中线, 不考虑 descent); 与标题同级的文字 (嵌进标题栏的页签条) 必须
+    /// 共用, 否则两处各写一套口径, 页签比标题高半个 descent (2026-12-04 围炉
+    /// 实机)。与 [`Self::vcenter_baseline`] 并排放 —— 两种居中口径摆在一起,
+    /// 抄错时才看得见。
+    pub fn title_baseline(&self, box_h: f32, px: f32) -> f32 {
+        box_h / 2.0 + self.ascent(px) / 2.0
+    }
+
     /// 指定逻辑字号下的 descent(基线到行底的距离, **逻辑像素**; `px` 预期整数值, 同 [`Self::line_height`])。
     pub fn descent(&self, px: f32) -> f32 {
         let phys = self.phys_px(px);
