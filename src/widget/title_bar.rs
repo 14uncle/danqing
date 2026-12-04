@@ -44,6 +44,17 @@ pub enum LogoKind {
     Weilu,
 }
 
+/// 内嵌槽的横向放置方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EmbedAlign {
+    /// 紧跟标题文字之后 (默认) —— 搜索框 / 过滤条这类从属控件。
+    #[default]
+    AfterTitle,
+    /// 在「标题右缘 ~ 窗口三键左缘」的余宽里**水平居中** —— 导航页签条这类
+    /// 应该站在窗口中央、而不是挂在标题尾巴上的控件。
+    Center,
+}
+
 /// 标题栏按钮布局样式。
 ///
 /// 默认值由 [`TitleBarStyle::platform_default`] 按平台解析，
@@ -197,6 +208,8 @@ pub struct TitleBar {
     /// 内嵌栏槽：在标题文字与窗口按钮之间托管一个子节点 (如搜索/过滤输入)，可选。
     /// 未设置时 TitleBar 保持叶子行为 (children 为空)，完全向后兼容。
     embed: Option<Node>,
+    /// 内嵌槽横向放置方式 (默认紧跟标题)。
+    embed_align: EmbedAlign,
     /// 内嵌槽的布局区域 (layout 计算, paint/event 用; 无 embed 为默认)。
     /// 高度按子节点自身高度竖直居中于标题栏, 宽度取标题右三键左之间的余宽。
     embed_area: Rect,
@@ -299,6 +312,7 @@ impl TitleBar {
             is_maximized: false,
             maximized_binding: None,
             embed: None,
+            embed_align: EmbedAlign::default(),
             embed_area: Rect::default(),
         }
     }
@@ -392,6 +406,12 @@ impl TitleBar {
     /// 单槽位：多个输入由产品包成一个子组件传入 (如一个含两个 TextInput 的条)。
     pub fn embed(mut self, widget: impl Widget + 'static) -> Self {
         self.embed = Some(Box::new(widget));
+        self
+    }
+
+    /// 设置内嵌槽的横向放置方式 (默认 [`EmbedAlign::AfterTitle`])。
+    pub fn embed_align(mut self, align: EmbedAlign) -> Self {
+        self.embed_align = align;
         self
     }
 
@@ -837,8 +857,16 @@ impl Widget for TitleBar {
                 if let Some(child) = &mut self.embed {
                     let child_size = child.layout(Constraints::loose(slot.size), texts);
                     let y = slot.origin.y + (slot.size.height - child_size.height).max(0.0) / 2.0;
-                    self.embed_area =
-                        Rect::from_xywh(slot.origin.x, y, slot.size.width, child_size.height);
+                    // 居中模式: 槽宽按「标题右缘 ~ 三键左缘」的余宽, 子节点宽度取
+                    // 自身自然宽, 水平居中放置 —— 其余空白留给拖窗 (点击不落槽)。
+                    let (x, w) = match self.embed_align {
+                        EmbedAlign::AfterTitle => (slot.origin.x, slot.size.width),
+                        EmbedAlign::Center => {
+                            let w = child_size.width.min(slot.size.width);
+                            (slot.origin.x + (slot.size.width - w) / 2.0, w)
+                        }
+                    };
+                    self.embed_area = Rect::from_xywh(x, y, w, child_size.height);
                 }
             } else {
                 self.embed_area = Rect::default();
@@ -1231,8 +1259,8 @@ impl Widget for TitleBar {
 
         // 标题文字，垂直居中。
         let font_size = self.font_size;
-        let baseline =
-            area.origin.y + area.size.height / 2.0 + texts.ascent(f32::from(font_size)) / 2.0;
+        let baseline = area.origin.y
+            + super::title_text_baseline(area.size.height, texts.ascent(f32::from(font_size)));
         texts.push_text(
             &self.title,
             logo_rect.origin.x + logo_rect.size.width + self.logo_gap,
@@ -1410,6 +1438,7 @@ impl TitleBar {
 mod tests {
     use super::*;
     use crate::event::WindowAction;
+    use crate::widget::Tabs;
 
     /// 主题 token 在**实例里**的表示 —— 与 `RectBatch::instance_colors` 同一表示。
     ///
@@ -1857,6 +1886,84 @@ mod tests {
             .map(|(r, radii)| (*r, radii))
             .collect();
         assert!(!matches.is_empty(), "应找到最大化按钮 hover 背景");
+    }
+
+    // ── 内嵌槽对齐 (2026-12-04 围炉实机: 页签文字比标题高 · 页签挂在标题尾巴上) ──
+
+    /// 嵌进标题栏的页签文字必须与标题文字**同一条基线**。
+    ///
+    /// 用同一个字符串分别作标题与页签，两组字形 quad 的 y 必须逐值相等 ——
+    /// 换口径 (如退回 `vcenter_baseline`) 会差半个 descent，此断言精确红。
+    #[test]
+    fn embedded_tab_text_shares_title_baseline() {
+        let theme = LightTheme;
+        let mut bar =
+            TitleBar::themed(&theme, "测试").embed(Tabs::new(&theme).tab("测试").hover_highlight());
+        let area = Rect::from_xywh(0.0, 0.0, 900.0, bar.height);
+        let mut texts = TextBatch::new();
+        bar.layout(Constraints::tight(area.size), &mut texts);
+        let mut rects = RectBatch::new();
+        texts.clear();
+        bar.paint(area, &mut rects, &mut texts);
+
+        let embed_x = bar.embed_area.origin.x;
+        let glyphs = texts.instance_rects();
+        let title_ys: Vec<f32> = glyphs
+            .iter()
+            .filter(|r| r.origin.x < embed_x)
+            .map(|r| r.origin.y)
+            .collect();
+        let tab_ys: Vec<f32> = glyphs
+            .iter()
+            .filter(|r| r.origin.x >= embed_x)
+            .map(|r| r.origin.y)
+            .collect();
+        assert!(
+            !title_ys.is_empty() && !tab_ys.is_empty(),
+            "两段文字都应画出来"
+        );
+        let title_top = title_ys.iter().cloned().fold(f32::INFINITY, f32::min);
+        let tab_top = tab_ys.iter().cloned().fold(f32::INFINITY, f32::min);
+        assert!(
+            (title_top - tab_top).abs() < 0.01,
+            "页签文字须与标题文字共基线: 标题 {title_top}, 页签 {tab_top}"
+        );
+    }
+
+    /// 居中放置: 内嵌槽中心落在「标题右缘 ~ 三键左缘」的中点, 槽宽取子节点自然宽。
+    #[test]
+    fn embed_align_center_puts_child_in_the_middle_of_free_span() {
+        let theme = LightTheme;
+        let mut bar = TitleBar::themed(&theme, "围炉 Weilu")
+            .embed_align(EmbedAlign::Center)
+            .embed(
+                Tabs::new(&theme)
+                    .tab("聊天")
+                    .tab("台账")
+                    .tab("复盘")
+                    .tab("设置"),
+            );
+        let area = Rect::from_xywh(0.0, 0.0, 1100.0, bar.height);
+        let mut texts = TextBatch::new();
+        bar.layout(Constraints::tight(area.size), &mut texts);
+
+        let left = bar.logo_rect(area).origin.x
+            + bar.logo_size
+            + bar.logo_gap
+            + texts.measure("围炉 Weilu", bar.font_size)
+            + EMBED_SLOT_GAP;
+        let right = bar.embed_slot_right(area);
+        let embed = bar.embed_area;
+        let center = embed.origin.x + embed.size.width / 2.0;
+        assert!(
+            (center - (left + right) / 2.0).abs() < 0.01,
+            "内嵌槽应水平居中于余宽: 实际中心 {center}, 期望 {}",
+            (left + right) / 2.0
+        );
+        assert!(
+            embed.size.width <= right - left,
+            "槽宽取子节点自然宽, 不得越出余宽"
+        );
     }
 
     // ── 最大化 / 还原图标区分 ──

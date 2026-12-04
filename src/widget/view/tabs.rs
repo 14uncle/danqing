@@ -309,6 +309,17 @@ impl Tabs {
         self
     }
 
+    /// tab 栏与面板之间的间距；**没有面板时不占位** —— 纯页签条的高度等于
+    /// 页签栏本身，否则多出的间距会把整条嵌进标题栏的页签往上顶
+    /// （2026-12-04 围炉实机：页签文字比标题高出约 5px）。
+    fn panel_gap(&self) -> f32 {
+        if self.children.is_empty() {
+            0.0
+        } else {
+            self.panel_pad
+        }
+    }
+
     /// 钳制 active 到合法范围。
     ///
     /// 界以 `labels` 为准而不是 `children`: 产品可以把 `Tabs` 当**纯页签条**用
@@ -363,9 +374,12 @@ impl Tabs {
                 text_w
             };
             let title_x = x + tab_pad;
-            let line_h = texts.line_height(f32::from(self.font_size));
-            let baseline =
-                (self.tab_bar_height - line_h) / 2.0 + texts.ascent(f32::from(self.font_size));
+            // 与标题栏标题文字同一条基线口径, 否则嵌进标题栏时页签比标题高
+            // 半个 descent (见 `crate::widget::title_text_baseline`)。
+            let baseline = crate::widget::title_text_baseline(
+                self.tab_bar_height,
+                texts.ascent(f32::from(self.font_size)),
+            );
             // origin.x 存标题起始 x (用于 paint 定位 icon 和文字)
             // size.width 存标题总宽 (用于指示线宽度计算)
             self.tab_areas[i] = Rect::new(Point::new(title_x, baseline), Size::new(title_w, 0.0));
@@ -453,7 +467,6 @@ impl Widget for Tabs {
 
     fn layout(&mut self, constraints: Constraints, texts: &mut TextBatch) -> Size {
         self.clamp_active();
-        let total_w = constraints.max().width;
         // 无 tab 时直接返回零尺寸
         if self.labels.is_empty() {
             self.tab_areas.clear();
@@ -462,9 +475,20 @@ impl Widget for Tabs {
         }
         // 测量 tab 栏
         self.measure_tabs(texts);
+        // 纯页签条按**内容宽**上报 (嵌进标题栏居中放置需要真实宽度);
+        // 有面板时照旧占满约束宽。
+        let total_w = if self.children.is_empty() {
+            self.hit_rects
+                .last()
+                .map(|r| r.origin.x + r.size.width)
+                .unwrap_or(0.0)
+                .min(constraints.max().width)
+        } else {
+            constraints.max().width
+        };
         // 布局 active 面板 (扣除 tab 栏高度 + 面板顶部间距)
         let child_max_h =
-            (constraints.max().height - self.tab_bar_height - self.panel_pad).max(0.0);
+            (constraints.max().height - self.tab_bar_height - self.panel_gap()).max(0.0);
         let child_constraints = Constraints::loose(Size::new(total_w, child_max_h));
         match self.children.get_mut(self.active) {
             Some(child) => {
@@ -474,7 +498,7 @@ impl Widget for Tabs {
                 self.active_size = Size::ZERO;
             }
         }
-        let total_h = self.tab_bar_height + self.panel_pad + self.active_size.height;
+        let total_h = self.tab_bar_height + self.panel_gap() + self.active_size.height;
         constraints.constrain(Size::new(total_w, total_h))
     }
 
@@ -565,7 +589,7 @@ impl Widget for Tabs {
         let panel_area = Rect::new(
             Point::new(
                 area.origin.x,
-                area.origin.y + self.tab_bar_height + self.panel_pad,
+                area.origin.y + self.tab_bar_height + self.panel_gap(),
             ),
             self.active_size,
         );
@@ -594,7 +618,7 @@ impl Widget for Tabs {
         let panel_area = Rect::new(
             Point::new(
                 area.origin.x,
-                area.origin.y + self.tab_bar_height + self.panel_pad,
+                area.origin.y + self.tab_bar_height + self.panel_gap(),
             ),
             self.active_size,
         );
@@ -639,7 +663,7 @@ impl Widget for Tabs {
         let panel_area = Rect::new(
             Point::new(
                 area.origin.x,
-                area.origin.y + self.tab_bar_height + self.panel_pad,
+                area.origin.y + self.tab_bar_height + self.panel_gap(),
             ),
             self.active_size,
         );
@@ -685,6 +709,28 @@ mod tests {
         let size = tabs.layout(loose(), &mut texts);
         assert_eq!(size, Size::ZERO);
         assert!(tabs.children().is_empty());
+    }
+
+    /// 纯页签条 (无面板) 的高度就是页签栏本身, 不含面板间距 —— 否则整条嵌进
+    /// 标题栏时多出的间距把文字往上顶 (2026-12-04 围炉实机对齐 bug)。
+    /// A/B: 把 panel_gap 改回 self.panel_pad 须精确红。
+    #[test]
+    fn bar_only_tabs_have_no_panel_gap() {
+        let mut texts = TextBatch::default();
+        let mut bar_only = Tabs::default().tab("聊天").tab("台账");
+        let h = bar_only.layout(loose(), &mut texts).height;
+        assert_eq!(h, bar_only.tab_bar_height, "纯页签条高度 = 页签栏高");
+
+        let mut with_panel = Tabs::default()
+            .tab("聊天")
+            .tab("台账")
+            .child(Text::new("panel a"))
+            .child(Text::new("panel b"));
+        let h2 = with_panel.layout(loose(), &mut texts).height;
+        assert!(
+            h2 > with_panel.tab_bar_height,
+            "有面板时仍保留页签栏与面板之间的间距"
+        );
     }
 
     #[test]

@@ -23,7 +23,7 @@ pub use focus::FocusManager;
 pub(crate) use focus::cursor_at;
 pub use form::{Checkbox, CheckboxColors, Dropdown, IconInput, Switch, TextArea, TextInput};
 pub use layout::{Box, Center, Column, CrossAlign, DragArea, Padding, ReachArea, Row, Stack};
-pub use title_bar::{LogoKind, TitleBar, TitleBarStyle};
+pub use title_bar::{EmbedAlign, LogoKind, TitleBar, TitleBarStyle};
 pub use view::{MultiPanel, Overlay, ScrollAxis, Scrollable, Tabs};
 
 use std::any::Any;
@@ -32,6 +32,15 @@ use crate::app::AnimationCtx;
 use crate::event::{CursorIcon, Event};
 use crate::render::{RectBatch, TextBatch};
 use crate::{Color, Constraints, Point, Rect, Size};
+
+/// 「与标题同级」文字的基线偏移: `box_h / 2 + ascent / 2`。
+///
+/// [`crate::widget::TitleBar`] 的标题文字一直用这一式; 页签条嵌进标题栏时也必须
+/// 共用, 否则两处各写一套居中口径 (`vcenter_baseline` 是另一种), 页签会比标题
+/// 高出半个 descent (2026-12-04 围炉实机对齐 bug: 目视约 2px)。
+pub(crate) fn title_text_baseline(box_h: f32, ascent: f32) -> f32 {
+    box_h / 2.0 + ascent / 2.0
+}
 
 /// 事件处理结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
