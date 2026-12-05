@@ -1101,6 +1101,14 @@ fn page_base(t: &LightTheme) -> impl Widget + 'static {
             .gap(t.spacing_lg())
             .cross_stretch()
             .child(card(t, "按钮与计数", counter_row(t)))
+            .child(card(
+                t,
+                "Markdown 渲染（GFM 子集）",
+                widget::Markdown::themed(
+                    t,
+                    "## 二级标题\n\n**粗体**、*斜体*、`行内代码` 与 [链接](https://example.cn) 混排演示。\n\n- 无序甲\n- 无序乙\n  - 嵌套丙\n\n1. 有序一\n2. 有序二\n\n> 引用块：不代决，但敢给倾向。\n\n---",
+                ),
+            ))
             .child(card(t, "Image 组件", ImageDemo::new()))
             .child(card(t, "渲染分层 (push_layer)", LayerDemo::new()))
             .child(card(

@@ -18,7 +18,7 @@ mod layout;
 mod title_bar;
 mod view;
 
-pub use base::{Button, CloseButton, Image, Text};
+pub use base::{Button, CloseButton, Image, Markdown, Text};
 pub use focus::FocusManager;
 pub(crate) use focus::cursor_at;
 pub use form::{Checkbox, CheckboxColors, Dropdown, IconInput, Switch, TextArea, TextInput};

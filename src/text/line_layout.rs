@@ -111,14 +111,345 @@ pub fn break_lines(text: &str, max_width: f32, measure: &mut dyn FnMut(char) -> 
     lines
 }
 
+/// 多样式排版的一行:样式段按行内顺序排列。
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunLine {
+    /// 行内样式段(按输入 run 边界与行边界切分,相邻段样式可相同)。
+    pub spans: Vec<RunSpan>,
+    /// 行像素宽。
+    pub width: f32,
+}
+
+/// 多样式行内样式段:全局字符区间 + 样式 id + 段像素宽。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RunSpan {
+    /// 全局起始字符索引(含,跨 run 累计)。
+    pub start: usize,
+    /// 全局结束字符索引(不含)。
+    pub end: usize,
+    /// 样式 id(语义由调用方定义)。
+    pub style: usize,
+    /// 段像素宽。
+    pub width: f32,
+}
+
+/// 对多样式文本换行,返回每行的样式段与宽度。
+///
+/// - `runs` 为 (样式 id, 文本) 序列;文本内 `\n` 强制换行(计入全局字符序号,不占宽)。
+/// - 换行规则与 [`break_lines`] 一致:贪心按宽度换行、单字符超宽独占、
+///   `max_width <= 0.0` 不换行仅按 `\n` 分段;尾行落行口径同款。
+/// - 样式段在样式切换与行边界处切开;相邻同样式 runs 并入同一段。
+pub fn break_runs(
+    runs: &[(usize, &str)],
+    max_width: f32,
+    measure: &mut dyn FnMut(char, usize) -> f32,
+) -> Vec<RunLine> {
+    if runs.is_empty() {
+        return vec![RunLine {
+            spans: Vec::new(),
+            width: 0.0,
+        }];
+    }
+    let wrap = max_width > 0.0;
+    let mut lines: Vec<RunLine> = Vec::new();
+    let mut spans: Vec<RunSpan> = Vec::new();
+    let mut line_width = 0.0f32;
+    let mut line_chars = 0usize;
+    let mut open: Option<RunSpan> = None;
+    let mut gi = 0usize;
+    let mut ends_with_newline = false;
+
+    for &(style, text) in runs {
+        for ch in text.chars() {
+            if ch == '\n' {
+                if let Some(span) = open.take()
+                    && span.end > span.start
+                {
+                    spans.push(span);
+                }
+                lines.push(RunLine {
+                    spans: std::mem::take(&mut spans),
+                    width: line_width,
+                });
+                line_width = 0.0;
+                line_chars = 0;
+                gi += 1;
+                ends_with_newline = true;
+                continue;
+            }
+            ends_with_newline = false;
+            let w = measure(ch, style);
+            // 样式切换:关旧段开新段(相邻同样式 runs 并入同一段)。
+            match open {
+                Some(ref mut s) if s.style == style => {}
+                Some(s) => {
+                    if s.end > s.start {
+                        spans.push(s);
+                    }
+                    open = Some(RunSpan {
+                        start: gi,
+                        end: gi,
+                        style,
+                        width: 0.0,
+                    });
+                }
+                None => {
+                    open = Some(RunSpan {
+                        start: gi,
+                        end: gi,
+                        style,
+                        width: 0.0,
+                    })
+                }
+            }
+            // 行满断行:当前段在 gi 处切,本字符落到新行新段。
+            if wrap && line_chars > 0 && line_width + w > max_width {
+                if let Some(s) = open.take()
+                    && s.end > s.start
+                {
+                    spans.push(s);
+                }
+                lines.push(RunLine {
+                    spans: std::mem::take(&mut spans),
+                    width: line_width,
+                });
+                line_width = 0.0;
+                line_chars = 0;
+                open = Some(RunSpan {
+                    start: gi,
+                    end: gi,
+                    style,
+                    width: 0.0,
+                });
+            }
+            if let Some(ref mut s) = open {
+                s.end = gi + 1;
+                s.width += w;
+            }
+            line_width += w;
+            line_chars += 1;
+            gi += 1;
+        }
+    }
+    if let Some(span) = open.take()
+        && span.end > span.start
+    {
+        spans.push(span);
+    }
+    // 尾行落行口径与 break_lines 一致:未完内容 / 空输入占位 / 以 '\n' 结尾占位。
+    let has_unfinished = !spans.is_empty() || line_chars > 0;
+    if has_unfinished || lines.is_empty() || ends_with_newline {
+        lines.push(RunLine {
+            spans,
+            width: line_width,
+        });
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
     /// 固定宽度字体测量器:每个字符宽 10.0,换行符不会被调用。
     fn fixed_width(ch: char) -> f32 {
         let _ = ch;
         10.0
+    }
+
+    /// 固定宽度多样式测量器:每个字符宽 10.0(无视样式)。
+    fn fixed_width_runs(ch: char, style: usize) -> f32 {
+        let _ = (ch, style);
+        10.0
+    }
+
+    #[test]
+    fn runs_mixed_styles_span_slicing() {
+        // 两样式一段落:40px 行宽 → 每行 4 字符;span 按样式与行边界切。
+        let runs = [(0usize, "abcd"), (1, "efgh")];
+        let lines = break_runs(&runs, 40.0, &mut fixed_width_runs);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            lines[0].spans,
+            vec![RunSpan {
+                start: 0,
+                end: 4,
+                style: 0,
+                width: 40.0
+            }]
+        );
+        assert_eq!(
+            lines[1].spans,
+            vec![RunSpan {
+                start: 4,
+                end: 8,
+                style: 1,
+                width: 40.0
+            }]
+        );
+    }
+
+    #[test]
+    fn runs_same_line_keeps_style_boundary() {
+        let runs = [(0usize, "abc"), (1, "def")];
+        let lines = break_runs(&runs, 100.0, &mut fixed_width_runs);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            lines[0].spans,
+            vec![
+                RunSpan {
+                    start: 0,
+                    end: 3,
+                    style: 0,
+                    width: 30.0
+                },
+                RunSpan {
+                    start: 3,
+                    end: 6,
+                    style: 1,
+                    width: 30.0
+                },
+            ]
+        );
+        assert_eq!(lines[0].width, 60.0);
+    }
+
+    #[test]
+    fn runs_wrap_splits_span_mid_run() {
+        let runs = [(0usize, "abcdef")];
+        let lines = break_runs(&runs, 30.0, &mut fixed_width_runs);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            lines[0].spans,
+            vec![RunSpan {
+                start: 0,
+                end: 3,
+                style: 0,
+                width: 30.0
+            }]
+        );
+        assert_eq!(
+            lines[1].spans,
+            vec![RunSpan {
+                start: 3,
+                end: 6,
+                style: 0,
+                width: 30.0
+            }]
+        );
+    }
+
+    #[test]
+    fn runs_per_style_measure_widths() {
+        // style 0 宽 10、style 1 宽 20 → 断点与行宽按样式累计。
+        let mut measure = |ch: char, style: usize| {
+            let _ = ch;
+            if style == 0 { 10.0 } else { 20.0 }
+        };
+        let runs = [(0usize, "aa"), (1, "bb")];
+        let lines = break_runs(&runs, 50.0, &mut measure);
+        // a(10)+a(10)+b(20)=40,再 b(20)=60 超 50 → 断行。
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            lines[0].spans,
+            vec![
+                RunSpan {
+                    start: 0,
+                    end: 2,
+                    style: 0,
+                    width: 20.0
+                },
+                RunSpan {
+                    start: 2,
+                    end: 3,
+                    style: 1,
+                    width: 20.0
+                },
+            ]
+        );
+        assert_eq!(lines[0].width, 40.0);
+        assert_eq!(
+            lines[1].spans,
+            vec![RunSpan {
+                start: 3,
+                end: 4,
+                style: 1,
+                width: 20.0
+            }]
+        );
+    }
+
+    #[test]
+    fn runs_newline_and_placeholder_lines() {
+        let runs = [(0usize, "ab\ncd")];
+        let lines = break_runs(&runs, 100.0, &mut fixed_width_runs);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            lines[0].spans,
+            vec![RunSpan {
+                start: 0,
+                end: 2,
+                style: 0,
+                width: 20.0
+            }]
+        );
+        assert_eq!(
+            lines[1].spans,
+            vec![RunSpan {
+                start: 3,
+                end: 5,
+                style: 0,
+                width: 20.0
+            }]
+        );
+        // 空输入落一行占位;结尾换行追加占位空行(与 break_lines 同口径)。
+        assert_eq!(break_runs(&[], 100.0, &mut fixed_width_runs).len(), 1);
+        let lines = break_runs(&[(0usize, "a\n")], 100.0, &mut fixed_width_runs);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].spans.is_empty());
+    }
+
+    #[test]
+    fn runs_match_break_lines_single_style() {
+        for (text, max) in [
+            ("abcdef", 30.0),
+            ("你好世界", 40.0),
+            ("ab\ncd", 100.0),
+            ("ab\n", 50.0),
+            ("", 50.0),
+        ] {
+            let expected = break_lines(text, max, &mut |ch| {
+                let _ = ch;
+                10.0
+            });
+            let got = break_runs(&[(0usize, text)], max, &mut fixed_width_runs);
+            assert_eq!(got.len(), expected.len(), "文本：{text:?}");
+            for (g, e) in got.iter().zip(&expected) {
+                assert_eq!(g.width, e.width, "文本：{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn runs_no_wrap_and_oversized_char() {
+        // max_width<=0 只按 \n 分段。
+        let lines = break_runs(&[(0usize, "abcdef")], 0.0, &mut fixed_width_runs);
+        assert_eq!(lines.len(), 1);
+        // 单字符超宽独占一行(避免死循环)。
+        let mut big = |ch: char, style: usize| {
+            let _ = (ch, style);
+            100.0
+        };
+        let lines = break_runs(&[(0usize, "ab")], 50.0, &mut big);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            lines[0].spans,
+            vec![RunSpan {
+                start: 0,
+                end: 1,
+                style: 0,
+                width: 100.0
+            }]
+        );
     }
 
     #[test]

@@ -6,9 +6,11 @@
 mod button;
 mod close_button;
 mod image;
+mod markdown;
 mod text;
 
 pub use button::Button;
 pub use close_button::CloseButton;
 pub use image::Image;
+pub use markdown::Markdown;
 pub use text::Text;

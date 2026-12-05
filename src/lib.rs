@@ -45,14 +45,18 @@ pub use job::{AsyncJob, CancelFlag, CancelToken, SearchNav};
 pub use layout::{
     Color, Constraints, Edges, FlowChild, Point, Rect, Size, distribute, srgb_to_linear,
 };
-/// markdown 渲染组件（GFM 子集）：解析 → AST。渲染层随后续切片补齐。
-pub use markdown::{Align, Block, Document, Inline, ListItem, parse_markdown};
+/// markdown 渲染组件（GFM 子集）：解析 → AST → 样式段行块排版。
+pub use markdown::{
+    Align, Block, BlockKind, Document, Inline, ListItem, Metrics, RenderBlock, RenderDoc,
+    RenderLine, RenderSpan, TextStyle, parse_markdown, render_markdown,
+};
 pub use render::{
     BackgroundConfig, BackgroundFrame, Context as RenderContext, ImageBatch, RectBatch,
     RenderError, ScaleMode, TextBatch,
 };
 pub use text::{
-    AtlasError, Font, FontError, GlyphAtlas, GlyphInfo, Line, break_lines, to_crlf, to_lf,
+    AtlasError, Font, FontError, GlyphAtlas, GlyphInfo, Line, RunLine, RunSpan, break_lines,
+    break_runs, to_crlf, to_lf,
 };
 pub use text::{fit, selection};
 pub use theme::{
