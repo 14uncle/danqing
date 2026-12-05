@@ -333,11 +333,7 @@ fn render_blocks(
                         _ => runs.push((idx, text)),
                     }
                 }
-                let mono = TextStyle {
-                    mono: true,
-                    ..TextStyle::BODY
-                };
-                let lines = wrap_runs(&runs, mono, indent, max_width, ctx);
+                let lines = wrap_runs(&runs, indent, max_width, ctx);
                 out.push(RenderBlock {
                     kind: BlockKind::Code,
                     indent,
@@ -428,13 +424,12 @@ fn wrap(
 ) -> Vec<RenderLine> {
     let mut runs: Vec<(usize, String)> = Vec::new();
     flatten(inlines, base, base_idx, ctx, &mut runs);
-    wrap_runs(&runs, base, indent, max_width, ctx)
+    wrap_runs(&runs, indent, max_width, ctx)
 }
 
 /// 换行并把全局字符区间回填为段文本。
 fn wrap_runs(
     runs: &[(usize, String)],
-    _base: TextStyle,
     indent: f32,
     max_width: f32,
     ctx: &mut Ctx,

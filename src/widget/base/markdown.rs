@@ -243,7 +243,7 @@ impl Widget for Markdown {
             y += block.gap_before;
             let x0 = area.origin.x + block.indent;
             if block.lines.is_empty() {
-                // 分割线：居中 1px 线。
+                // 分割线：左锚满余宽 1px 线。
                 let thickness = 1.0;
                 rects.push_rect(
                     Rect::from_xywh(
