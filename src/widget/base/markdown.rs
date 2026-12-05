@@ -15,7 +15,8 @@ use std::any::Any;
 
 use crate::event::{Event, MouseButton};
 use crate::markdown::{
-    BlockKind, Metrics, RenderDoc, TextStyle, TokenClass, parse_markdown, render_markdown,
+    BlockKind, Metrics, RenderDoc, RenderSpan, TextStyle, TokenClass, parse_markdown,
+    render_markdown,
 };
 use crate::render::{RectBatch, TextBatch};
 use crate::text::selection::{self, TextSelection};
@@ -224,7 +225,10 @@ impl Widget for Markdown {
             .flat_map(|b| b.lines.iter().map(move |l| l.width + b.indent))
             .fold(0.0f32, f32::max);
         let h = total_height(&rendered);
-        self.rows = build_rows(&rendered);
+        // ∞ 分支同样写缓存：cached 与 rows 永远出自同一份产物（paint 不空白、不越界）。
+        self.cached = Some((f32::INFINITY, rendered));
+        let (_, rendered) = self.cached.as_ref().expect("布局缓存刚写入");
+        self.rows = build_rows(rendered);
         constraints.constrain(Size::new(w, h))
     }
 
@@ -269,15 +273,18 @@ impl Widget for Markdown {
                 );
             }
             for line in &block.lines {
-                // 选区底色（Theme selection）。
+                // 选区底色（Theme selection）：x 定位走绘制同款逐段宽度累计。
                 if let Some(sel) = sel
-                    && let Some((start, end)) =
-                        selection::row_slice(&sel, row_i, &self.rows[row_i as usize].3)
+                    && let Some(row) = self.rows.get(row_i as usize)
+                    && let Some((start, end)) = selection::row_slice(&sel, row_i, &row.3)
                     && end > start
                 {
-                    let text = &self.rows[row_i as usize].3;
-                    let x_start = texts.measure(&text[..start], self.base_px);
-                    let x_end = texts.measure(&text[..end], self.base_px);
+                    let x_start = x_at_byte(&line.spans, &rendered.styles, start, &mut |t, s| {
+                        texts.measure(t, self.px_of(s))
+                    });
+                    let x_end = x_at_byte(&line.spans, &rendered.styles, end, &mut |t, s| {
+                        texts.measure(t, self.px_of(s))
+                    });
                     rects.push_rect(
                         Rect::from_xywh(x0 + x_start, y, x_end - x_start, block.line_height),
                         self.selection_color,
@@ -356,6 +363,31 @@ impl Widget for Markdown {
     }
 }
 
+/// 字节偏移 → 行内 x 坐标：按绘制同款逐段宽度累计，段内前缀用该段样式测量
+/// （标题等大字号段不再被单一基准字号测偏）。
+fn x_at_byte(
+    spans: &[RenderSpan],
+    styles: &[TextStyle],
+    byte_off: usize,
+    measure: &mut dyn FnMut(&str, TextStyle) -> f32,
+) -> f32 {
+    let mut x = 0.0;
+    let mut at = 0usize;
+    for span in spans {
+        let len = span.text.len();
+        if byte_off <= at {
+            return x;
+        }
+        if byte_off < at + len {
+            let (prefix, _) = span.text.split_at(byte_off - at);
+            return x + measure(prefix, styles[span.style]);
+        }
+        x += span.width;
+        at += len;
+    }
+    x
+}
+
 /// 行模型：与 `paint` 同一走法摊平（跳过无行块），记录每行 (顶部, 行高, 宽, 文本)。
 fn build_rows(doc: &RenderDoc) -> Vec<Row> {
     let mut rows = Vec::new();
@@ -419,6 +451,114 @@ mod tests {
         let a = md.layout(Constraints::loose(Size::new(180.0, 900.0)), &mut texts);
         let b = md.layout(Constraints::loose(Size::new(180.0, 900.0)), &mut texts);
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn infinite_width_layout_keeps_cache_and_rows_in_sync() {
+        // 场景 A：只来 ∞ 宽布局 → paint 不空白（cached 必须同步写入）。
+        let mut md = Markdown::new("**粗**文本");
+        let mut texts = TextBatch::new();
+        let size = md.layout(
+            Constraints::loose(Size::new(f32::INFINITY, 900.0)),
+            &mut texts,
+        );
+        let mut rects = RectBatch::new();
+        md.paint(
+            Rect::from_xywh(0.0, 0.0, size.width.max(10.0), size.height),
+            &mut rects,
+            &mut texts,
+        );
+        assert!(!texts.is_empty(), "∞ 宽布局后 paint 不应空白");
+        // 场景 B：窄宽多行 → ∞ 宽单行 → 带选区 paint 不得越界 panic。
+        let mut md = Markdown::new("一二三四五六七八九十十一十二十三十四十五十六十七十八十九二十");
+        let mut texts = TextBatch::new();
+        md.layout(Constraints::loose(Size::new(120.0, 900.0)), &mut texts);
+        let size = md.layout(
+            Constraints::loose(Size::new(f32::INFINITY, 900.0)),
+            &mut texts,
+        );
+        let mut msgs: MsgQueue = Vec::new();
+        let area = Rect::from_xywh(0.0, 0.0, 600.0, size.height);
+        md.event(
+            &Event::MouseInput {
+                button: MouseButton::Left,
+                pressed: true,
+                position: Point::new(1.0, 2.0),
+            },
+            area,
+            &mut msgs,
+        );
+        md.event(
+            &Event::CursorMoved(Point::new(500.0, 900.0)),
+            area,
+            &mut msgs,
+        );
+        let mut rects = RectBatch::new();
+        md.paint(area, &mut rects, &mut texts);
+    }
+
+    #[test]
+    fn x_at_byte_walks_span_widths_like_paint() {
+        // 段宽按样式累计（粗体段 2× 宽），偏移落在段内按该段样式测前缀。
+        let styles = vec![
+            TextStyle {
+                bold: true,
+                ..TextStyle::BODY
+            },
+            TextStyle::BODY,
+        ];
+        let spans = vec![
+            RenderSpan {
+                text: "aa".into(),
+                style: 0,
+                width: 40.0,
+            },
+            RenderSpan {
+                text: "bb".into(),
+                style: 1,
+                width: 20.0,
+            },
+        ];
+        let mut measure =
+            |t: &str, s: TextStyle| t.chars().count() as f32 * if s.bold { 20.0 } else { 10.0 };
+        assert_eq!(x_at_byte(&spans, &styles, 0, &mut measure), 0.0);
+        assert_eq!(x_at_byte(&spans, &styles, 2, &mut measure), 40.0);
+        assert_eq!(x_at_byte(&spans, &styles, 3, &mut measure), 50.0);
+        assert_eq!(x_at_byte(&spans, &styles, 4, &mut measure), 60.0);
+    }
+
+    #[test]
+    fn paint_faux_bold_draws_twice_and_link_underlines() {
+        // faux-bold 双绘（字形数多于纯文本）；链接下划线出矩形。
+        let mut plain = Markdown::new("粗");
+        let mut bold = Markdown::new("**粗**");
+        let mut link = Markdown::new("[链](u)");
+        let mut tp = TextBatch::new();
+        let mut tb = TextBatch::new();
+        let mut tl = TextBatch::new();
+        let sp = plain.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut tp);
+        let sb = bold.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut tb);
+        let sl = link.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut tl);
+        let mut rp = RectBatch::new();
+        let mut rb = RectBatch::new();
+        let mut rl = RectBatch::new();
+        plain.paint(
+            Rect::from_xywh(0.0, 0.0, sp.width, sp.height),
+            &mut rp,
+            &mut tp,
+        );
+        bold.paint(
+            Rect::from_xywh(0.0, 0.0, sb.width, sb.height),
+            &mut rb,
+            &mut tb,
+        );
+        link.paint(
+            Rect::from_xywh(0.0, 0.0, sl.width, sl.height),
+            &mut rl,
+            &mut tl,
+        );
+        assert!(tb.len() > tp.len(), "粗体应双绘出更多字形");
+        assert!(rl.len() >= 1, "链接应有下划线矩形");
     }
 
     #[test]

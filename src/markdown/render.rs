@@ -243,7 +243,10 @@ fn render_blocks(
                     };
                     let body = ctx.style(TextStyle::BODY);
                     let marker_w = ctx.width_of(&marker, TextStyle::BODY);
-                    let mut lines: Vec<RenderLine> = Vec::new();
+                    // 按 item.blocks 顺序流式产出：段落成行块（首块带标记、
+                    // 其余悬挂 padding），嵌套块就地加深缩进递归——保视觉序
+                    // （[Para, List, Para] 不得倒成段落全前置）。
+                    let mut first = true;
                     for part in &item.blocks {
                         if let Block::Paragraph(inlines) = part {
                             let sub = wrap(
@@ -254,53 +257,33 @@ fn render_blocks(
                                 max_width - marker_w,
                                 ctx,
                             );
-                            for (li, line) in sub.into_iter().enumerate() {
-                                if li == 0 && lines.is_empty() {
+                            let head = if first { marker.clone() } else { String::new() };
+                            let lines = sub
+                                .into_iter()
+                                .enumerate()
+                                .map(|(li, line)| {
+                                    let prefix = if li == 0 { head.clone() } else { String::new() };
                                     let mut spans = vec![RenderSpan {
-                                        text: marker.clone(),
+                                        text: prefix,
                                         style: body,
                                         width: marker_w,
                                     }];
                                     spans.extend(line.spans);
-                                    lines.push(RenderLine {
+                                    RenderLine {
                                         spans,
                                         width: line.width + marker_w,
-                                    });
-                                } else {
-                                    let mut spans = vec![RenderSpan {
-                                        text: String::new(),
-                                        style: body,
-                                        width: marker_w,
-                                    }];
-                                    spans.extend(line.spans);
-                                    lines.push(RenderLine {
-                                        spans,
-                                        width: line.width + marker_w,
-                                    });
-                                }
-                            }
-                        }
-                    }
-                    if lines.is_empty() {
-                        lines.push(RenderLine {
-                            spans: vec![RenderSpan {
-                                text: marker.clone(),
-                                style: body,
-                                width: marker_w,
-                            }],
-                            width: marker_w,
-                        });
-                    }
-                    out.push(RenderBlock {
-                        kind: BlockKind::ListItem,
-                        indent,
-                        gap_before: GAP_LIST_ITEM * metrics.line_height,
-                        line_height: metrics.line_height,
-                        lines,
-                    });
-                    // 嵌套块（嵌套列表/引用等）加深缩进递归。
-                    for part in &item.blocks {
-                        if !matches!(part, Block::Paragraph(_)) {
+                                    }
+                                })
+                                .collect();
+                            out.push(RenderBlock {
+                                kind: BlockKind::ListItem,
+                                indent,
+                                gap_before: GAP_LIST_ITEM * metrics.line_height,
+                                line_height: metrics.line_height,
+                                lines,
+                            });
+                            first = false;
+                        } else {
                             render_blocks(
                                 std::slice::from_ref(part),
                                 indent + ITEM_INDENT * metrics.text_size,
@@ -310,6 +293,23 @@ fn render_blocks(
                                 out,
                             );
                         }
+                    }
+                    if first {
+                        // 空项：单行只带标记。
+                        out.push(RenderBlock {
+                            kind: BlockKind::ListItem,
+                            indent,
+                            gap_before: GAP_LIST_ITEM * metrics.line_height,
+                            line_height: metrics.line_height,
+                            lines: vec![RenderLine {
+                                spans: vec![RenderSpan {
+                                    text: marker.clone(),
+                                    style: body,
+                                    width: marker_w,
+                                }],
+                                width: marker_w,
+                            }],
+                        });
                     }
                 }
             }
@@ -679,6 +679,23 @@ mod tests {
         assert_eq!(item.lines[1].spans[1].text, "甲甲甲");
         assert_eq!(item.lines[2].spans[1].text, "甲甲");
         assert_eq!(item.lines[0].width, 50.0);
+    }
+
+    #[test]
+    fn list_item_content_keeps_block_order() {
+        // 项内容 [Para, List, Para]：嵌套列表后回到项续文，渲染行序 = 视觉序。
+        let doc = parse_markdown("- 甲\n  - 乙\n  丙");
+        let out = render_markdown(&doc, metrics(), 400.0, &mut fixed);
+        let texts: Vec<String> = out
+            .blocks
+            .iter()
+            .flat_map(|b| b.lines.iter())
+            .map(|l| l.spans.iter().map(|s| s.text.as_str()).collect())
+            .collect();
+        assert_eq!(
+            texts,
+            vec!["● 甲".to_string(), "● 乙".to_string(), "丙".to_string()]
+        );
     }
 
     #[test]

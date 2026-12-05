@@ -95,7 +95,7 @@ pub fn highlight(code: &str) -> Vec<TokenSpan> {
             i += 1;
             while i < chars.len() {
                 match chars[i] {
-                    '\\' => i += 2,
+                    '\\' => i = (i + 2).min(chars.len()),
                     '"' => {
                         i += 1;
                         break;
@@ -220,6 +220,18 @@ mod tests {
                 ("\nnext".to_string(), TokenClass::Plain),
             ]
         );
+    }
+
+    #[test]
+    fn trailing_backslash_escape_stays_in_bounds() {
+        // 字符串中途遇结尾孤 `\`（流式截断）：span 区间不得越出字符数（公开 API 契约）。
+        let code = "\"半截 \\";
+        let n = code.chars().count();
+        let spans = highlight(code);
+        for s in &spans {
+            assert!(s.end <= n, "span 越界：{:?} > {n}", s.end);
+        }
+        assert_eq!(spans.last().unwrap().class, TokenClass::String);
     }
 
     #[test]

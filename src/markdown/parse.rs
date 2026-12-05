@@ -581,6 +581,12 @@ fn parse_inlines(text: &str) -> Vec<Inline> {
                     continue;
                 }
                 let run = run_len(bytes, i, c);
+                // run≥4 一律按字面：不与自身残段配对产出空粗体吞文本。
+                if run >= 4 {
+                    buf.push_str(&text[i..i + run]);
+                    i += run;
+                    continue;
+                }
                 if run == 3 {
                     if let Some(close) = find_run(bytes, i + 3, c, 3) {
                         append_inlines(&mut out, vec![Inline::Text(std::mem::take(&mut buf))]);
@@ -590,19 +596,22 @@ fn parse_inlines(text: &str) -> Vec<Inline> {
                         i = close + 3;
                         continue;
                     }
+                    buf.push_str(&text[i..i + 3]);
+                    i += 3;
+                    continue;
                 }
-                let take = run.min(2);
-                match find_run(bytes, i + take, c, take) {
+                // run == 1/2：em/strong；闭合搜索越过整个开 run（不配自身残段）。
+                match find_run(bytes, i + run, c, run) {
                     Some(close) => {
                         append_inlines(&mut out, vec![Inline::Text(std::mem::take(&mut buf))]);
-                        let inner = parse_inlines(&text[i + take..close]);
-                        let node = if take == 2 {
+                        let inner = parse_inlines(&text[i + run..close]);
+                        let node = if run == 2 {
                             Inline::Strong(inner)
                         } else {
                             Inline::Emphasis(inner)
                         };
                         out.push(node);
-                        i = close + take;
+                        i = close + run;
                     }
                     None => {
                         buf.push_str(&text[i..i + run]);
@@ -995,6 +1004,14 @@ mod tests {
     fn blocks_split_on_blank_lines() {
         let doc = parse_markdown("段一\n\n段二");
         assert_eq!(doc.blocks, vec![para("段一"), para("段二")]);
+    }
+
+    #[test]
+    fn unmatched_long_delimiter_runs_stay_literal() {
+        // 定界符 run≥4 不得与自身残段配对产出空粗体（吞掉整串星号）。
+        // （孤立 `____` 是分割线属正确行为，行内才是本用例。）
+        assert_eq!(parse_markdown("a **** b").blocks, vec![para("a **** b")]);
+        assert_eq!(parse_markdown("a ____ b").blocks, vec![para("a ____ b")]);
     }
 
     #[test]
