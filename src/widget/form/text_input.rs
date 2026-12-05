@@ -95,6 +95,8 @@ pub struct TextInput {
     last_clear_rev: u64,
     /// 密文掩码显示 (见 [`TextInput::masked`])：true 时显示 ●，内部值不变。
     masked: bool,
+    /// 回车回调 (见 [`TextInput::on_enter`]；IME 合成期不触发)。
+    enter_cb: Option<Box<dyn Fn() -> Box<dyn std::any::Any>>>,
     /// 掩码显示绑定 (每帧取态; 见 [`TextInput::bind_masked`])。
     masked_binding: Option<MaskedBinding>,
     /// 是否获得焦点。
@@ -163,6 +165,7 @@ impl TextInput {
             clear_binding: None,
             last_clear_rev: 0,
             masked: false,
+            enter_cb: None,
             masked_binding: None,
             focused: false,
             font_size: theme.font_size_body(),
@@ -355,6 +358,13 @@ impl TextInput {
     /// 设置文本变化回调 (每次编辑后触发)。
     pub fn on_change<M: 'static>(mut self, f: impl Fn(&str) -> M + 'static) -> Self {
         self.editor = self.editor.on_change(f);
+        self
+    }
+
+    /// 设置回车回调（回车触发一次；**IME 合成期回车只上屏不触发**——中文
+    /// 输入的选词回车不得误发，见 chat-ui-polish P-1）。
+    pub fn on_enter<M: 'static>(mut self, f: impl Fn() -> M + 'static) -> Self {
+        self.enter_cb = Some(Box::new(move || Box::new(f())));
         self
     }
 
@@ -759,7 +769,12 @@ impl Widget for TextInput {
                     EventResult::Consumed
                 }
                 Key::Named(NamedKey::Enter) => {
-                    // 单行输入框忽略回车
+                    // IME 合成期回车是选词上屏，不触发回调（守卫）。
+                    if self.preedit.is_none()
+                        && let Some(cb) = &self.enter_cb
+                    {
+                        msgs.push(cb());
+                    }
                     EventResult::Consumed
                 }
                 _ => EventResult::Ignored,
@@ -1089,6 +1104,69 @@ mod tests {
         let mut rects = RectBatch::new();
         chromeless.paint(area, &mut rects, &mut texts);
         assert!(rects.is_empty(), "chromeless 不应自绘外壳 (背景/边框)");
+    }
+
+    #[test]
+    fn enter_fires_on_enter_except_during_composition() {
+        let area = Rect::default();
+        let mut t = TextInput::new().on_enter(|| "sent");
+        // IME 合成期回车 = 选词上屏语义，不触发回调。
+        let mut msgs = Vec::new();
+        t.event(
+            &Event::Ime(ImeEvent::Preedit {
+                value: "ni".into(),
+                cursor: None,
+            }),
+            area,
+            &mut msgs,
+        );
+        t.event(
+            &Event::Key {
+                key: Key::Named(NamedKey::Enter),
+                pressed: true,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            },
+            area,
+            &mut msgs,
+        );
+        assert!(msgs.is_empty(), "IME 合成期回车不得触发 on_enter");
+        // 上屏后回车：触发一次。
+        t.event(
+            &Event::Ime(ImeEvent::Commit {
+                value: "你".into()
+            }),
+            area,
+            &mut msgs,
+        );
+        t.event(
+            &Event::Key {
+                key: Key::Named(NamedKey::Enter),
+                pressed: true,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            },
+            area,
+            &mut msgs,
+        );
+        assert_eq!(msgs.len(), 1, "回车应产出一次回调消息");
+        // 未注册回调：回车仍被消费、零消息（旧行为不变）。
+        let mut plain = TextInput::new();
+        let mut msgs = Vec::new();
+        plain.event(
+            &Event::Key {
+                key: Key::Named(NamedKey::Enter),
+                pressed: true,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            },
+            area,
+            &mut msgs,
+        );
+        assert!(msgs.is_empty(), "未注册时回车零消息");
     }
 
     #[test]
