@@ -162,7 +162,8 @@ impl IconInput {
         }
     }
 
-    /// 绑定主题：每帧从应用状态重取主题, 刷新外框背景/边框/焦点边框色;
+    /// 绑定主题：每帧从应用状态重取主题, 刷新外框背景/边框/焦点边框色,
+    /// 并**喂到内层 [`TextInput`] 的文字色**（密码框的 ● 也要随主题走）;
     /// 图标色仍由 [`IconInput::bind_icon_color`] /
     /// [`IconInput::bind_icon_hover_color`] 各自负责, 本绑定不碰。
     ///
@@ -172,12 +173,34 @@ impl IconInput {
         mut self,
         f: impl Fn(&S) -> T + 'static,
     ) -> Self {
+        let f = std::rc::Rc::new(f);
+        let f_outer = std::rc::Rc::clone(&f);
         self.theme_binding = Some(Box::new(move |state: &dyn Any| {
             let state = state
                 .downcast_ref::<S>()
                 .expect("IconInput 主题绑定的状态类型不匹配");
-            IconInputColors::from_theme(&f(state))
+            IconInputColors::from_theme(&f_outer(state))
         }));
+        self.input = self.input.bind_theme(move |state: &S| f(state));
+        self
+    }
+
+    /// 密文掩码透传 (见 [`TextInput::masked`]): 正文显示 ●, 内部值不变。
+    pub fn masked(mut self, masked: bool) -> Self {
+        self.input = self.input.masked(masked);
+        self
+    }
+
+    /// 掩码态每帧绑定透传 (见 [`TextInput::bind_masked`])。
+    pub fn bind_masked<S: 'static>(mut self, f: impl Fn(&S) -> bool + 'static) -> Self {
+        self.input = self.input.bind_masked(f);
+        self
+    }
+
+    /// 清空信号透传 (见 [`TextInput::bind_clear`]): rev 变化清空内层正文
+    /// (密码框「保存后清空」链路)。
+    pub fn bind_clear<S: 'static>(mut self, f: impl Fn(&S) -> u64 + 'static) -> Self {
+        self.input = self.input.bind_clear(f);
         self
     }
 
@@ -872,5 +895,67 @@ mod tests {
             assert_eq!(msgs.len(), 1, "眼睛态 (open={open}) 点击应产出消息");
             assert_eq!(msgs[0].downcast_ref::<u8>(), Some(&7));
         }
+    }
+
+    /// `masked` 透传: 内层输入画掩码 ● (每字符一个), 内部值不变。
+    #[test]
+    fn masked_passthrough_shows_dots_in_inner_input() {
+        let mut ii = IconInput::new().width(200.0).masked(true);
+        ii.set_text("sk");
+        assert_eq!(ii.value(), "sk", "内部值保持原文");
+        ii.layout(
+            Constraints::loose(Size::new(400.0, 400.0)),
+            &mut TextBatch::new(),
+        );
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        ii.paint(icon_input_area(), &mut rects, &mut texts);
+        let dot_adv = texts.measure("●", LightTheme.font_size_body());
+        let xs: Vec<f32> = texts.glyph_clips().map(|g| g.0[0]).collect();
+        // 眼睛/放大镜不画文字; 正文恰 2 个掩码字形 (占位不显示, 文本非空)。
+        let text_glyphs = xs.len();
+        assert_eq!(text_glyphs, 2, "内部输入应画 2 个掩码字形, 实际 {xs:?}");
+        if let (Some(&x0), Some(&x1)) = (xs.first(), xs.get(1)) {
+            assert!((x1 - x0 - dot_adv).abs() < 0.01, "掩码步进应为 ● 宽");
+        }
+    }
+
+    /// `bind_clear` 透传: rev 变化清空内层正文 (密码框「保存后清空」链路)。
+    #[test]
+    fn bind_clear_passthrough_clears_inner_text() {
+        struct S(u64);
+        let mut ii = IconInput::new().width(200.0).bind_clear(|s: &S| s.0);
+        ii.set_text("secret-key");
+        ii.sync(&S(0));
+        assert_eq!(ii.value(), "secret-key", "首次同步 (同 rev) 不清");
+        ii.sync(&S(1));
+        assert_eq!(ii.value(), "", "rev 变化 → 清空");
+    }
+
+    /// `bind_theme` 必须喂到内层输入的文字色 (密码框 ● 也要随主题走)。
+    /// 用 `SceneTheme` 同 TextInput 成法: 同一类型换调色板。
+    #[test]
+    fn bind_theme_feeds_inner_input_text_color() {
+        use crate::theme::{ScenePalette, SceneTheme};
+        struct S(SceneTheme);
+        let palette = ScenePalette {
+            base: Color::WHITE,
+            accent: Color::WHITE,
+            text_primary: Color::from_srgb8(9, 9, 9),
+            text_secondary: Color::WHITE,
+            surface: Color::WHITE,
+            surface_input: Color::WHITE,
+            backdrop_light: Color::WHITE,
+            backdrop_dark: Color::WHITE,
+        };
+        let mut ii = IconInput::new()
+            .width(200.0)
+            .bind_theme(|s: &S| s.0.clone());
+        ii.sync(&S(SceneTheme::new(palette)));
+        assert_eq!(
+            ii.input.text_color(),
+            Color::from_srgb8(9, 9, 9),
+            "内层正文色应来自每帧主题绑定"
+        );
     }
 }
