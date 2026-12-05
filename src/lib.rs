@@ -19,6 +19,7 @@ pub mod image;
 mod job;
 pub mod layout;
 pub mod log;
+pub mod markdown;
 /// 应用持久化核心 (config_dir/atomic_save/load_or_default/DirtyFlag/VersionedDoc)。
 /// 仅 `persist` feature 启用: 默认关闭不拉序列化栈, 产品显式开启。
 #[cfg(feature = "persist")]
@@ -44,6 +45,8 @@ pub use job::{AsyncJob, CancelFlag, CancelToken, SearchNav};
 pub use layout::{
     Color, Constraints, Edges, FlowChild, Point, Rect, Size, distribute, srgb_to_linear,
 };
+/// markdown 渲染组件（GFM 子集）：解析 → AST。渲染层随后续切片补齐。
+pub use markdown::{Align, Block, Document, Inline, ListItem, parse_markdown};
 pub use render::{
     BackgroundConfig, BackgroundFrame, Context as RenderContext, ImageBatch, RectBatch,
     RenderError, ScaleMode, TextBatch,

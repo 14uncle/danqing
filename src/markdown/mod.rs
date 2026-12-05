@@ -1,0 +1,10 @@
+//! @author 十四叔
+//! @date 2026/12/05
+//! markdown 渲染组件（GFM 子集）：解析 → AST → 块级/行内渲染。
+//!
+//! 分层：`parse` 纯逻辑解析（零 UI）；渲染层（MD-2 起）消费 AST 走框架文本
+//! 肌肉。元素集与容错口径见 `parse` 模块头。
+
+mod parse;
+
+pub use parse::{Align, Block, Document, Inline, ListItem, parse_markdown};
