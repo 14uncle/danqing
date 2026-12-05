@@ -408,19 +408,24 @@ impl Tabs {
             // 行内基线口径与横向一致 (行高 = tab_bar_height)。
             let baseline = texts.title_baseline(self.tab_bar_height, f32::from(self.font_size));
             for (i, title_w) in title_ws.iter().enumerate() {
-                self.tab_areas[i] =
-                    Rect::new(Point::new(tab_pad, baseline), Size::new(*title_w, 0.0));
+                // 行偏移必须进 tab_areas/icon_rects: paint 消费的是这两个数组,
+                // 漏加行偏移会让全部标签叠印在第一行 (review Critical)。
+                let row_y = i as f32 * self.tab_bar_height;
+                self.tab_areas[i] = Rect::new(
+                    Point::new(tab_pad, row_y + baseline),
+                    Size::new(*title_w, 0.0),
+                );
                 self.icon_rects[i] = if self.icons.get(i).and_then(|o| o.as_ref()).is_some() {
                     let icon_y = (self.tab_bar_height - self.icon_size) / 2.0;
                     Some(Rect::new(
-                        Point::new(tab_pad, icon_y),
+                        Point::new(tab_pad, row_y + icon_y),
                         Size::new(self.icon_size, self.icon_size),
                     ))
                 } else {
                     None
                 };
                 self.hit_rects[i] = Rect::new(
-                    Point::new(0.0, i as f32 * self.tab_bar_height),
+                    Point::new(0.0, row_y),
                     Size::new(row_w, self.tab_bar_height),
                 );
             }
@@ -1312,6 +1317,56 @@ mod tests {
             inds[0].size,
             Size::new(INDICATOR_H, hit.size.height),
             "竖线宽 2px, 行高贯通"
+        );
+    }
+
+    /// 纵向条目**文字/图标落点**必须逐行下移 (review Critical 回归锁):
+    /// `tab_areas`/`icon_rects` 存的是条内坐标, 必须含行偏移, 否则 paint 后
+    /// 五个标签叠印在第一行同一位置 —— 命中/指示线/hover 都吃 hit_rects(正确),
+    /// 只有文字维度瞎, 所以必须有本条文字落点断言。
+    /// A/B: 去掉 measure_tabs 纵向分支的行偏移须精确红 (基线数 < 行数)。
+    #[test]
+    fn vertical_labels_stack_row_by_row_not_overprinted() {
+        let mut tabs = Tabs::default()
+            .tab("外观")
+            .icon(vec![0; 4], 1, 1)
+            .tab("模型服务")
+            .icon(vec![0; 4], 1, 1)
+            .tab("数据与语料")
+            .vertical();
+        let (_rects, _size, texts) = paint_tabs(&mut tabs);
+        // 文字: 按 y 聚类数恰为行数 (叠印会塌成一类), 类间距恰为行高。
+        // 容差聚类而非精确去重: 字形 quad 顶随字形盒差 1px, 同行不共一个浮点值。
+        let mut ys: Vec<f32> = texts.glyph_clips().map(|g| g.0[1]).collect();
+        ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let mut rows: Vec<f32> = Vec::new();
+        for y in ys {
+            match rows.last_mut() {
+                Some(last) if y - *last < 4.0 => {}
+                _ => rows.push(y),
+            }
+        }
+        assert_eq!(rows.len(), 3, "三行应恰聚成三类 (叠印会只剩一类): {rows:?}");
+        for w in rows.windows(2) {
+            assert!(
+                (w[1] - w[0] - tabs.tab_bar_height).abs() < 0.05,
+                "行间距应为行高: {rows:?}"
+            );
+        }
+        // 存储面: tab_areas / icon_rects 同样逐行下移 (paint 直接消费它们)。
+        for i in 0..3 {
+            let expect = tabs.tab_areas[0].origin.y + i as f32 * tabs.tab_bar_height;
+            assert!(
+                (tabs.tab_areas[i].origin.y - expect).abs() < 0.01,
+                "tab_areas 行偏移"
+            );
+        }
+        // 前两行带图标 (第三行无图标, 不进本断言): 相邻差一个行高。
+        let a = tabs.icon_rects[0].unwrap();
+        let b = tabs.icon_rects[1].unwrap();
+        assert!(
+            (b.origin.y - a.origin.y - tabs.tab_bar_height).abs() < 0.01,
+            "icon_rects 行偏移"
         );
     }
 

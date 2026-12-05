@@ -958,4 +958,20 @@ mod tests {
             "内层正文色应来自每帧主题绑定"
         );
     }
+
+    /// 图标色/悬停色每帧绑定通路 (密码框眼睛随主题走的必经处; review Required 回归钉)。
+    #[test]
+    fn bind_icon_color_and_hover_refresh_each_frame() {
+        struct S(Color, Color);
+        let mut ii = IconInput::new()
+            .bind_icon_color(|s: &S| s.0)
+            .bind_icon_hover_color(|s: &S| s.1);
+        ii.sync(&S(Color::from_srgb8(1, 2, 3), Color::from_srgb8(4, 5, 6)));
+        assert_eq!(ii.icon_color, Color::from_srgb8(1, 2, 3), "图标色每帧取态");
+        assert_eq!(
+            ii.icon_hover_bg,
+            Color::from_srgb8(4, 5, 6),
+            "悬停色每帧取态"
+        );
+    }
 }
