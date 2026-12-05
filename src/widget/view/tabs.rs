@@ -3,9 +3,10 @@
 //!
 //! Tabs 组件：带可视化 tab 栏的多面板切换容器。
 //!
-//! 水平顶部 tab 栏 + 面板切换。tab 栏自绘 (文字 + 选中指示线)，
+//! 横向（默认，水平顶部）或纵向（[`Tabs::vertical`]，侧栏导航）tab 栏 + 面板切换。
+//! tab 栏自绘 (文字 + 选中指示线：横向在条目底、纵向在条目左)，
 //! 面板切换逻辑与 [`MultiPanel`] 一致：sync 传播全部子组件，
-//! layout/paint/event 只作用于 active 面板。
+//! layout/paint/event 只作用于 active 面板（横向面板在栏下、纵向在栏右）。
 
 use std::any::Any;
 
@@ -133,6 +134,9 @@ pub struct Tabs {
     badges: Vec<bool>,
     /// 面板顶部间距 (theme token)。
     panel_pad: f32,
+    /// 纵向模式（侧栏导航）：条目自上而下堆叠、指示线在条目左侧、面板在条右侧。
+    /// 默认 false（横向，既有观感零变化）。
+    vertical: bool,
 }
 
 /// tab 栏底部指示线高度。
@@ -192,6 +196,7 @@ impl Tabs {
             badge_bindings: Vec::new(),
             badges: Vec::new(),
             panel_pad: panel_top_pad(theme),
+            vertical: false,
         }
     }
 
@@ -244,6 +249,17 @@ impl Tabs {
     /// (标题栏导航、工具条) 时打开: 只换文字色的一档色差太弱, 用户看不出可点。
     pub fn hover_highlight(mut self) -> Self {
         self.hover_highlight = true;
+        self
+    }
+
+    /// 切换为纵向页签条（侧栏导航）：条目自上而下堆叠、行行紧贴、行宽统一
+    /// （取最宽条目 + 左右 padding），选中指示线旋转到条目左侧竖线，
+    /// hover 高亮/角标/选中文字色沿用横向同一套成法。
+    ///
+    /// 默认横向（标题栏页签、面板容器观感零变化）。纯页签条（不挂面板）时
+    /// 高度按条目数计、宽度按行宽计；挂面板时面板在条右侧（镜像横向的「栏下」）。
+    pub fn vertical(mut self) -> Self {
+        self.vertical = true;
         self
     }
 
@@ -375,6 +391,41 @@ impl Tabs {
         self.icon_rects.resize(n, None);
         self.hit_rects.resize(n, Rect::default());
         let tab_pad = 12.0; // 每个 tab 左右 padding
+        // 纵向：条目自上而下堆叠，行宽统一 (最宽条目 + 左右 padding) ——
+        // 侧栏热区/hover 底成整齐一列，不随文字长短参差。
+        if self.vertical {
+            let mut title_ws = Vec::with_capacity(n);
+            for (i, label) in self.labels.iter().enumerate() {
+                let text_w = texts.measure(label, self.font_size);
+                let has_icon = self.icons.get(i).and_then(|o| o.as_ref()).is_some();
+                title_ws.push(if has_icon {
+                    self.icon_size + self.icon_gap + text_w
+                } else {
+                    text_w
+                });
+            }
+            let row_w = title_ws.iter().fold(0.0f32, |a, &b| a.max(b)) + tab_pad * 2.0;
+            // 行内基线口径与横向一致 (行高 = tab_bar_height)。
+            let baseline = texts.title_baseline(self.tab_bar_height, f32::from(self.font_size));
+            for (i, title_w) in title_ws.iter().enumerate() {
+                self.tab_areas[i] =
+                    Rect::new(Point::new(tab_pad, baseline), Size::new(*title_w, 0.0));
+                self.icon_rects[i] = if self.icons.get(i).and_then(|o| o.as_ref()).is_some() {
+                    let icon_y = (self.tab_bar_height - self.icon_size) / 2.0;
+                    Some(Rect::new(
+                        Point::new(tab_pad, icon_y),
+                        Size::new(self.icon_size, self.icon_size),
+                    ))
+                } else {
+                    None
+                };
+                self.hit_rects[i] = Rect::new(
+                    Point::new(0.0, i as f32 * self.tab_bar_height),
+                    Size::new(row_w, self.tab_bar_height),
+                );
+            }
+            return;
+        }
         let mut x = 0.0f32;
         for (i, label) in self.labels.iter().enumerate() {
             let text_w = texts.measure(label, self.font_size);
@@ -408,6 +459,30 @@ impl Tabs {
             );
             // 下一个 tab 起始位置
             x = title_x + title_w + tab_pad;
+        }
+    }
+
+    /// active 面板的绘制/事件区域（相对 area）：横向在页签栏下方，
+    /// 纵向在页签条右侧（条宽 + 面板间距）。
+    fn panel_rect(&self, area: Rect) -> Rect {
+        if self.vertical {
+            let bar_w = self
+                .hit_rects
+                .iter()
+                .map(|r| r.size.width)
+                .fold(0.0f32, f32::max);
+            Rect::new(
+                Point::new(area.origin.x + bar_w + self.panel_gap(), area.origin.y),
+                self.active_size,
+            )
+        } else {
+            Rect::new(
+                Point::new(
+                    area.origin.x,
+                    area.origin.y + self.tab_bar_height + self.panel_gap(),
+                ),
+                self.active_size,
+            )
         }
     }
 
@@ -492,7 +567,33 @@ impl Widget for Tabs {
         }
         // 测量 tab 栏
         self.measure_tabs(texts);
-        // 纯页签条按**内容宽**上报 (嵌进标题栏居中放置需要真实宽度);
+        // 纵向：条目沿 Y 堆叠 —— 高度内容计（有面板时占满约束高），宽度内容计。
+        if self.vertical {
+            let bar_w = self
+                .hit_rects
+                .iter()
+                .map(|r| r.size.width)
+                .fold(0.0f32, f32::max);
+            let content_h = self
+                .hit_rects
+                .last()
+                .map(|r| r.origin.y + r.size.height)
+                .unwrap_or(0.0);
+            let total_h = if self.children.is_empty() {
+                content_h.min(constraints.max().height)
+            } else {
+                constraints.max().height
+            };
+            let child_max_w = (constraints.max().width - bar_w - self.panel_gap()).max(0.0);
+            let child_constraints = Constraints::loose(Size::new(child_max_w, total_h));
+            self.active_size = match self.children.get_mut(self.active) {
+                Some(child) => child.layout(child_constraints, texts),
+                None => Size::ZERO,
+            };
+            let total_w = bar_w + self.panel_gap() + self.active_size.width;
+            return constraints.constrain(Size::new(total_w, total_h));
+        }
+        // 横向：纯页签条按**内容宽**上报 (嵌进标题栏居中放置需要真实宽度);
         // 有面板时照旧占满约束宽。
         let total_w = if self.children.is_empty() {
             self.hit_rects
@@ -584,31 +685,42 @@ impl Widget for Tabs {
                     );
                 }
 
-                // 选中指示线：以标题区域为基准居中
+                // 选中指示线：横向在条目底（以标题区域为基准居中），
+                // 纵向旋转为条目左侧竖线（贴行左缘、行高贯通）。
                 if self.active == i {
-                    let indicator_w = text_info.size.width + INDICATOR_PAD * 2.0;
-                    let indicator_x = area.origin.x + text_info.origin.x - INDICATOR_PAD;
-                    let indicator_y = area.origin.y + self.tab_bar_height - INDICATOR_H;
-                    rects.push_rect(
-                        Rect::new(
-                            Point::new(indicator_x, indicator_y),
-                            Size::new(indicator_w, INDICATOR_H),
-                        ),
-                        self.color_indicator,
-                        1.0,
-                    );
+                    if self.vertical {
+                        if let Some(hit) = self.hit_rects.get(i) {
+                            rects.push_rect(
+                                Rect::new(
+                                    Point::new(
+                                        area.origin.x + hit.origin.x,
+                                        area.origin.y + hit.origin.y,
+                                    ),
+                                    Size::new(INDICATOR_H, hit.size.height),
+                                ),
+                                self.color_indicator,
+                                1.0,
+                            );
+                        }
+                    } else {
+                        let indicator_w = text_info.size.width + INDICATOR_PAD * 2.0;
+                        let indicator_x = area.origin.x + text_info.origin.x - INDICATOR_PAD;
+                        let indicator_y = area.origin.y + self.tab_bar_height - INDICATOR_H;
+                        rects.push_rect(
+                            Rect::new(
+                                Point::new(indicator_x, indicator_y),
+                                Size::new(indicator_w, INDICATOR_H),
+                            ),
+                            self.color_indicator,
+                            1.0,
+                        );
+                    }
                 }
             }
         }
 
         // ── active 面板 ──
-        let panel_area = Rect::new(
-            Point::new(
-                area.origin.x,
-                area.origin.y + self.tab_bar_height + self.panel_gap(),
-            ),
-            self.active_size,
-        );
+        let panel_area = self.panel_rect(area);
         if let Some(child) = self.children.get(self.active) {
             child.paint(panel_area, rects, texts);
         }
@@ -631,13 +743,7 @@ impl Widget for Tabs {
             }
         }
         // ── active 面板 ──
-        let panel_area = Rect::new(
-            Point::new(
-                area.origin.x,
-                area.origin.y + self.tab_bar_height + self.panel_gap(),
-            ),
-            self.active_size,
-        );
+        let panel_area = self.panel_rect(area);
         if let Some(child) = self.children.get(self.active) {
             child.paint_image(panel_area, images);
         }
@@ -676,13 +782,7 @@ impl Widget for Tabs {
         }
 
         // 转发给 active 面板
-        let panel_area = Rect::new(
-            Point::new(
-                area.origin.x,
-                area.origin.y + self.tab_bar_height + self.panel_gap(),
-            ),
-            self.active_size,
-        );
+        let panel_area = self.panel_rect(area);
         match self.children.get_mut(self.active) {
             Some(child) => child.event(event, panel_area, msgs),
             None => EventResult::Ignored,
@@ -1108,5 +1208,169 @@ mod tests {
         };
         let _ = tabs.event(&click, Rect::new(Point::ZERO, size), &mut msgs);
         assert_eq!(tabs.active, 1, "点击 tab 应切换 active");
+    }
+
+    /// 统计选中指示线实例 (radius 1.0 四角同值) —— 与角标圆点 ([3.0;4])、
+    /// hover 底 (radius_sm) 可辨。
+    fn indicator_rects(rects: &RectBatch) -> Vec<Rect> {
+        rects
+            .instance_rects()
+            .into_iter()
+            .zip(rects.instance_radii())
+            .filter(|(_, r)| *r == [1.0; 4])
+            .map(|(rect, _)| rect)
+            .collect()
+    }
+
+    /// 纵向纯页签条几何: 条目自上而下堆叠、行行紧贴、行宽统一 (侧栏热区/hover 底
+    /// 成整齐一列), 上报尺寸 = 内容尺寸。
+    /// A/B: 把 measure_tabs 纵向分支的行距改成 0.5× 行高须精确红。
+    #[test]
+    fn vertical_bar_only_stacks_rows_and_sizes_to_content() {
+        let mut tabs = Tabs::default()
+            .tab("外观")
+            .tab("模型服务")
+            .tab("数据与语料")
+            .vertical();
+        let mut texts = TextBatch::default();
+        let size = tabs.layout(loose(), &mut texts);
+        assert_eq!(
+            size.height,
+            tabs.tab_bar_height * 3.0,
+            "纵向高度 = 行数 × 行高"
+        );
+        let widths: Vec<f32> = tabs.hit_rects.iter().map(|r| r.size.width).collect();
+        assert!(
+            widths.windows(2).all(|w| w[0] == w[1]),
+            "纵向各行等宽 (最宽条目 + 左右 padding)"
+        );
+        assert_eq!(size.width, widths[0], "上报宽度 = 行宽");
+        for w in tabs.hit_rects.windows(2) {
+            assert_eq!(
+                w[1].origin.y,
+                w[0].origin.y + w[0].size.height,
+                "行行紧贴无重叠"
+            );
+        }
+    }
+
+    /// 纵向纯页签条选中态语义 (镜像横向 bar-only 回归锁): 点击后 active 跟手、
+    /// 消息照发, sync 不被钳回 0。clamp_active 坑纵向不得复发。
+    /// A/B: 把 clamp_active 判界改回 children.len() 须精确红。
+    #[test]
+    fn vertical_bar_only_click_keeps_selection_and_emits_msg() {
+        let mut tabs = Tabs::default()
+            .tab("外观")
+            .tab("模型服务")
+            .tab("数据与语料")
+            .vertical()
+            .bind(|s: &State| s.active)
+            .on_change(|idx| idx);
+        let mut texts = TextBatch::default();
+        tabs.sync(&State { active: 0 });
+        let size = tabs.layout(loose(), &mut texts);
+
+        let hit = tabs.hit_rects[2];
+        let click = Event::MouseInput {
+            button: MouseButton::Left,
+            pressed: true,
+            position: Point::new(
+                hit.origin.x + hit.size.width / 2.0,
+                hit.origin.y + hit.size.height / 2.0,
+            ),
+        };
+        let mut msgs = MsgQueue::new();
+        tabs.event(&click, Rect::new(Point::ZERO, size), &mut msgs);
+
+        assert_eq!(tabs.active, 2, "点击后选中态必须落到被点的条目上");
+        assert_eq!(msgs.len(), 1, "切换消息照发");
+        assert_eq!(*msgs[0].downcast_ref::<usize>().unwrap(), 2);
+
+        tabs.sync(&State { active: 2 });
+        assert_eq!(tabs.active, 2, "纵向纯页签条 sync 后选中态保持");
+    }
+
+    /// 纵向选中指示线在条目左侧: 贴行左缘、行高贯通的 2px 竖线 (横向成法的旋转镜像)。
+    /// A/B: 指示线改回底部横线须精确红 (宽高互换)。
+    #[test]
+    fn vertical_indicator_sits_left_of_active_row() {
+        let mut tabs = Tabs::default()
+            .tab("外观")
+            .tab("模型服务")
+            .vertical()
+            .active(1);
+        let (rects, _, _) = paint_tabs(&mut tabs);
+        let inds = indicator_rects(&rects);
+        assert_eq!(inds.len(), 1, "恰一条指示线");
+        let hit = tabs.hit_rects[1];
+        assert_eq!(
+            inds[0].origin,
+            Point::new(hit.origin.x, hit.origin.y),
+            "指示线贴选中行左缘顶"
+        );
+        assert_eq!(
+            inds[0].size,
+            Size::new(INDICATOR_H, hit.size.height),
+            "竖线宽 2px, 行高贯通"
+        );
+    }
+
+    /// 纵向 hover 高亮沿用横向成法: 悬停行画一块 surface_variant 圆角底。
+    #[test]
+    fn vertical_hover_highlight_marks_hovered_row() {
+        let mut tabs = Tabs::default()
+            .tab("外观")
+            .tab("模型服务")
+            .vertical()
+            .hover_highlight();
+        tabs.sync(&State { active: 0 });
+        let mut texts = TextBatch::default();
+        let size = tabs.layout(loose(), &mut texts);
+        let hit = tabs.hit_rects[1];
+        let mut msgs = MsgQueue::new();
+        tabs.event(
+            &Event::CursorMoved(Point::new(
+                hit.origin.x + hit.size.width / 2.0,
+                hit.origin.y + hit.size.height / 2.0,
+            )),
+            Rect::new(Point::ZERO, size),
+            &mut msgs,
+        );
+        let mut rects = RectBatch::default();
+        tabs.paint(Rect::new(Point::ZERO, size), &mut rects, &mut texts);
+        let l = crate::render::LinearRgba::from(crate::LightTheme.surface_variant());
+        let expected = [l.r, l.g, l.b, l.a];
+        assert_eq!(
+            rects
+                .instance_colors()
+                .iter()
+                .filter(|c| **c == expected)
+                .count(),
+            1,
+            "悬停行应画一块 surface_variant 底色"
+        );
+    }
+
+    /// 纵向挂面板时面板在页签条**右侧** (镜像横向的「面板在下方」);
+    /// 纯页签条 (面板交 MultiPanel 保活) 是主消费形态, 此锁防纵向几何长歪。
+    #[test]
+    fn vertical_with_children_places_panel_to_the_right() {
+        let mut tabs = Tabs::default()
+            .tab("a")
+            .tab("b")
+            .child(Text::new("panel a"))
+            .child(Text::new("panel b"))
+            .vertical();
+        let mut texts = TextBatch::default();
+        let size = tabs.layout(loose(), &mut texts);
+        let bar_w = tabs.hit_rects[0].size.width;
+        let panel = tabs.panel_rect(Rect::new(Point::ZERO, size));
+        assert_eq!(
+            panel.origin,
+            Point::new(bar_w + tabs.panel_gap(), 0.0),
+            "面板贴页签条右缘"
+        );
+        assert_eq!(panel.size, tabs.active_size);
+        assert!(size.width > bar_w + tabs.panel_gap(), "面板宽度计入总宽");
     }
 }
