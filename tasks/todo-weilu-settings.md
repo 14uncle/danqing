@@ -62,6 +62,6 @@ Source spec: `../danqing-weilu/SPEC-settings-vtabs-2026-12-05.md` · Plan: `task
 
 ## Checkpoint F
 
-- [ ] `cargo fmt` + `cargo clippy -- -D warnings` + `cargo test --lib --tests` 全绿
-- [ ] danqing 提交；**等用户 push**（未 push 前产品仓解不到新 rev）
-- [ ] 产品侧 `todo-settings-vtabs.md` P0 换钉前不得开工
+- [x] `cargo fmt` + `cargo clippy -- -D warnings` + `cargo test --lib --tests` 全绿（801 测 0 败；后续 P2 补件后 804 测 0 败）
+- [x] danqing 提交；**等用户 push**（未 push 前产品仓解不到新 rev）（已 push `09dfa25..1e5bd8c`，2026-12-05 用户授权；含 P2 补件 1e5bd8c）
+- [x] 产品侧 `todo-settings-vtabs.md` P0 换钉前不得开工（已按序完成 P0–P3）
