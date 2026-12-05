@@ -48,13 +48,13 @@ Source spec: `../danqing-weilu/SPEC-settings-vtabs-2026-12-05.md` · Plan: `task
 **Description：** `IconInput` 图标从写死放大镜改为可选形态：放大镜默认不变；新增眼睛睁/闭两态，由每帧绑定通道决定显示哪个；图标点击产出消息机制不变。
 
 **Acceptance：**
-- [ ] 默认形态（放大镜）零变化（现有几何/绘制/点击测试全绿零改动）
-- [ ] 眼睛形态两态（睁/闭）几何可辨，绑定通道每帧取态切换
-- [ ] 眼睛态点击照样产出消息（点击测试覆盖两态）
+- [x] 默认形态（放大镜）零变化（现有几何/绘制/点击测试全绿零改动）
+- [x] 眼睛形态两态（睁/闭）几何可辨，绑定通道每帧取态切换
+- [x] 眼睛态点击照样产出消息（点击测试覆盖两态）
 
 **Verification：**
-- [ ] `cargo test --lib` 新增眼睛两态/点击测试全绿
-- [ ] `cargo fmt` + `cargo clippy -- -D warnings` 干净
+- [x] `cargo test --lib` 新增眼睛两态/点击测试全绿
+- [x] `cargo fmt` + `cargo clippy -- -D warnings` 干净
 
 **Dependencies：** 无
 **Files：** `src/widget/form/icon_input.rs`

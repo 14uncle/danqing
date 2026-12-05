@@ -5,7 +5,7 @@
 //!
 //! 复合组件: 内部持有 [`TextInput`] (chromeless) + 矢量图标按钮,
 //! 共享背景与边框绘制。图标点击产出独立消息, 适用于「搜索框 + 放大镜」
-//! 「路径输入 + 文件选择」等场景。
+//! 「密码框 + 眼睛」「路径输入 + 文件选择」等场景。
 
 use std::any::Any;
 use std::cell::Cell;
@@ -24,6 +24,16 @@ type ColorBinding = Box<dyn Fn(&dyn Any) -> Color>;
 type TextBinding = Box<dyn Fn(&dyn Any) -> String>;
 /// 主题绑定：每帧从应用状态产出随主题流动的颜色。
 type ThemeBinding = Box<dyn Fn(&dyn Any) -> IconInputColors>;
+/// 眼睛开合绑定: 每帧从应用状态读取 (true = 睁眼, 内容明文可见)。
+type EyeOpenBinding = Box<dyn Fn(&dyn Any) -> bool>;
+
+/// 图标形态: 放大镜 (默认) / 眼睛 (密码框「显示/隐藏」开关)。
+enum IconKind {
+    /// 放大镜 (搜索框)。
+    Magnifier,
+    /// 眼睛: 睁/闭两态由 [`IconInput::bind_eye_open`] 每帧取态。
+    Eye,
+}
 
 /// 随主题流动的图标输入框颜色子集 (构建后仍可经 [`IconInput::bind_theme`] 每帧刷新)。
 ///
@@ -58,11 +68,18 @@ const ICON_AREA_WIDTH: f32 = 32.0;
 const MAG_RADIUS: f32 = 5.0;
 /// 放大镜手柄粗细。
 const MAG_THICKNESS: f32 = 2.0;
+/// 眼睛镜片宽 (相对图标区域中心)。
+const EYE_LENS_W: f32 = 14.0;
+/// 眼睛镜片高。
+const EYE_LENS_H: f32 = 9.0;
+/// 睁眼瞳孔直径。
+const EYE_PUPIL_D: f32 = 3.0;
 
 /// 图标输入框: 左侧文本输入 + 右侧可点击图标。
 ///
 /// 文本输入复用 [`TextInput`] (chromeless 模式), 外框由本组件统一绘制。
-/// 图标通过矢量几何绘制 (放大镜: 圆圈 + 斜线), 点击产出独立消息。
+/// 图标通过矢量几何绘制 (放大镜: 圆圈 + 斜线; 眼睛: 镜片 + 瞳孔/斜杠),
+/// 点击产出独立消息。
 pub struct IconInput {
     /// 内部文本输入框 (chromeless)。
     input: TextInput,
@@ -96,6 +113,12 @@ pub struct IconInput {
     icon_hover_bg: Color,
     /// 文本绑定: 从应用状态读取文本, 与内部 TextInput 同步。
     text_binding: Option<TextBinding>,
+    /// 图标形态 (默认放大镜; 眼睛走 [`IconInput::eye`])。
+    icon_kind: IconKind,
+    /// 眼睛开合 (true = 睁眼, 内容明文可见)。
+    eye_open: bool,
+    /// 眼睛开合绑定 (每帧取态; 见 [`IconInput::bind_eye_open`])。
+    eye_open_binding: Option<EyeOpenBinding>,
     /// 显式宽度 (未指定则按约束上限)。
     width: Option<f32>,
     /// layout 缓存: 自身绝对矩形。
@@ -130,6 +153,9 @@ impl IconInput {
             icon_hover_binding: None,
             icon_hover_bg: Color::TRANSPARENT,
             text_binding: None,
+            icon_kind: IconKind::Magnifier,
+            eye_open: false,
+            eye_open_binding: None,
             width: None,
             area: Cell::new(Rect::default()),
             icon_area: Cell::new(Rect::default()),
@@ -182,6 +208,28 @@ impl IconInput {
     /// 设置图标点击时产出的消息。
     pub fn on_icon_click<M: 'static>(mut self, f: impl Fn() -> M + 'static) -> Self {
         self.on_icon_click = Some(Box::new(move || Box::new(f()) as Box<dyn Any>));
+        self
+    }
+
+    /// 换用眼睛图标形态 (密码框「显示/隐藏」开关): 睁/闭两态由
+    /// [`IconInput::bind_eye_open`] 每帧取态; 点击产出消息机制不变。
+    ///
+    /// 默认放大镜 (搜索框观感零变化)。闭眼态取 eye-slash 通行画法
+    /// (镜片 + 斜杠), 与睁眼 (镜片 + 瞳孔) 一眼可辨。
+    pub fn eye(mut self) -> Self {
+        self.icon_kind = IconKind::Eye;
+        self
+    }
+
+    /// 绑定眼睛开合: true = 睁眼 (内容明文可见, 点击可隐藏),
+    /// false = 闭眼 (内容已隐藏, 点击可显示)。仅 [`IconInput::eye`] 形态有意义。
+    /// 形状与 [`IconInput::bind_icon_color`] 一致。
+    pub fn bind_eye_open<S: 'static>(mut self, f: impl Fn(&S) -> bool + 'static) -> Self {
+        self.eye_open_binding = Some(Box::new(move |state: &dyn Any| {
+            f(state
+                .downcast_ref::<S>()
+                .expect("IconInput 眼睛绑定的状态类型不匹配"))
+        }));
         self
     }
 
@@ -280,6 +328,37 @@ impl IconInput {
         let handle_end = Point::new(cx + MAG_RADIUS * 1.5, cy + MAG_RADIUS * 1.5);
         crate::widget::push_diagonal(rects, handle_start, handle_end, MAG_THICKNESS, color);
     }
+
+    /// 绘制眼睛图标: 镜片 (圆角矩形轮廓) + 睁眼瞳孔 / 闭眼斜杠 (eye-slash)。
+    fn paint_eye(area: Rect, rects: &mut RectBatch, color: Color, open: bool) {
+        let cx = area.origin.x + area.size.width / 2.0;
+        let cy = area.origin.y + area.size.height / 2.0;
+        let lens = Rect::from_xywh(
+            cx - EYE_LENS_W / 2.0,
+            cy - EYE_LENS_H / 2.0,
+            EYE_LENS_W,
+            EYE_LENS_H,
+        );
+        rects.push_rounded_border(lens, color, EYE_LENS_H / 2.0, MAG_THICKNESS);
+        if open {
+            // 瞳孔: 中心圆点
+            rects.push_rect(
+                Rect::from_xywh(
+                    cx - EYE_PUPIL_D / 2.0,
+                    cy - EYE_PUPIL_D / 2.0,
+                    EYE_PUPIL_D,
+                    EYE_PUPIL_D,
+                ),
+                color,
+                EYE_PUPIL_D / 2.0,
+            );
+        } else {
+            // 闭眼/隐藏: 斜杠穿过镜片 (eye-slash 通行画法)
+            let p1 = Point::new(cx - EYE_LENS_W / 2.0, cy - EYE_LENS_H / 2.0);
+            let p2 = Point::new(cx + EYE_LENS_W / 2.0, cy + EYE_LENS_H / 2.0);
+            crate::widget::push_diagonal(rects, p1, p2, MAG_THICKNESS, color);
+        }
+    }
 }
 
 impl Default for IconInput {
@@ -303,6 +382,9 @@ impl Widget for IconInput {
         }
         if let Some(bind) = &self.icon_hover_binding {
             self.icon_hover_bg = bind(state);
+        }
+        if let Some(bind) = &self.eye_open_binding {
+            self.eye_open = bind(state);
         }
         // 文本绑定: 应用状态文本与内部 TextInput 同步
         if let Some(bind) = &self.text_binding {
@@ -389,7 +471,7 @@ impl Widget for IconInput {
             rects.push_rect(icon_bg, self.icon_hover_bg, self.radius);
         }
 
-        // 放大镜图标
+        // 图标 (放大镜 / 眼睛)
         let scale = if self.icon_pressed { 0.7 } else { 1.0 };
         let color = Color::rgba(
             self.icon_color.r * scale,
@@ -397,7 +479,10 @@ impl Widget for IconInput {
             self.icon_color.b * scale,
             self.icon_color.a,
         );
-        Self::paint_magnifier(icon_rect, rects, color);
+        match self.icon_kind {
+            IconKind::Magnifier => Self::paint_magnifier(icon_rect, rects, color),
+            IconKind::Eye => Self::paint_eye(icon_rect, rects, color, self.eye_open),
+        }
 
         // 内部文本输入 (chromeless, 只画文本/光标/选区)
         // 裁剪到输入区域, 防止长文本溢出到图标区域
@@ -700,5 +785,92 @@ mod tests {
         );
         assert_eq!(icon_input.value(), "a", "文本输入应正常工作");
         assert!(!msgs.is_empty(), "应产生 on_change 消息");
+    }
+
+    /// 眼睛两态可辨: 睁眼画瞳孔 (3×3 圆点), 闭眼画斜杠 (无瞳孔, 圆点串多出笔画)。
+    /// A/B: 两态画同一份几何须精确红 (瞳孔计数)。
+    #[test]
+    fn eye_icon_renders_pupil_when_open_and_slash_when_closed() {
+        let build = |open: bool| {
+            let mut ii = IconInput::new()
+                .width(200.0)
+                .eye()
+                .bind_eye_open(move |_: &()| open);
+            ii.sync(&());
+            ii.layout(
+                Constraints::loose(Size::new(400.0, 400.0)),
+                &mut TextBatch::new(),
+            );
+            let mut rects = RectBatch::new();
+            let mut texts = TextBatch::new();
+            ii.paint(icon_input_area(), &mut rects, &mut texts);
+            rects
+        };
+        let pupils = |r: &RectBatch| {
+            r.instance_rects()
+                .iter()
+                .filter(|x| x.size.width == 3.0 && x.size.height == 3.0)
+                .count()
+        };
+        let open = build(true);
+        let closed = build(false);
+        assert_eq!(pupils(&open), 1, "睁眼恰一个瞳孔");
+        assert_eq!(pupils(&closed), 0, "闭眼无瞳孔");
+        assert!(
+            closed.instance_rects().len() > open.instance_rects().len(),
+            "闭眼斜杠应比睁眼多出笔画"
+        );
+    }
+
+    /// 眼睛开合经每帧绑定通道切换 (密码框「显示/隐藏」开关的显示侧)。
+    #[test]
+    fn bind_eye_open_toggles_eye_state_per_frame() {
+        struct S(bool);
+        let mut ii = IconInput::new().eye().bind_eye_open(|s: &S| s.0);
+        ii.sync(&S(true));
+        assert!(ii.eye_open, "绑定为真应睁眼 (明文可见)");
+        ii.sync(&S(false));
+        assert!(!ii.eye_open, "绑定为假应闭眼 (密文隐藏)");
+        ii.sync(&S(true));
+        assert!(ii.eye_open);
+    }
+
+    /// 眼睛态点击照样产出消息 (与放大镜同一机制, 两态都可点)。
+    #[test]
+    fn eye_icon_click_emits_message() {
+        for open in [true, false] {
+            let mut ii = IconInput::new()
+                .width(200.0)
+                .eye()
+                .bind_eye_open(move |_: &()| open)
+                .on_icon_click(|| 7u8);
+            let mut msgs = MsgQueue::new();
+            ii.sync(&());
+            ii.layout(
+                Constraints::loose(Size::new(400.0, 400.0)),
+                &mut TextBatch::new(),
+            );
+            let icon_point = Point::new(184.0, 16.0);
+            ii.event(
+                &Event::MouseInput {
+                    button: MouseButton::Left,
+                    pressed: true,
+                    position: icon_point,
+                },
+                icon_input_area(),
+                &mut msgs,
+            );
+            ii.event(
+                &Event::MouseInput {
+                    button: MouseButton::Left,
+                    pressed: false,
+                    position: icon_point,
+                },
+                icon_input_area(),
+                &mut msgs,
+            );
+            assert_eq!(msgs.len(), 1, "眼睛态 (open={open}) 点击应产出消息");
+            assert_eq!(msgs[0].downcast_ref::<u8>(), Some(&7));
+        }
     }
 }
