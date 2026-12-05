@@ -737,4 +737,24 @@ mod tests {
         assert_eq!(cell.text, "甲...");
         assert!((cell.width - 40.0).abs() < 0.01);
     }
+
+    #[test]
+    fn any_truncation_point_never_panics() {
+        // 流式半截输入：任意截断点 parse + render 不 panic（含零宽/极窄排版）。
+        let samples = [
+            "段落\n\n```rust\n半截代码",
+            "|甲 | 乙 |\n| --- | --- |\n| 1 |",
+            "- 甲\n  - 乙\n\n> 引\n\n**粗*斜*`码`",
+            "# 标 ##\n\n甲 \n乙\n\n---",
+        ];
+        for s in samples {
+            for end in 1..=s.chars().count() {
+                let prefix: String = s.chars().take(end).collect();
+                let doc = parse_markdown(&prefix);
+                for width in [0.0f32, 1.0, 37.0, 400.0] {
+                    render_markdown(&doc, metrics(), width, &mut fixed);
+                }
+            }
+        }
+    }
 }

@@ -387,7 +387,11 @@ fn quote_line(line: &str) -> Option<&str> {
     Some(rest.strip_prefix(' ').unwrap_or(rest))
 }
 
-/// 列表标记行识别（无序 `-`/`*`/`+`、有序数字 + `.`/`)`，均需后随空格）。
+/// 列表标记行识别（无序 `-`/`*`/`+`、有序数字 + `.`/`)`）。
+///
+/// 流式友好口径（对 GFM 的刻意放宽）：标记后**允许行尾**（空内容项），
+/// 让 `-`/`N.` 等半截标记行自起始即为列表项——否则段落尾行补出空格后
+/// 会并进上一个列表块，破坏「已成型块稳定」。
 struct ListMarker {
     indent: usize,
     ordered: bool,
@@ -399,19 +403,22 @@ fn list_marker(line: &str) -> Option<ListMarker> {
     let indent = leading_spaces(line);
     let t = line.trim_start();
     let bytes = t.as_bytes();
-    if matches!(bytes.first(), Some(b'-' | b'*' | b'+')) && bytes.get(1) == Some(&b' ') {
+    if matches!(bytes.first(), Some(b'-' | b'*' | b'+')) && bytes.get(1).is_none_or(|b| *b == b' ')
+    {
         return Some(ListMarker {
             indent,
             ordered: false,
             start: 0,
-            content_col: indent + 2,
+            content_col: (indent + 2).min(line.len()),
         });
     }
     let digits = bytes.iter().take_while(|b| b.is_ascii_digit()).count();
     if digits == 0 || digits > 9 {
         return None;
     }
-    if !matches!(bytes.get(digits), Some(b'.' | b')')) || bytes.get(digits + 1) != Some(&b' ') {
+    if !matches!(bytes.get(digits), Some(b'.' | b')'))
+        || !matches!(bytes.get(digits + 1), None | Some(b' '))
+    {
         return None;
     }
     let start = t[..digits].parse().unwrap_or(1);
@@ -419,7 +426,7 @@ fn list_marker(line: &str) -> Option<ListMarker> {
         indent,
         ordered: true,
         start,
-        content_col: indent + digits + 2,
+        content_col: (indent + digits + 2).min(line.len()),
     })
 }
 
@@ -988,5 +995,25 @@ mod tests {
     fn blocks_split_on_blank_lines() {
         let doc = parse_markdown("段一\n\n段二");
         assert_eq!(doc.blocks, vec![para("段一"), para("段二")]);
+    }
+
+    #[test]
+    fn incremental_feed_keeps_complete_blocks_stable() {
+        // 流式逐字喂入：旧解析的已成型块（除末块外）在新解析中逐字稳定——
+        // 末块可随输入生长/变形，此前块不重排。
+        let full = "段一\n\n- 甲\n- 乙\n\n```\ncode\n```\n\n段二";
+        let mut prev: Option<Document> = None;
+        for end in 1..=full.chars().count() {
+            let prefix: String = full.chars().take(end).collect();
+            let doc = parse_markdown(&prefix);
+            if let Some(p) = &prev {
+                let n = p.blocks.len();
+                if n >= 2 {
+                    assert!(doc.blocks.len() >= n - 1, "截断点 {end}：块数倒退");
+                    assert_eq!(&p.blocks[..n - 1], &doc.blocks[..n - 1], "截断点 {end}");
+                }
+            }
+            prev = Some(doc);
+        }
     }
 }
