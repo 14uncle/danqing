@@ -29,15 +29,15 @@ Source spec: `../danqing-weilu/SPEC-settings-vtabs-2026-12-05.md` · Plan: `task
 **Description：** `TextInput` 新增密文显示模式：渲染把字符换成 ●（每字符一掩码），内部值不变；输入/退格/光标/选区/粘贴/`on_change`/`value()`/`clear()`/`set_text()` 行为与明文一致。掩码态经每帧绑定通道决定（视图树只建一次，构建期值只作首帧兜底）。
 
 **Acceptance：**
-- [ ] 掩码态渲染显示 ●，`value()` 返回原文
-- [ ] 编辑/光标/选区行为与明文一致，`on_change` 报原文
-- [ ] 绑定通道每帧取态，明⇄密切换即时生效
-- [ ] 明文默认态零变化（现有测试全绿零改动）
-- [ ] IME composing 态不崩（composing 文本照常进 `on_change`）
+- [x] 掩码态渲染显示 ●，`value()` 返回原文
+- [x] 编辑/光标/选区行为与明文一致，`on_change` 报原文
+- [x] 绑定通道每帧取态，明⇄密切换即时生效
+- [x] 明文默认态零变化（现有测试全绿零改动）
+- [x] IME composing 态不崩（composing 文本照常进 `on_change`）
 
 **Verification：**
-- [ ] `cargo test --lib` 新增掩码显示/编辑/切换测试全绿
-- [ ] `cargo fmt` + `cargo clippy -- -D warnings` 干净
+- [x] `cargo test --lib` 新增掩码显示/编辑/切换测试全绿
+- [x] `cargo fmt` + `cargo clippy -- -D warnings` 干净
 
 **Dependencies：** 无
 **Files：** `src/widget/form/text_input.rs`

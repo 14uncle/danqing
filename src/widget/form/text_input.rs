@@ -3,9 +3,11 @@
 
 //! TextInput 组件：单行可编辑文本。
 //!
-//! 支持光标、选区、键盘编辑、IME preedit 显示与 commit 插入。
+//! 支持光标、选区、键盘编辑、IME preedit 显示与 commit 插入；
+//! 可选密文掩码（[`TextInput::masked`]，显示层替换为 ●，内部值与编辑行为不变）。
 
 use std::any::Any;
+use std::borrow::Cow;
 use std::cell::Cell;
 
 use crate::app::AnimationCtx;
@@ -18,11 +20,33 @@ use crate::{Color, Constraints, Edges, LightTheme, Rect, Size, Theme};
 /// 光标闪烁周期 (秒)。
 const BLINK_PERIOD: f32 = 0.5;
 
+/// 密文掩码字形 (● U+25CF): 显示层替换用，每个正文字符一个掩码。
+const MASK_CHAR: char = '●';
+
+/// 掩码串：每个字符一个 [`MASK_CHAR`]。
+fn mask_repeat(len: usize) -> String {
+    MASK_CHAR.to_string().repeat(len)
+}
+
+/// 显示文本：掩码态下正文替换为掩码串（每字符一个 ●），明文态原样（零拷贝）。
+///
+/// 只换**显示层**——内部值、`value()`、`on_change` 一律走原文。
+fn display_of(text: &str, masked: bool) -> Cow<'_, str> {
+    if masked {
+        Cow::Owned(mask_repeat(text.chars().count()))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
 /// 主题绑定：每帧从应用状态产出随主题流动的颜色。
 type ThemeBinding = Box<dyn Fn(&dyn Any) -> TextInputColors>;
 
 /// 清空信号绑定: rev 计数, 值变化即清空正文。
 type ClearBinding = Box<dyn Fn(&dyn Any) -> u64>;
+
+/// 掩码显示绑定: 每帧从应用状态读取是否掩码 (true = 密文 ●)。
+type MaskedBinding = Box<dyn Fn(&dyn Any) -> bool>;
 
 /// 随主题流动的输入框颜色子集 (构建后仍可经 [`TextInput::bind_theme`] 每帧刷新)。
 ///
@@ -69,6 +93,10 @@ pub struct TextInput {
     clear_binding: Option<ClearBinding>,
     /// 上次见到的清空代次。
     last_clear_rev: u64,
+    /// 密文掩码显示 (见 [`TextInput::masked`])：true 时显示 ●，内部值不变。
+    masked: bool,
+    /// 掩码显示绑定 (每帧取态; 见 [`TextInput::bind_masked`])。
+    masked_binding: Option<MaskedBinding>,
     /// 是否获得焦点。
     focused: bool,
     /// 字体大小。
@@ -134,6 +162,8 @@ impl TextInput {
             theme_binding: None,
             clear_binding: None,
             last_clear_rev: 0,
+            masked: false,
+            masked_binding: None,
             focused: false,
             font_size: theme.font_size_body(),
             color: colors.text,
@@ -189,6 +219,29 @@ impl TextInput {
             let state = state
                 .downcast_ref::<S>()
                 .expect("TextInput 清空绑定的状态类型不匹配");
+            f(state)
+        }));
+        self
+    }
+
+    /// 密文掩码显示（密码框）：正文与 IME 合成文本一律显示为 ●（每字符一个），
+    /// 内部值、`value()`、`on_change`、光标/选区/点击定位行为全部不变
+    /// （几何按掩码字宽走，显示与定位自洽）。
+    ///
+    /// 默认 false（明文，既有产品观感不变）。视图树只建一次——运行时切换
+    /// 明文/密文用 [`Self::bind_masked`]。
+    pub fn masked(mut self, masked: bool) -> Self {
+        self.masked = masked;
+        self
+    }
+
+    /// 绑定掩码态：每帧从应用状态重取（如 `|app| !app.key_reveal`），
+    /// 明文⇄密文切换即时生效。形状与 [`Self::bind_clear`] 一致。
+    pub fn bind_masked<S: 'static>(mut self, f: impl Fn(&S) -> bool + 'static) -> Self {
+        self.masked_binding = Some(Box::new(move |state: &dyn Any| {
+            let state = state
+                .downcast_ref::<S>()
+                .expect("TextInput 掩码绑定的状态类型不匹配");
             f(state)
         }));
         self
@@ -471,6 +524,9 @@ impl Widget for TextInput {
                 self.preedit = None;
             }
         }
+        if let Some(binding) = &self.masked_binding {
+            self.masked = binding(state);
+        }
         if let Some(binding) = &self.theme_binding {
             let c = binding(state);
             self.color = c.text;
@@ -492,7 +548,10 @@ impl Widget for TextInput {
     }
 
     fn layout(&mut self, constraints: Constraints, texts: &mut TextBatch) -> Size {
-        let content_width = texts.measure(self.editor.text(), self.font_size);
+        // 显示文本 (掩码态为 ● 串): 测量与字符偏移一律按显示走,
+        // 光标/选区/点击定位才与画出来的字形自洽。
+        let display = display_of(self.editor.text(), self.masked);
+        let content_width = texts.measure(&display, self.font_size);
         let line_height = texts.line_height(f32::from(self.font_size));
         let height = self.control_height;
         let vertical_pad = ((height - line_height) / 2.0).max(0.0);
@@ -508,7 +567,7 @@ impl Widget for TextInput {
         // 缓存每个字符右侧的 x 偏移，用于鼠标点击定位光标。
         self.char_offsets.clear();
         let mut x = 0.0f32;
-        for ch in self.editor.text().chars() {
+        for ch in display.chars() {
             x += texts.measure(&ch.to_string(), self.font_size);
             self.char_offsets.push(x);
         }
@@ -569,9 +628,9 @@ impl Widget for TextInput {
             );
         }
 
-        // 基础文本
+        // 基础文本 (掩码态为 ● 串 —— 显示层替换, 内部值不变)
         texts.push_text(
-            self.editor.text(),
+            &display_of(self.editor.text(), self.masked),
             text_x,
             baseline,
             self.font_size,
@@ -591,11 +650,12 @@ impl Widget for TextInput {
             }
         }
 
-        // preedit 文本与下划线
+        // preedit 文本与下划线 (掩码态合成文本同样显示掩码, 不泄字)
         if let Some(preedit) = &self.preedit {
+            let pre_display = display_of(preedit, self.masked);
             let pre_x = text_x + self.measure_to(texts, self.editor.cursor());
-            texts.push_text(preedit, pre_x, baseline, self.font_size, self.color);
-            let pre_width = texts.measure(preedit, self.font_size);
+            texts.push_text(&pre_display, pre_x, baseline, self.font_size, self.color);
+            let pre_width = texts.measure(&pre_display, self.font_size);
             let underline_y = baseline + texts.line_height(f32::from(self.font_size)) * 0.15;
             rects.push_rect(
                 Rect::from_xywh(pre_x, underline_y, pre_width, 1.0),
@@ -1460,5 +1520,154 @@ mod tests {
         t.paint(area, &mut rects, &mut texts);
         // 合成中: 只有 preedit 字母, 没有占位文字
         assert_eq!(texts.len(), 2, "合成中不应渲染占位文字, 只有 preedit 字母");
+    }
+
+    /// 字形落点 x 序列 (测试 scale=1.0, 物理域与逻辑域同值)。
+    fn glyph_xs(texts: &TextBatch) -> Vec<f32> {
+        texts.glyph_clips().map(|g| g.0[0]).collect()
+    }
+
+    /// 密文掩码只换**显示层**: 画出的字形是 ● (每字符一个、步进为 ● 宽),
+    /// 内部值仍是原文。A/B: paint 改回 `editor.text()` 须精确红 (步进不同)。
+    #[test]
+    fn masked_paint_shows_dot_glyphs_not_plain_text() {
+        let mut input = TextInput::themed(&LightTheme)
+            .font_size(14)
+            .masked(true)
+            .text("sk-123");
+        assert_eq!(input.value(), "sk-123", "内部值保持原文");
+        let area = Rect::from_xywh(0.0, 0.0, 200.0, LightTheme.control_height());
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        input.paint(area, &mut rects, &mut texts);
+        let dot_adv = texts.measure("●", 14);
+        let s_adv = texts.measure("s", 14);
+        assert_ne!(
+            dot_adv, s_adv,
+            "前提: 掩码字形与原文字形步进不同, 否则本测试无法证伪"
+        );
+        assert_eq!(texts.len(), 6, "掩码态每字符恰一个字形");
+        let xs = glyph_xs(&texts);
+        for pair in xs.windows(2) {
+            assert!(
+                (pair[1] - pair[0] - dot_adv).abs() < 0.01,
+                "掩码字形步进应为 ● 宽: {xs:?}"
+            );
+        }
+    }
+
+    /// 掩码态下编辑/回调与明文一致: `on_change` 报**原文**, 退格照常。
+    #[test]
+    fn masked_edit_reports_real_text_to_on_change() {
+        let mut input = TextInput::new()
+            .masked(true)
+            .on_change(|s: &str| s.to_string());
+        let mut msgs = MsgQueue::new();
+        let type_key = |c: &str| Event::Key {
+            key: Key::Character(c.to_string()),
+            pressed: true,
+            shift: false,
+            ctrl: false,
+            alt: false,
+        };
+        input.event(&type_key("a"), Rect::default(), &mut msgs);
+        input.event(&type_key("b"), Rect::default(), &mut msgs);
+        input.event(
+            &Event::Key {
+                key: Key::Named(NamedKey::Backspace),
+                pressed: true,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            },
+            Rect::default(),
+            &mut msgs,
+        );
+        assert_eq!(input.value(), "a", "编辑行为与明文一致");
+        let reported: Vec<String> = msgs
+            .iter()
+            .map(|m| m.downcast_ref::<String>().unwrap().clone())
+            .collect();
+        assert_eq!(
+            reported,
+            vec!["a".to_string(), "ab".to_string(), "a".to_string()],
+            "on_change 一律报原文"
+        );
+    }
+
+    /// 掩码态经每帧绑定通道切换 (视图树只建一次): 明文开关翻转即时生效。
+    #[test]
+    fn bind_masked_toggles_masking_per_frame() {
+        struct S(bool); // true = 显示明文
+        let mut input = TextInput::new().text("key").bind_masked(|s: &S| !s.0);
+        input.sync(&S(false));
+        assert!(input.masked, "未显示明文时应掩码");
+        input.sync(&S(true));
+        assert!(!input.masked, "显示明文时应露出原文");
+        input.sync(&S(false));
+        assert!(input.masked, "再切回密文应重新掩码");
+    }
+
+    /// 掩码态的光标/点击定位走掩码几何: 字符偏移等宽 (● 步进),
+    /// 点击远右端光标落到末尾。A/B: char_offsets 改回原文字宽须精确红。
+    #[test]
+    fn masked_offsets_and_click_use_mask_geometry() {
+        let mut input = TextInput::new().masked(true).text("sk-123");
+        let mut texts = TextBatch::new();
+        let size = input.layout(Constraints::loose(Size::new(200.0, 50.0)), &mut texts);
+        let dot_adv = texts.measure("●", input.font_size);
+        assert_eq!(input.char_offsets.len(), 6);
+        for (i, off) in input.char_offsets.iter().enumerate() {
+            assert!(
+                (off - dot_adv * (i as f32 + 1.0)).abs() < 0.01,
+                "掩码偏移应等宽步进: {:?}",
+                input.char_offsets
+            );
+        }
+        let mut msgs = MsgQueue::new();
+        input.event(
+            &Event::MouseInput {
+                button: MouseButton::Left,
+                pressed: true,
+                position: crate::Point::new(190.0, size.height / 2.0),
+            },
+            Rect::new(crate::Point::ZERO, size),
+            &mut msgs,
+        );
+        assert_eq!(input.cursor(), 6, "点击定位按掩码几何落到末尾");
+    }
+
+    /// 掩码态下 IME 合成不崩且不泄字: 合成文本也显示掩码, 上屏进原文。
+    #[test]
+    fn masked_preedit_renders_dots_and_commits_real_text() {
+        let mut input = TextInput::new().masked(true);
+        let mut msgs = Vec::new();
+        input.event(
+            &Event::Ime(ImeEvent::Preedit {
+                value: "ni".into(),
+                cursor: None,
+            }),
+            Rect::default(),
+            &mut msgs,
+        );
+        assert!(input.is_composing());
+        let area = Rect::from_xywh(0.0, 0.0, 200.0, 36.0);
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        input.paint(area, &mut rects, &mut texts);
+        assert_eq!(texts.len(), 2, "合成文本也显示掩码 (2 个 ●)");
+        let dot_adv = texts.measure("●", input.font_size);
+        let xs = glyph_xs(&texts);
+        if let (Some(&x0), Some(&x1)) = (xs.first(), xs.get(1)) {
+            assert!((x1 - x0 - dot_adv).abs() < 0.01, "合成掩码步进应为 ● 宽");
+        }
+        input.event(
+            &Event::Ime(ImeEvent::Commit {
+                value: "你".into()
+            }),
+            Rect::default(),
+            &mut msgs,
+        );
+        assert_eq!(input.value(), "你", "上屏进原文");
     }
 }
