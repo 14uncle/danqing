@@ -6,10 +6,12 @@
 //! 颜色后逐段绘制。排版度量（字号/行高/间距）按 `Metrics` 与字号倍率折算，
 //! 不含任何颜色值。列表续行以空文本占位段对齐悬挂缩进。
 
+use crate::markdown::highlight::{TokenClass, highlight};
 use crate::markdown::parse::{Block, Document, Inline};
 use crate::text::break_runs;
 
-/// 文本样式槽位：语义描述（字号倍率/粗斜/等宽/链接），颜色由调用方经 `Theme` 解析。
+/// 文本样式槽位：语义描述（字号倍率/粗斜/等宽/链接/代码 token 类），
+/// 颜色由调用方经 `Theme` 解析。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextStyle {
     /// 字号倍率（1.0 = 正文）。
@@ -22,6 +24,8 @@ pub struct TextStyle {
     pub mono: bool,
     /// 链接（调用方着色用）。
     pub link: bool,
+    /// 代码 token 类别（代码块着色；普通文本恒 [`TokenClass::Plain`]）。
+    pub class: TokenClass,
 }
 
 impl TextStyle {
@@ -32,6 +36,7 @@ impl TextStyle {
         italic: false,
         mono: false,
         link: false,
+        class: TokenClass::Plain,
     };
 }
 
@@ -183,6 +188,7 @@ fn render_blocks(
                     italic: false,
                     mono: false,
                     link: false,
+                    class: TokenClass::Plain,
                 };
                 let idx = ctx.style(base);
                 let lines = wrap(inlines, base, idx, indent, max_width, ctx);
@@ -308,17 +314,30 @@ fn render_blocks(
                 }
             }
             Block::CodeBlock { lang: _, code } => {
-                // MD-3 补底色/着色；本期先等宽行排布。
+                // 三类 token 着色分词；`\n` 切行交给 break_runs。
+                let offsets = char_offsets(code);
+                let mut runs: Vec<(usize, String)> = Vec::new();
+                for tok in highlight(code) {
+                    let text = slice_chars(code, &offsets, tok.start, tok.end).to_string();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let style = TextStyle {
+                        mono: true,
+                        class: tok.class,
+                        ..TextStyle::BODY
+                    };
+                    let idx = ctx.style(style);
+                    match runs.last_mut() {
+                        Some((s, t)) if *s == idx => t.push_str(&text),
+                        _ => runs.push((idx, text)),
+                    }
+                }
                 let mono = TextStyle {
                     mono: true,
                     ..TextStyle::BODY
                 };
-                let idx = ctx.style(mono);
-                let mut lines = Vec::new();
-                for raw in code.split('\n') {
-                    let runs = vec![(idx, raw.to_string())];
-                    lines.extend(wrap_runs(&runs, mono, indent, max_width, ctx));
-                }
+                let lines = wrap_runs(&runs, mono, indent, max_width, ctx);
                 out.push(RenderBlock {
                     kind: BlockKind::Code,
                     indent,
@@ -328,17 +347,70 @@ fn render_blocks(
                 });
             }
             Block::Table {
-                header: _,
+                header,
                 aligns: _,
-                rows: _,
+                rows,
             } => {
-                // MD-3 补网格；本期空占位（不 panic、不出内容）。
+                // 简单网格：列宽按内容自适应，超预算截断补 `...`，单元格间距 2 空格。
+                let body = TextStyle::BODY;
+                let body_idx = ctx.style(body);
+                let bold = TextStyle { bold: true, ..body };
+                let bold_idx = ctx.style(bold);
+                let gutter = ctx.width_of("  ", body);
+                let cols = header.len();
+                let mut col_w = vec![0.0f32; cols];
+                for (ci, cell) in header.iter().enumerate() {
+                    col_w[ci] = col_w[ci].max(ctx.width_of(cell, body));
+                }
+                for row in rows {
+                    for (ci, cell) in row.iter().enumerate().take(cols) {
+                        col_w[ci] = col_w[ci].max(ctx.width_of(cell, body));
+                    }
+                }
+                let budget = (max_width - indent).max(0.0);
+                let total: f32 = col_w.iter().sum::<f32>() + gutter * cols.saturating_sub(1) as f32;
+                if total > budget && cols > 0 {
+                    let per =
+                        ((budget - gutter * cols.saturating_sub(1) as f32) / cols as f32).max(0.0);
+                    for w in &mut col_w {
+                        *w = (*w).min(per);
+                    }
+                }
+                let mut lines = Vec::new();
+                for (row, is_header) in
+                    std::iter::once((header, true)).chain(rows.iter().map(|r| (r, false)))
+                {
+                    let mut spans = Vec::new();
+                    let mut width = 0.0f32;
+                    for (ci, &max_w) in col_w.iter().enumerate() {
+                        let style = if is_header { bold } else { body };
+                        let idx = if is_header { bold_idx } else { body_idx };
+                        let cell = row.get(ci).map(String::as_str).unwrap_or("");
+                        let (text, w) = truncate_to(cell, max_w, style, ctx);
+                        spans.push(RenderSpan {
+                            text,
+                            style: idx,
+                            width: w,
+                        });
+                        width += w;
+                        if ci + 1 < cols {
+                            let pad = max_w - w + gutter;
+                            spans.push(RenderSpan {
+                                text: String::new(),
+                                style: body_idx,
+                                width: pad,
+                            });
+                            width += pad;
+                        }
+                    }
+                    lines.push(RenderLine { spans, width });
+                }
                 out.push(RenderBlock {
                     kind: BlockKind::Table,
                     indent,
                     gap_before: GAP_PARAGRAPH * metrics.line_height,
                     line_height: metrics.line_height,
-                    lines: Vec::new(),
+                    lines,
                 });
             }
         }
@@ -446,6 +518,30 @@ fn char_offsets(s: &str) -> Vec<usize> {
     let mut v: Vec<usize> = s.char_indices().map(|(i, _)| i).collect();
     v.push(s.len());
     v
+}
+
+/// 单元格截断到 `max_w`：放不下时逐字符裁剪并补 `...`（ASCII 省略号，字形安全）。
+fn truncate_to(text: &str, max_w: f32, style: TextStyle, ctx: &mut Ctx) -> (String, f32) {
+    let w = ctx.width_of(text, style);
+    if w <= max_w {
+        return (text.to_string(), w);
+    }
+    if max_w <= 0.0 {
+        return (String::new(), 0.0);
+    }
+    let ell_w = ctx.width_of("...", style);
+    let mut acc = String::new();
+    for ch in text.chars() {
+        let mut next = acc.clone();
+        next.push(ch);
+        if ctx.width_of(&next, style) + ell_w > max_w {
+            break;
+        }
+        acc = next;
+    }
+    let out = format!("{acc}...");
+    let w = ctx.width_of(&out, style);
+    (out, w)
 }
 
 /// 按全局字符区间切片（`offsets` 来自 [`char_offsets`]）。
@@ -583,5 +679,62 @@ mod tests {
         assert_eq!(item.lines[1].spans[1].text, "甲甲甲");
         assert_eq!(item.lines[2].spans[1].text, "甲甲");
         assert_eq!(item.lines[0].width, 50.0);
+    }
+
+    #[test]
+    fn code_block_token_spans_across_lines() {
+        let doc = parse_markdown("```\nfn f() {}\n// 注\n```");
+        let out = render_markdown(&doc, metrics(), 400.0, &mut fixed);
+        let code = out
+            .blocks
+            .iter()
+            .find(|b| b.kind == BlockKind::Code)
+            .unwrap();
+        assert_eq!(code.lines.len(), 2);
+        // 行 0：关键字 + 普通；行 1：整段注释。
+        assert_eq!(code.lines[0].spans.len(), 2);
+        assert_eq!(
+            style_of(&out, &code.lines[0].spans[0]).class,
+            TokenClass::Keyword
+        );
+        assert!(style_of(&out, &code.lines[0].spans[0]).mono);
+        assert_eq!(code.lines[0].spans[1].text, " f() {}");
+        assert_eq!(code.lines[1].spans.len(), 1);
+        assert_eq!(
+            style_of(&out, &code.lines[1].spans[0]).class,
+            TokenClass::Comment
+        );
+    }
+
+    #[test]
+    fn table_grid_alignment() {
+        let doc = parse_markdown("| 甲 | 乙 |\n| --- | --- |\n| 长长长长长长 | 2 |");
+        let out = render_markdown(&doc, metrics(), 400.0, &mut fixed);
+        let table = out
+            .blocks
+            .iter()
+            .find(|b| b.kind == BlockKind::Table)
+            .unwrap();
+        assert_eq!(table.lines.len(), 2);
+        // 列边界对齐：两行第 1 列终点（含间距）一致。
+        let boundary = |line: &RenderLine| line.spans[0].width + line.spans[1].width;
+        assert_eq!(boundary(&table.lines[0]), boundary(&table.lines[1]));
+        // 表头行加粗。
+        assert!(style_of(&out, &table.lines[0].spans[0]).bold);
+    }
+
+    #[test]
+    fn table_cells_truncate_with_ellipsis() {
+        // 预算 104：自然宽 110 超出 → 列宽压到 42/10，长单元格截断补 "..."。
+        let doc = parse_markdown("| 头 | 头 |\n| --- | --- |\n| 甲甲甲甲甲甲甲甲 | 乙 |");
+        let out = render_markdown(&doc, metrics(), 104.0, &mut fixed);
+        let table = out
+            .blocks
+            .iter()
+            .find(|b| b.kind == BlockKind::Table)
+            .unwrap();
+        let cell = &table.lines[1].spans[0];
+        assert_eq!(cell.text, "甲...");
+        assert!((cell.width - 40.0).abs() < 0.01);
     }
 }

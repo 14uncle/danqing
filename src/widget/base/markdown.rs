@@ -2,13 +2,16 @@
 //! @date 2026/12/05
 //! Markdown 组件：GFM 子集解析 → 排版 → 逐段绘制。
 //!
-//! 样式颜色一律走 `Theme` token（正文/分割线/accent），不自定义颜色。
-//! 单字体现实：粗体/标题走「双绘 faux-bold」，斜体仅保留样式槽位（现役字体
-//! 无斜体字形），行内代码与链接走 accent 色，链接加下划线（RectBatch 装饰）。
+//! 样式颜色一律走 `Theme` token（正文/次级/危险/accent/surface/分割线），
+//! 不自定义颜色。单字体现实：粗体/标题走「双绘 faux-bold」，斜体仅保留
+//! 样式槽位（现役字体无斜体字形）；代码块轻底色 + 三类 token 着色
+//! （关键字 accent / 字符串 danger / 注释次级），链接 accent + 下划线。
 
 use std::any::Any;
 
-use crate::markdown::{Metrics, RenderDoc, TextStyle, parse_markdown, render_markdown};
+use crate::markdown::{
+    BlockKind, Metrics, RenderDoc, TextStyle, TokenClass, parse_markdown, render_markdown,
+};
 use crate::render::{RectBatch, TextBatch};
 use crate::widget::Widget;
 use crate::{Color, Constraints, LightTheme, Rect, Size, Theme};
@@ -25,8 +28,12 @@ pub struct Markdown {
     binding: Option<ContentBinding>,
     base_px: u16,
     text_color: Color,
+    secondary_color: Color,
     accent_color: Color,
+    danger_color: Color,
     divider_color: Color,
+    code_bg: Color,
+    code_radius: f32,
     /// 排版缓存：(排版宽度, 产物)；内容或宽度变化时重排。
     cached: Option<(f32, RenderDoc)>,
 }
@@ -44,8 +51,12 @@ impl Markdown {
             binding: None,
             base_px: theme.font_size_body(),
             text_color: theme.text_primary(),
+            secondary_color: theme.text_secondary(),
             accent_color: theme.accent(),
+            danger_color: theme.danger(),
             divider_color: theme.divider(),
+            code_bg: theme.surface_variant(),
+            code_radius: theme.radius_sm(),
             cached: None,
         }
     }
@@ -74,12 +85,20 @@ impl Markdown {
         px as u16
     }
 
-    /// 段颜色映射：行内代码/链接走 accent，其余走正文色。
-    fn color_of(&self, style: TextStyle) -> Color {
-        if style.mono || style.link {
-            self.accent_color
-        } else {
-            self.text_color
+    /// 段颜色映射（Theme token）：代码 token 按类别着色，链接/行内码 accent。
+    /// `in_code` = 代码块内（块内普通文本走正文色，行内码才 accent）。
+    fn color_of(&self, style: TextStyle, in_code: bool) -> Color {
+        match style.class {
+            TokenClass::Comment => self.secondary_color,
+            TokenClass::String => self.danger_color,
+            TokenClass::Keyword => self.accent_color,
+            TokenClass::Plain => {
+                if style.link || (style.mono && !in_code) {
+                    self.accent_color
+                } else {
+                    self.text_color
+                }
+            }
         }
     }
 }
@@ -157,6 +176,20 @@ impl Widget for Markdown {
                 y += block.line_height * 0.5;
                 continue;
             }
+            let in_code = block.kind == BlockKind::Code;
+            if in_code {
+                // 代码块轻底色（Theme surface_variant + radius_sm）。
+                rects.push_rect(
+                    Rect::from_xywh(
+                        x0,
+                        y,
+                        (area.size.width - block.indent).max(0.0),
+                        block.lines.len() as f32 * block.line_height,
+                    ),
+                    self.code_bg,
+                    self.code_radius,
+                );
+            }
             for line in &block.lines {
                 let line_px = line
                     .spans
@@ -173,7 +206,7 @@ impl Widget for Markdown {
                     }
                     let style = rendered.styles[span.style];
                     let px = self.px_of(style);
-                    let color = self.color_of(style);
+                    let color = self.color_of(style, in_code);
                     texts.push_text(&span.text, x, baseline, px, color);
                     if style.bold {
                         // faux-bold：同字形错位双绘（单字体现实）。

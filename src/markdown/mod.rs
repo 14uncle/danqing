@@ -5,9 +5,11 @@
 //! 分层：`parse` 纯逻辑解析（零 UI）；渲染层（MD-2 起）消费 AST 走框架文本
 //! 肌肉。元素集与容错口径见 `parse` 模块头。
 
+mod highlight;
 mod parse;
 mod render;
 
+pub use highlight::{TokenClass, TokenSpan, highlight};
 pub use parse::{Align, Block, Document, Inline, ListItem, parse_markdown};
 pub use render::{
     BlockKind, Metrics, RenderBlock, RenderDoc, RenderLine, RenderSpan, TextStyle, render_markdown,

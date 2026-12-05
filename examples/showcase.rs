@@ -1106,7 +1106,7 @@ fn page_base(t: &LightTheme) -> impl Widget + 'static {
                 "Markdown 渲染（GFM 子集）",
                 widget::Markdown::themed(
                     t,
-                    "## 二级标题\n\n**粗体**、*斜体*、`行内代码` 与 [链接](https://example.cn) 混排演示。\n\n- 无序甲\n- 无序乙\n  - 嵌套丙\n\n1. 有序一\n2. 有序二\n\n> 引用块：不代决，但敢给倾向。\n\n---",
+                    "## 二级标题\n\n**粗体**、*斜体*、`行内代码` 与 [链接](https://example.cn) 混排演示。\n\n- 无序甲\n- 无序乙\n  - 嵌套丙\n\n1. 有序一\n2. 有序二\n\n> 引用块：不代决，但敢给倾向。\n\n```rust\nfn main() { // 注释\n    let answer = \"四十二\";\n}\n```\n\n| 选项 | 倾向 |\n| --- | --- |\n| 甲方案 | 稳 |\n| 乙方案 | 快但糙，长单元格截断示意文字 |\n\n---",
                 ),
             ))
             .child(card(t, "Image 组件", ImageDemo::new()))

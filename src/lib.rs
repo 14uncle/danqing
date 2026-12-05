@@ -45,10 +45,11 @@ pub use job::{AsyncJob, CancelFlag, CancelToken, SearchNav};
 pub use layout::{
     Color, Constraints, Edges, FlowChild, Point, Rect, Size, distribute, srgb_to_linear,
 };
-/// markdown 渲染组件（GFM 子集）：解析 → AST → 样式段行块排版。
+/// markdown 渲染组件（GFM 子集）：解析 → AST → 样式段行块排版 → 组件绘制。
 pub use markdown::{
     Align, Block, BlockKind, Document, Inline, ListItem, Metrics, RenderBlock, RenderDoc,
-    RenderLine, RenderSpan, TextStyle, parse_markdown, render_markdown,
+    RenderLine, RenderSpan, TextStyle, TokenClass, TokenSpan, highlight, parse_markdown,
+    render_markdown,
 };
 pub use render::{
     BackgroundConfig, BackgroundFrame, Context as RenderContext, ImageBatch, RectBatch,
