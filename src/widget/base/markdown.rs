@@ -299,13 +299,27 @@ impl Widget for Markdown {
                 let baseline = y + texts.ascent(f32::from(line_px));
                 let mut x = x0;
                 for span in &line.spans {
+                    let style = rendered.styles[span.style];
+                    let px = self.px_of(style);
+                    if span.bullet {
+                        // 矢量圆点（无序列表标记）：圆角方块 ≈ 字身 1/4 见方，
+                        // 色随正文 token——不依赖字形（现役字体缺 •，● 亦嫌重）。
+                        let side = (f32::from(px) * 0.25).max(2.0);
+                        let cx = x + f32::from(px) * 0.5;
+                        let cy = baseline - f32::from(px) * 0.35;
+                        rects.push_rounded_rect(
+                            Rect::from_xywh(cx - side / 2.0, cy - side / 2.0, side, side),
+                            self.color_of(style, in_code),
+                            [side / 2.0; 4],
+                        );
+                        x += span.width;
+                        continue;
+                    }
                     if span.text.is_empty() {
                         // 占位 padding（列表续行悬挂对齐）。
                         x += span.width;
                         continue;
                     }
-                    let style = rendered.styles[span.style];
-                    let px = self.px_of(style);
                     let color = self.color_of(style, in_code);
                     texts.push_text(&span.text, x, baseline, px, color);
                     if style.bold {
@@ -445,6 +459,21 @@ mod tests {
     }
 
     #[test]
+    fn paint_draws_vector_bullet_for_unordered_list() {
+        // 两个无序项 = 两颗矢量圆点（矢量圆角方块），无字形依赖。
+        let mut md = Markdown::new("- 甲\n- 乙");
+        let mut texts = TextBatch::new();
+        let size = md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut texts);
+        let mut rects = RectBatch::new();
+        md.paint(
+            Rect::from_xywh(0.0, 0.0, size.width, size.height),
+            &mut rects,
+            &mut texts,
+        );
+        assert_eq!(rects.len(), 2, "两个无序项应产出两颗矢量圆点");
+    }
+
+    #[test]
     fn layout_is_stable_and_cache_hits() {
         let mut md = Markdown::new("段落重排稳定性测试。");
         let mut texts = TextBatch::new();
@@ -512,11 +541,13 @@ mod tests {
                 text: "aa".into(),
                 style: 0,
                 width: 40.0,
+                bullet: false,
             },
             RenderSpan {
                 text: "bb".into(),
                 style: 1,
                 width: 20.0,
+                bullet: false,
             },
         ];
         let mut measure =

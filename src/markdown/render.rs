@@ -110,6 +110,8 @@ pub struct RenderSpan {
     pub style: usize,
     /// 像素宽。
     pub width: f32,
+    /// 矢量圆点标记位（无序列表标记：无文本，组件画圆点）。
+    pub bullet: bool,
 }
 
 /// 标题字号倍率（h1–h6）。
@@ -262,11 +264,20 @@ fn render_blocks(
                                 .into_iter()
                                 .enumerate()
                                 .map(|(li, line)| {
-                                    let prefix = if li == 0 { head.clone() } else { String::new() };
+                                    let is_marker = li == 0 && !head.is_empty();
+                                    let bullet = is_marker && !ordered;
+                                    let prefix = if bullet {
+                                        String::new()
+                                    } else if li == 0 {
+                                        head.clone()
+                                    } else {
+                                        String::new()
+                                    };
                                     let mut spans = vec![RenderSpan {
                                         text: prefix,
                                         style: body,
                                         width: marker_w,
+                                        bullet,
                                     }];
                                     spans.extend(line.spans);
                                     RenderLine {
@@ -303,9 +314,14 @@ fn render_blocks(
                             line_height: metrics.line_height,
                             lines: vec![RenderLine {
                                 spans: vec![RenderSpan {
-                                    text: marker.clone(),
+                                    text: if *ordered {
+                                        marker.clone()
+                                    } else {
+                                        String::new()
+                                    },
                                     style: body,
                                     width: marker_w,
+                                    bullet: !ordered,
                                 }],
                                 width: marker_w,
                             }],
@@ -387,6 +403,7 @@ fn render_blocks(
                             text,
                             style: idx,
                             width: w,
+                            bullet: false,
                         });
                         width += w;
                         if ci + 1 < cols {
@@ -395,6 +412,7 @@ fn render_blocks(
                                 text: String::new(),
                                 style: body_idx,
                                 width: pad,
+                                bullet: false,
                             });
                             width += pad;
                         }
@@ -457,6 +475,7 @@ fn wrap_runs(
                     text: slice_chars(&concat, &offsets, sp.start, sp.end).to_string(),
                     style: sp.style,
                     width: sp.width,
+                    bullet: false,
                 })
                 .collect(),
         })
@@ -575,6 +594,7 @@ mod tests {
             text: text.to_string(),
             style: 0,
             width,
+            bullet: false,
         }
     }
 
@@ -615,6 +635,22 @@ mod tests {
     }
 
     #[test]
+    fn unordered_marker_is_vector_bullet_span() {
+        // 无序标记 = 矢量圆点位（无文本，宽度沿悬挂列）；有序保持文本标记。
+        let doc = parse_markdown("- 甲");
+        let out = render_markdown(&doc, metrics(), 400.0, &mut fixed);
+        let marker = &out.blocks[0].lines[0].spans[0];
+        assert!(marker.bullet, "无序标记应为矢量圆点位");
+        assert!(marker.text.is_empty(), "矢量标记不带文本");
+        assert_eq!(marker.width, 20.0);
+        let doc = parse_markdown("1. 甲");
+        let out = render_markdown(&doc, metrics(), 400.0, &mut fixed);
+        let marker = &out.blocks[0].lines[0].spans[0];
+        assert!(!marker.bullet, "有序标记不是矢量位");
+        assert_eq!(marker.text, "1. ");
+    }
+
+    #[test]
     fn list_markers_nesting_wrap_and_padding() {
         let doc = parse_markdown("- 甲\n- 乙\n  乙续\n  - 乙内");
         let out = render_markdown(&doc, metrics(), 400.0, &mut fixed);
@@ -624,18 +660,16 @@ mod tests {
             .filter(|b| b.kind == BlockKind::ListItem)
             .collect();
         assert_eq!(items.len(), 3);
-        // 首项：标记 + 正文。
-        let texts: Vec<&str> = items[0].lines[0]
-            .spans
-            .iter()
-            .map(|s| s.text.as_str())
-            .collect();
-        assert_eq!(texts, vec!["● ", "甲"]);
-        assert_eq!(items[0].lines[0].spans[0].width, 20.0);
-        // 次项：软换行断行，续行带同宽 padding 占位段。
+        // 首项：矢量圆点标记位 + 正文。
+        let first = &items[0].lines[0].spans;
+        assert!(first[0].bullet, "无序标记应为矢量圆点位");
+        assert!(first[0].text.is_empty(), "矢量标记不带文本");
+        assert_eq!(first[0].width, 20.0);
+        assert_eq!(first[1].text, "甲");
+        // 次项：软换行断行，续行带同宽 padding 占位段（非 bullet）。
         assert_eq!(items[1].lines.len(), 2);
         let cont = &items[1].lines[1].spans;
-        assert_eq!(cont[0].text, "");
+        assert!(cont[0].text.is_empty() && !cont[0].bullet);
         assert_eq!(cont[0].width, 20.0);
         assert_eq!(cont[1].text, "乙续");
         // 嵌套项：缩进 2× 字号。
@@ -689,7 +723,14 @@ mod tests {
             .collect();
         assert_eq!(
             texts,
-            vec!["● 甲".to_string(), "● 乙".to_string(), "丙".to_string()]
+            vec!["甲".to_string(), "乙".to_string(), "丙".to_string()]
+        );
+        // 行序 = 视觉序：甲/乙 行带圆点位（乙为嵌套项），丙为悬挂续行（padding）。
+        assert!(out.blocks[0].lines[0].spans[0].bullet);
+        assert!(out.blocks[1].lines[0].spans[0].bullet);
+        assert!(
+            !out.blocks[2].lines[0].spans[0].bullet,
+            "悬挂续行是 padding 非标记"
         );
     }
 
