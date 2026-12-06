@@ -55,11 +55,24 @@ impl TextAreaColors {
 }
 
 /// 多行文本输入组件。
+/// 输入回灌绑定: 从类型擦除的应用状态产出 (代次, 文本)。
+type SetBinding = Box<dyn Fn(&dyn Any) -> (u64, String)>;
+
 pub struct TextArea {
     /// 共享文本编辑状态。
     editor: TextEditor,
     /// 主题绑定 (每帧刷新随主题流动的颜色; 见 [`TextArea::bind_theme`])。
     theme_binding: Option<ThemeBinding>,
+    /// 回车回调 (裸回车触发; Shift+Enter/IME 合成期不触发; 见 [`TextArea::on_enter`])。
+    enter_cb: Option<Box<dyn Fn() -> Box<dyn std::any::Any>>>,
+    /// 占位文字 (空态 + 无合成时显示; 见 [`TextArea::placeholder`])。
+    placeholder: Option<String>,
+    /// 占位颜色。
+    placeholder_color: Color,
+    /// 输入回灌绑定 (代次门控; 见 [`TextArea::bind_set`])。
+    set_binding: Option<SetBinding>,
+    /// 上次见到的回灌代次。
+    last_set_rev: u64,
     /// 是否获得焦点。
     focused: bool,
     /// 字体大小。
@@ -133,6 +146,11 @@ impl TextArea {
             line_height: 0.0,
             caret_visible: true,
             preedit: None,
+            enter_cb: None,
+            placeholder: None,
+            placeholder_color: Color::from_srgb8(160, 160, 160),
+            set_binding: None,
+            last_set_rev: 0,
             dragging: false,
         }
     }
@@ -205,6 +223,48 @@ impl TextArea {
     pub fn on_change<M: 'static>(mut self, f: impl Fn(&str) -> M + 'static) -> Self {
         self.editor = self.editor.on_change(f);
         self
+    }
+
+    /// 回车回调 (chat-ui-polish R-4): **裸回车**触发一次; Shift+Enter 换行、
+    /// IME 合成期回车只上屏/选词, 均不触发。
+    pub fn on_enter<M: 'static>(mut self, f: impl Fn() -> M + 'static) -> Self {
+        self.enter_cb = Some(Box::new(move || Box::new(f())));
+        self
+    }
+
+    /// 占位文字 (空态 + 无合成时显示)。
+    pub fn placeholder(mut self, text: impl Into<String>, color: Color) -> Self {
+        self.placeholder = Some(text.into());
+        self.placeholder_color = color;
+        self
+    }
+
+    /// 输入回灌绑定: `f` 返回 (代次, 文本), 代次变化即 [`TextArea::set_text`]
+    /// (空 = 清空)。覆盖「发送清空」与「编辑重发回填」两条链; 同代次不回灌,
+    /// 不与用户输入打架。
+    pub fn bind_set<S: 'static>(mut self, f: impl Fn(&S) -> (u64, String) + 'static) -> Self {
+        self.set_binding = Some(Box::new(move |state: &dyn Any| {
+            let state = state
+                .downcast_ref::<S>()
+                .expect("TextArea 回灌绑定的状态类型不匹配");
+            f(state)
+        }));
+        self
+    }
+
+    /// 清空文本 (可撤销; 不触发 `on_change`)。
+    pub fn clear(&mut self) {
+        self.editor.select_all();
+        self.editor.cut_selection();
+        self.preedit = None;
+    }
+
+    /// 设置文本 (可撤销; 不触发 `on_change`)。
+    pub fn set_text(&mut self, text: &str) {
+        self.editor.select_all();
+        self.editor.cut_selection();
+        self.insert(text);
+        self.preedit = None;
     }
 
     /// 当前文本(不含 preedit)。
@@ -389,6 +449,13 @@ impl Default for TextArea {
 
 impl Widget for TextArea {
     fn sync(&mut self, state: &dyn Any) {
+        let refill = self.set_binding.as_ref().map(|binding| binding(state));
+        if let Some((rev, text)) = refill
+            && rev != self.last_set_rev
+        {
+            self.last_set_rev = rev;
+            self.set_text(&text);
+        }
         if let Some(binding) = &self.theme_binding {
             let c = binding(state);
             self.color = c.text;
@@ -476,6 +543,20 @@ impl Widget for TextArea {
                 self.font_size,
                 self.color,
             );
+        }
+
+        // 占位文字: 空态 + 无合成时显示 (chat-ui-polish R-4)。
+        if self.editor.text().is_empty() && self.preedit.is_none() {
+            if let Some(placeholder) = &self.placeholder {
+                let baseline = area.origin.y + self.padding.top + ascent;
+                texts.push_text(
+                    placeholder,
+                    area.origin.x + self.padding.left,
+                    baseline,
+                    self.font_size,
+                    self.placeholder_color,
+                );
+            }
         }
 
         // preedit 文本与下划线(显示在光标处)。
@@ -599,8 +680,17 @@ impl Widget for TextArea {
                     EventResult::Consumed
                 }
                 Key::Named(NamedKey::Enter) => {
-                    self.insert("\n");
-                    changed = true;
+                    // 裸回车 = 回调(发送语义); Shift+Enter 换行; 合成期回车是
+                    // 选词上屏——两类都不触发 (chat-ui-polish R-4/P-1 口径)。
+                    if *shift || self.preedit.is_some() {
+                        self.insert("\n");
+                        changed = true;
+                    } else if let Some(cb) = &self.enter_cb {
+                        msgs.push(cb());
+                    } else {
+                        self.insert("\n");
+                        changed = true;
+                    }
                     EventResult::Consumed
                 }
                 _ => EventResult::Ignored,
@@ -859,6 +949,81 @@ mod tests {
             "内容超高时应随内容增长以支持滚动, 实际 {}",
             size.height
         );
+    }
+
+    #[test]
+    fn on_enter_fires_on_bare_enter_only() {
+        let mut t = TextArea::new().on_enter(|| "sent");
+        let mut msgs = Vec::new();
+        let area = Rect::default();
+        // Shift+Enter = 换行, 不触发。
+        t.event(
+            &Event::Key {
+                key: Key::Named(NamedKey::Enter),
+                pressed: true,
+                shift: true,
+                ctrl: false,
+                alt: false,
+            },
+            area,
+            &mut msgs,
+        );
+        assert!(msgs.is_empty(), "Shift+Enter 不得触发回车回调");
+        assert_eq!(t.value(), "\n");
+        // IME 合成期回车 = 选词语义, 不触发。
+        t.clear();
+        t.event(
+            &Event::Ime(ImeEvent::Preedit {
+                value: "ni".into(),
+                cursor: None,
+            }),
+            area,
+            &mut msgs,
+        );
+        t.event(
+            &Event::Key {
+                key: Key::Named(NamedKey::Enter),
+                pressed: true,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            },
+            area,
+            &mut msgs,
+        );
+        assert!(msgs.is_empty(), "IME 合成期回车不得触发");
+        t.event(
+            &Event::Ime(ImeEvent::Commit {
+                value: "你".into()
+            }),
+            area,
+            &mut msgs,
+        );
+        // 裸回车触发一次。
+        t.event(
+            &Event::Key {
+                key: Key::Named(NamedKey::Enter),
+                pressed: true,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            },
+            area,
+            &mut msgs,
+        );
+        assert_eq!(msgs.len(), 1, "裸回车应产出一次回调");
+    }
+
+    #[test]
+    fn bind_set_refills_and_clears_on_rev_change() {
+        struct S(u64, &'static str);
+        let mut t = TextArea::new().bind_set(|s: &S| (s.0, s.1.to_string()));
+        t.sync(&S(1, "回填"));
+        assert_eq!(t.value(), "回填");
+        t.sync(&S(1, "别的"));
+        assert_eq!(t.value(), "回填", "同代次不回灌(不与用户输入打架)");
+        t.sync(&S(2, ""));
+        assert_eq!(t.value(), "", "代次变化空文本 = 清空");
     }
 
     #[test]
