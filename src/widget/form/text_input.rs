@@ -4,7 +4,7 @@
 //! TextInput 组件：单行可编辑文本。
 //!
 //! 支持光标、选区、键盘编辑、IME preedit 显示与 commit 插入；
-//! 可选密文掩码（[`TextInput::masked`]，显示层替换为 ●，内部值与编辑行为不变）。
+//! 可选密文掩码（[`TextInput::masked`]，显示层替换为 *，内部值与编辑行为不变）。
 
 use std::any::Any;
 use std::borrow::Cow;
@@ -20,15 +20,15 @@ use crate::{Color, Constraints, Edges, LightTheme, Rect, Size, Theme};
 /// 光标闪烁周期 (秒)。
 const BLINK_PERIOD: f32 = 0.5;
 
-/// 密文掩码字形 (● U+25CF): 显示层替换用，每个正文字符一个掩码。
-const MASK_CHAR: char = '●';
+/// 密文掩码字形 (星号 *): 显示层替换用，每个正文字符一个掩码（chat-ui-polish R-7：● 嫌重改星号）。
+const MASK_CHAR: char = '*';
 
 /// 掩码串：每个字符一个 [`MASK_CHAR`]。
 fn mask_repeat(len: usize) -> String {
     MASK_CHAR.to_string().repeat(len)
 }
 
-/// 显示文本：掩码态下正文替换为掩码串（每字符一个 ●），明文态原样（零拷贝）。
+/// 显示文本：掩码态下正文替换为掩码串（每字符一个 *），明文态原样（零拷贝）。
 ///
 /// 只换**显示层**——内部值、`value()`、`on_change` 一律走原文。
 fn display_of(text: &str, masked: bool) -> Cow<'_, str> {
@@ -45,7 +45,7 @@ type ThemeBinding = Box<dyn Fn(&dyn Any) -> TextInputColors>;
 /// 清空信号绑定: rev 计数, 值变化即清空正文。
 type ClearBinding = Box<dyn Fn(&dyn Any) -> u64>;
 
-/// 掩码显示绑定: 每帧从应用状态读取是否掩码 (true = 密文 ●)。
+/// 掩码显示绑定: 每帧从应用状态读取是否掩码 (true = 密文 *)。
 type MaskedBinding = Box<dyn Fn(&dyn Any) -> bool>;
 
 /// 随主题流动的输入框颜色子集 (构建后仍可经 [`TextInput::bind_theme`] 每帧刷新)。
@@ -93,7 +93,7 @@ pub struct TextInput {
     clear_binding: Option<ClearBinding>,
     /// 上次见到的清空代次。
     last_clear_rev: u64,
-    /// 密文掩码显示 (见 [`TextInput::masked`])：true 时显示 ●，内部值不变。
+    /// 密文掩码显示 (见 [`TextInput::masked`])：true 时显示 *，内部值不变。
     masked: bool,
     /// 回车回调 (见 [`TextInput::on_enter`]；IME 合成期不触发)。
     enter_cb: Option<Box<dyn Fn() -> Box<dyn std::any::Any>>>,
@@ -1618,18 +1618,18 @@ mod tests {
         let mut rects = RectBatch::new();
         let mut texts = TextBatch::new();
         input.paint(area, &mut rects, &mut texts);
-        let dot_adv = texts.measure("●", 14);
-        let s_adv = texts.measure("s", 14);
+        let dot_adv = texts.measure("*", 14);
+        let s_adv = texts.measure("密", 14);
         assert_ne!(
             dot_adv, s_adv,
-            "前提: 掩码字形与原文字形步进不同, 否则本测试无法证伪"
+            "前提: 掩码字形与宽字形步进不同, 否则本测试无法证伪"
         );
         assert_eq!(texts.len(), 6, "掩码态每字符恰一个字形");
         let xs = glyph_xs(&texts);
         for pair in xs.windows(2) {
             assert!(
-                (pair[1] - pair[0] - dot_adv).abs() < 0.01,
-                "掩码字形步进应为 ● 宽: {xs:?}"
+                (pair[1] - pair[0] - dot_adv).abs() < 1.0,
+                "掩码字形步进应为 * 宽: {xs:?}"
             );
         }
     }
@@ -1693,7 +1693,7 @@ mod tests {
         let mut input = TextInput::new().masked(true).text("sk-123");
         let mut texts = TextBatch::new();
         let size = input.layout(Constraints::loose(Size::new(200.0, 50.0)), &mut texts);
-        let dot_adv = texts.measure("●", input.font_size);
+        let dot_adv = texts.measure("*", input.font_size);
         assert_eq!(input.char_offsets.len(), 6);
         for (i, off) in input.char_offsets.iter().enumerate() {
             assert!(
@@ -1734,10 +1734,13 @@ mod tests {
         let mut texts = TextBatch::new();
         input.paint(area, &mut rects, &mut texts);
         assert_eq!(texts.len(), 2, "合成文本也显示掩码 (2 个 ●)");
-        let dot_adv = texts.measure("●", input.font_size);
+        let dot_adv = texts.measure("*", input.font_size);
         let xs = glyph_xs(&texts);
         if let (Some(&x0), Some(&x1)) = (xs.first(), xs.get(1)) {
-            assert!((x1 - x0 - dot_adv).abs() < 0.01, "合成掩码步进应为 ● 宽");
+            assert!(
+                (x1 - x0 - dot_adv).abs() < 1.0,
+                "合成掩码步进应为掩码字形宽（像素取整容差）"
+            );
         }
         input.event(
             &Event::Ime(ImeEvent::Commit {

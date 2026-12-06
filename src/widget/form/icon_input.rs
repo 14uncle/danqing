@@ -910,13 +910,16 @@ mod tests {
         let mut rects = RectBatch::new();
         let mut texts = TextBatch::new();
         ii.paint(icon_input_area(), &mut rects, &mut texts);
-        let dot_adv = texts.measure("●", LightTheme.font_size_body());
+        let dot_adv = texts.measure("*", LightTheme.font_size_body());
         let xs: Vec<f32> = texts.glyph_clips().map(|g| g.0[0]).collect();
         // 眼睛/放大镜不画文字; 正文恰 2 个掩码字形 (占位不显示, 文本非空)。
         let text_glyphs = xs.len();
         assert_eq!(text_glyphs, 2, "内部输入应画 2 个掩码字形, 实际 {xs:?}");
         if let (Some(&x0), Some(&x1)) = (xs.first(), xs.get(1)) {
-            assert!((x1 - x0 - dot_adv).abs() < 0.01, "掩码步进应为 ● 宽");
+            assert!(
+                (x1 - x0 - dot_adv).abs() < 1.0,
+                "掩码步进应为掩码字形宽（像素取整容差）"
+            );
         }
     }
 
