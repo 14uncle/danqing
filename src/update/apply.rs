@@ -6,8 +6,11 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::thread;
 use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
 
 /// 单文件替换重试次数 (容忍杀软短暂占用)。
 const REPLACE_RETRIES: usize = 3;
@@ -27,6 +30,12 @@ pub enum ApplyError {
     ReplaceFailed,
     /// 回滚失败 (需要人工恢复)。
     RollbackFailed,
+    /// helper 参数缺失/非法。
+    InvalidArgs,
+    /// 等待主进程退出超时。
+    WaitTimeout,
+    /// 拉起新/旧主程序失败。
+    LaunchFailed,
     /// 本地文件操作失败。
     Io,
 }
@@ -40,6 +49,9 @@ impl ApplyError {
             Self::BackupFailed => "更新失败：备份旧文件失败",
             Self::ReplaceFailed => "更新失败：替换文件失败（已回滚）",
             Self::RollbackFailed => "更新失败：回滚失败，请手动重新安装",
+            Self::InvalidArgs => "更新失败：helper 参数非法",
+            Self::WaitTimeout => "更新失败：等待主程序退出超时",
+            Self::LaunchFailed => "更新失败：拉起主程序失败",
             Self::Io => "更新失败：本地文件操作失败",
         }
     }
@@ -144,6 +156,216 @@ pub fn backup_dir(stage: &Path) -> Result<PathBuf, ApplyError> {
         .parent()
         .map(|parent| parent.join("backup"))
         .ok_or(ApplyError::Io)
+}
+
+// ---------------------------------------------------------------------------
+// helper 进程协议: 主进程退出后替换文件并重启。
+// ---------------------------------------------------------------------------
+
+/// helper 隐藏参数。
+pub const HELPER_FLAG: &str = "--apply-update";
+/// 等待主进程退出的默认上限。
+pub const HELPER_WAIT: Duration = Duration::from_secs(30);
+
+/// helper 启动参数 (不含程序名)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelperArgs {
+    /// 已校验并解压的暂存区。
+    pub stage: PathBuf,
+    /// 应用目录。
+    pub target: PathBuf,
+    /// 等待退出的主进程 PID。
+    pub wait_pid: u32,
+    /// 重启的目标主程序 (必须在 `target` 内)。
+    pub relaunch: PathBuf,
+}
+
+/// 是否 helper 调用 (`args` 不含程序名)。
+pub fn is_helper_invocation(args: &[String]) -> bool {
+    args.first().is_some_and(|arg| arg.as_str() == HELPER_FLAG)
+}
+
+/// 解析 helper 参数; 缺项/未知项一律拒绝。
+pub fn parse_helper_args(args: &[String]) -> Result<HelperArgs, ApplyError> {
+    let mut flag = false;
+    let mut stage = None;
+    let mut target = None;
+    let mut wait_pid = None;
+    let mut relaunch = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            HELPER_FLAG => flag = true,
+            "--stage" => stage = Some(PathBuf::from(next_arg(&mut iter)?)),
+            "--target" => target = Some(PathBuf::from(next_arg(&mut iter)?)),
+            "--wait-pid" => {
+                wait_pid = Some(
+                    next_arg(&mut iter)?
+                        .parse()
+                        .map_err(|_| ApplyError::InvalidArgs)?,
+                );
+            }
+            "--relaunch" => relaunch = Some(PathBuf::from(next_arg(&mut iter)?)),
+            _ => return Err(ApplyError::InvalidArgs),
+        }
+    }
+    if !flag {
+        return Err(ApplyError::InvalidArgs);
+    }
+    Ok(HelperArgs {
+        stage: stage.ok_or(ApplyError::InvalidArgs)?,
+        target: target.ok_or(ApplyError::InvalidArgs)?,
+        wait_pid: wait_pid.ok_or(ApplyError::InvalidArgs)?,
+        relaunch: relaunch.ok_or(ApplyError::InvalidArgs)?,
+    })
+}
+
+fn next_arg<'a>(iter: &mut std::slice::Iter<'a, String>) -> Result<&'a str, ApplyError> {
+    iter.next()
+        .map(String::as_str)
+        .ok_or(ApplyError::InvalidArgs)
+}
+
+/// helper 结果文件内容 (静态原因, 无包内容/用户数据)。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyResult {
+    /// 是否成功。
+    pub ok: bool,
+    /// 目标版本 (取自 stage 的父目录名)。
+    pub version: String,
+    /// 失败静态原因。
+    pub reason: Option<String>,
+    /// 应用目录。
+    pub target: String,
+}
+
+impl ApplyResult {
+    fn failure(args: &HelperArgs, error: ApplyError) -> Self {
+        Self {
+            ok: false,
+            version: version_of(&args.stage),
+            reason: Some(error.line().to_string()),
+            target: args.target.display().to_string(),
+        }
+    }
+}
+
+/// 结果文件: `<data-dir>/updates/last-result.json` (stage 的上两级)。
+pub fn result_path(stage: &Path) -> Result<PathBuf, ApplyError> {
+    let version_dir = stage.parent().ok_or(ApplyError::Io)?;
+    let updates_dir = version_dir.parent().ok_or(ApplyError::Io)?;
+    Ok(updates_dir.join("last-result.json"))
+}
+
+/// 写结果文件 (原子写)。
+pub fn write_result(path: &Path, result: &ApplyResult) -> Result<(), ApplyError> {
+    let json = serde_json::to_vec_pretty(result).map_err(|_| ApplyError::Io)?;
+    crate::persist::atomic_save(path, &json).map_err(|_| ApplyError::Io)
+}
+
+/// 读结果文件 (缺失/损坏 → None)。
+pub fn read_result(path: &Path) -> Option<ApplyResult> {
+    let text = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// helper 主流程: 等主进程退出 → 替换 → 重启 → 写结果。
+pub fn run_helper(args: &HelperArgs) -> Result<ApplyOutcome, ApplyError> {
+    run_helper_inner(args, HELPER_WAIT, &|exe| relaunch(exe, &args.target))
+}
+
+fn run_helper_inner(
+    args: &HelperArgs,
+    wait_timeout: Duration,
+    relaunch_fn: &dyn Fn(&Path) -> Result<(), ApplyError>,
+) -> Result<ApplyOutcome, ApplyError> {
+    let result_file = result_path(&args.stage)?;
+    if !args.relaunch.starts_with(&args.target) {
+        return Err(ApplyError::InvalidArgs);
+    }
+    if !wait_for_pid(args.wait_pid, wait_timeout) {
+        let _ = write_result(
+            &result_file,
+            &ApplyResult::failure(args, ApplyError::WaitTimeout),
+        );
+        return Err(ApplyError::WaitTimeout);
+    }
+    let exe_name = args
+        .relaunch
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(ApplyError::InvalidArgs)?;
+    match apply_from_stage(&args.stage, &args.target, exe_name) {
+        Ok(outcome) => {
+            if let Err(error) = relaunch_fn(&args.relaunch) {
+                let _ = write_result(&result_file, &ApplyResult::failure(args, error));
+                return Err(error);
+            }
+            let result = ApplyResult {
+                ok: true,
+                version: version_of(&args.stage),
+                reason: None,
+                target: args.target.display().to_string(),
+            };
+            let _ = write_result(&result_file, &result);
+            Ok(outcome)
+        }
+        Err(error) => {
+            let _ = relaunch_fn(&args.relaunch);
+            let _ = write_result(&result_file, &ApplyResult::failure(args, error));
+            Err(error)
+        }
+    }
+}
+
+/// 拉起主程序 (工作目录 = 应用目录)。
+pub fn relaunch(exe: &Path, working_dir: &Path) -> Result<(), ApplyError> {
+    if !exe.is_file() {
+        return Err(ApplyError::LaunchFailed);
+    }
+    Command::new(exe)
+        .current_dir(working_dir)
+        .spawn()
+        .map_err(|_| ApplyError::LaunchFailed)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn wait_for_pid(pid: u32, timeout: Duration) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+
+    // 进程可能刚退出, OpenProcess 短暂失败: 重试几次再判定已退出。
+    let mut handle = std::ptr::null_mut();
+    for _ in 0..5 {
+        handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        if !handle.is_null() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    if handle.is_null() {
+        return true;
+    }
+    let millis = timeout.as_millis().min(u128::from(u32::MAX)) as u32;
+    let event = unsafe { WaitForSingleObject(handle, millis) };
+    unsafe { CloseHandle(handle) };
+    event == WAIT_OBJECT_0
+}
+
+#[cfg(not(windows))]
+fn wait_for_pid(_pid: u32, _timeout: Duration) -> bool {
+    false
+}
+
+fn version_of(stage: &Path) -> String {
+    stage
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 fn replace_files_with(
@@ -421,5 +643,190 @@ mod tests {
             assert_eq!(safe_relative(bad), Err(ApplyError::UnsafePath), "{bad}");
         }
         assert!(safe_relative("assets/a.txt").is_ok());
+    }
+
+    #[test]
+    fn helper_args_parse_and_reject_invalid() {
+        let args: Vec<String> = [
+            HELPER_FLAG,
+            "--stage",
+            "C:/data/updates/0.2.0/stage",
+            "--target",
+            "C:/app",
+            "--wait-pid",
+            "123",
+            "--relaunch",
+            "C:/app/danqing-weilu.exe",
+        ]
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect();
+        let parsed = parse_helper_args(&args).expect("合法参数");
+        assert_eq!(parsed.wait_pid, 123);
+        assert_eq!(parsed.stage, PathBuf::from("C:/data/updates/0.2.0/stage"));
+        assert!(is_helper_invocation(&args));
+        assert!(!is_helper_invocation(&args[1..]));
+
+        let mut missing = args.clone();
+        missing.truncate(6);
+        assert_eq!(parse_helper_args(&missing), Err(ApplyError::InvalidArgs));
+
+        let mut unknown = args.clone();
+        unknown.push("--x".to_string());
+        assert_eq!(parse_helper_args(&unknown), Err(ApplyError::InvalidArgs));
+    }
+
+    #[test]
+    fn result_file_roundtrip() {
+        let dir = temp_dir("result");
+        let stage = dir.join("updates/0.2.0/stage");
+        fs::create_dir_all(&stage).expect("建 stage");
+        let path = result_path(&stage).expect("结果路径");
+        let result = ApplyResult {
+            ok: false,
+            version: "0.2.0".to_string(),
+            reason: Some(ApplyError::NotWritable.line().to_string()),
+            target: "C:/app".to_string(),
+        };
+        write_result(&path, &result).expect("写结果");
+        assert_eq!(read_result(&path), Some(result));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn relaunch_missing_exe_is_rejected() {
+        let dir = temp_dir("launch");
+        assert_eq!(
+            relaunch(&dir.join("missing.exe"), &dir),
+            Err(ApplyError::LaunchFailed)
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wait_for_pid_detects_exit_and_timeout() {
+        let mut child = Command::new("cmd")
+            .args(["/C", "exit"])
+            .spawn()
+            .expect("spawn");
+        let pid = child.id();
+        assert!(wait_for_pid(pid, Duration::from_secs(5)));
+        let _ = child.wait();
+
+        let mut child = Command::new("cmd")
+            .args(["/C", "ping", "-n", "6", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn");
+        let pid = child.id();
+        assert!(!wait_for_pid(pid, Duration::from_millis(100)));
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn run_helper_replaces_and_relaunches_on_success() {
+        let dir = temp_dir("helper-ok");
+        let stage = dir.join("updates/0.2.0/stage");
+        let target = dir.join("app");
+        write(&stage.join(EXE), b"new-exe");
+        write(&stage.join("assets/a.txt"), b"new-a");
+        write(&target.join(EXE), b"old-exe");
+        let mut child = Command::new("cmd")
+            .args(["/C", "exit"])
+            .spawn()
+            .expect("spawn");
+        let args = HelperArgs {
+            stage: stage.clone(),
+            target: target.clone(),
+            wait_pid: child.id(),
+            relaunch: target.join(EXE),
+        };
+        let launched = std::cell::RefCell::new(Vec::new());
+        let outcome = run_helper_inner(&args, Duration::from_secs(5), &|exe| {
+            launched.borrow_mut().push(exe.to_path_buf());
+            Ok(())
+        })
+        .expect("helper 成功");
+        assert_eq!(outcome.files, 2);
+        assert_eq!(read(&target.join(EXE)), b"new-exe");
+        assert_eq!(read(&target.join("assets/a.txt")), b"new-a");
+        assert_eq!(launched.into_inner(), vec![target.join(EXE)]);
+        let result = read_result(&result_path(&stage).unwrap()).expect("结果");
+        assert!(result.ok);
+        assert_eq!(result.version, "0.2.0");
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn run_helper_times_out_without_touching_target() {
+        let dir = temp_dir("helper-timeout");
+        let stage = dir.join("updates/0.2.0/stage");
+        let target = dir.join("app");
+        write(&stage.join(EXE), b"new-exe");
+        write(&target.join(EXE), b"old-exe");
+        let args = HelperArgs {
+            stage: stage.clone(),
+            target: target.clone(),
+            wait_pid: std::process::id(),
+            relaunch: target.join(EXE),
+        };
+        let called = std::cell::Cell::new(false);
+        let error = run_helper_inner(&args, Duration::from_millis(50), &|_| {
+            called.set(true);
+            Ok(())
+        })
+        .expect_err("应超时");
+        assert_eq!(error, ApplyError::WaitTimeout);
+        assert!(!called.get());
+        assert_eq!(read(&target.join(EXE)), b"old-exe");
+        let result = read_result(&result_path(&stage).unwrap()).expect("结果");
+        assert!(!result.ok);
+        assert_eq!(
+            result.reason.as_deref(),
+            Some(ApplyError::WaitTimeout.line())
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn run_helper_relaunches_old_on_failure() {
+        let dir = temp_dir("helper-fail");
+        let stage = dir.join("updates/0.2.0/stage");
+        let target = dir.join("not-a-dir");
+        write(&stage.join(EXE), b"new-exe");
+        write(&target, b"file");
+        let mut child = Command::new("cmd")
+            .args(["/C", "exit"])
+            .spawn()
+            .expect("spawn");
+        let args = HelperArgs {
+            stage: stage.clone(),
+            target: target.clone(),
+            wait_pid: child.id(),
+            relaunch: target.join(EXE),
+        };
+        let launched = std::cell::RefCell::new(Vec::new());
+        let error = run_helper_inner(&args, Duration::from_secs(5), &|exe| {
+            launched.borrow_mut().push(exe.to_path_buf());
+            Ok(())
+        })
+        .expect_err("应失败");
+        assert_eq!(error, ApplyError::NotWritable);
+        assert_eq!(launched.into_inner(), vec![target.join(EXE)]);
+        let result = read_result(&result_path(&stage).unwrap()).expect("结果");
+        assert!(!result.ok);
+        assert_eq!(
+            result.reason.as_deref(),
+            Some(ApplyError::NotWritable.line())
+        );
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(dir);
     }
 }
