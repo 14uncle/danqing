@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub mod feed;
+
 /// 检查结果缓存新鲜度: 24 小时内不重复发起网络查询。
 pub const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
 /// 检查请求全局超时 (启动后一次性后台调用, 不阻塞 UI)。
@@ -189,7 +191,7 @@ pub fn update_hint(current: &str, cache: Option<&CheckCache>) -> Option<UpdateHi
 }
 
 /// 当前 wall-clock 秒 (缓存新鲜度基准; 失败回退 0 视为过期)。
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -249,7 +251,7 @@ pub fn perform_action(spec: &UpdateSpec) {
 /// 压制**「有新版」提示、并观察检查时机 (固定 UA, 无 PII); 而「前往下载」的 URL
 /// 是编译期常量, 改不动, 用户落点始终是真发布页。**这条边界靠「远端 JSON 永不作
 /// 定位符」成立** —— 见 [`fetch_update_status`] 的不变量注释, 加字段前先读它。
-fn agent_config() -> ureq::config::Config {
+pub(crate) fn agent_config() -> ureq::config::Config {
     ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(FETCH_TIMEOUT_SECS)))
         .tls_config(
