@@ -16,6 +16,9 @@ license = "MIT OR Apache-2.0"
 # 缓存落盘复用 persist 原子写, 故 `update` 依赖 `persist` (零新增外部依赖)。
 default = []
 update = ["dep:ureq", "dep:serde", "dep:serde_json", "dep:dirs", "dep:open", "persist"]
+# 应用内自更新（feed 检查之外）: 下载 + 摘要校验 + zip 校验/解压 + 替换/回滚。
+# 依赖 update 轨; zip 只开 flate2 deflate, 不拉 aes/bzip2/zstd。
+self-update = ["update", "dep:zip", "dep:sha2"]
 # 应用持久化核心 (config_dir/atomic_save/load_or_default/DirtyFlag/VersionedDoc)。
 # 产品显式开启; dirs+serde+serde_json 与 update 共享,不重复拉。
 persist = ["dep:dirs", "dep:serde", "dep:serde_json"]
@@ -50,6 +53,10 @@ serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 dirs = { version = "5", optional = true }
 open = { version = "5", optional = true }
+# 自更新包解析（仅 `self-update`）: 只读 zip + flate2 deflate 解压。
+zip = { version = "7", default-features = false, features = ["deflate-flate2"], optional = true }
+# 自更新包摘要（仅 `self-update`）。
+sha2 = { version = "0.10", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"

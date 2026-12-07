@@ -352,7 +352,7 @@ fn is_http_url(url: &str) -> bool {
 }
 
 /// 本地源判定: `file://`、盘符路径、UNC `/` 开头路径。
-fn is_local_url(url: &str) -> bool {
+pub(crate) fn is_local_url(url: &str) -> bool {
     if url.starts_with("file://") || url.starts_with("\\\\") || url.starts_with('/') {
         return true;
     }
@@ -363,7 +363,7 @@ fn is_local_url(url: &str) -> bool {
         && (bytes[2] == b'\\' || bytes[2] == b'/')
 }
 
-fn local_path(url: &str) -> Option<PathBuf> {
+pub(crate) fn local_path(url: &str) -> Option<PathBuf> {
     let Some(rest) = url.strip_prefix("file://") else {
         return Some(PathBuf::from(url));
     };

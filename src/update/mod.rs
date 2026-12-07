@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub mod feed;
+#[cfg(feature = "self-update")]
+pub mod transfer;
 
 /// 检查结果缓存新鲜度: 24 小时内不重复发起网络查询。
 pub const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
