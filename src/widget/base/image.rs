@@ -3,8 +3,8 @@
 
 //! Image 组件：保持原始宽高比缩放到约束区域，居中渲染。
 //!
-//! GPU 纹理管线就绪后，`paint` 向 [`ImageBatch`] 推送纹理实例；
-//! 回退时绘制主色调色块。
+//! `paint` 只负责空数据的灰色占位块；有像素数据时纹理经 [`ImageBatch`]
+//! 单独绘制，组件本身不铺垫层（透明像素必须透出底色）。
 
 use crate::render::ImageBatch;
 use crate::widget::{RectBatch, Widget};
@@ -72,42 +72,8 @@ impl Image {
         }
     }
 
-    /// 取图像中心 16×16 区域的平均 RGBA 颜色 (回退色块)。
-    fn dominant_color(&self) -> Color {
-        if self.data.is_empty() {
-            return Color::rgba(0.7, 0.7, 0.7, 1.0);
-        }
-        let (cx, cy) = (self.width / 2, self.height / 2);
-        let half = 8u32;
-        let x0 = cx.saturating_sub(half);
-        let y0 = cy.saturating_sub(half);
-        let x1 = (cx + half).min(self.width);
-        let y1 = (cy + half).min(self.height);
-        let mut r_sum = 0u32;
-        let mut g_sum = 0u32;
-        let mut b_sum = 0u32;
-        let mut count = 0u32;
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let idx = ((y * self.width + x) * 4) as usize;
-                if idx + 3 < self.data.len() {
-                    r_sum += self.data[idx] as u32;
-                    g_sum += self.data[idx + 1] as u32;
-                    b_sum += self.data[idx + 2] as u32;
-                    count += 1;
-                }
-            }
-        }
-        if count == 0 {
-            return Color::rgba(0.7, 0.7, 0.7, 1.0);
-        }
-        Color::rgba(
-            r_sum as f32 / count as f32 / 255.0,
-            g_sum as f32 / count as f32 / 255.0,
-            b_sum as f32 / count as f32 / 255.0,
-            1.0,
-        )
-    }
+    /// 空数据占位色（固定中灰，不取自图像——有数据时根本不画占位）。
+    const PLACEHOLDER_COLOR: Color = Color::rgba(0.7, 0.7, 0.7, 1.0);
 }
 
 impl Widget for Image {
@@ -123,8 +89,7 @@ impl Widget for Image {
         // 的插画因此被框成色块（2026-12-07 围炉抠底插画实录：看到的「边框」与
         // 「米色底」其实都是这里画的，不是产品代码）。
         if self.data.is_empty() {
-            let color = self.dominant_color();
-            rects.push_rect(area, color, 0.0);
+            rects.push_rect(area, Self::PLACEHOLDER_COLOR, 0.0);
             rects.push_rounded_border(area, Color::rgba(0.6, 0.6, 0.6, 1.0), 0.0, 1.0);
         }
     }
@@ -197,26 +162,6 @@ mod tests {
         let c = Constraints::tight(Size::new(80.0, 60.0));
         let size = img.aspect_fit(c);
         assert_eq!(size, Size::ZERO);
-    }
-
-    #[test]
-    fn dominant_color_picks_center_region() {
-        // 4×4 图像, 左半红色, 右半绿色。
-        let mut data = Vec::with_capacity(4 * 4 * 4);
-        for _y in 0..4u32 {
-            for x in 0..4u32 {
-                if x < 2 {
-                    data.extend_from_slice(&[255, 0, 0, 255]);
-                } else {
-                    data.extend_from_slice(&[0, 255, 0, 255]);
-                }
-            }
-        }
-        let img = Image::new(data, 4, 4);
-        let color = img.dominant_color();
-        // 中心 16×16 区域实际裁到整个 4×4, 平均后 R≈0.5, G≈0.5。
-        assert!(color.r > 0.4 && color.r < 0.6);
-        assert!(color.g > 0.4 && color.g < 0.6);
     }
 
     #[test]
