@@ -121,7 +121,7 @@ pub fn restore_files(backup: &Path, target: &Path, files: &[String]) -> Result<(
         let source = backup.join(safe_relative(&relative)?);
         let dest = target.join(safe_relative(&relative)?);
         if source.is_file() {
-            replace_one(&source, &dest, None)?;
+            replace_one(&source, &dest, ApplyError::Io)?;
         } else {
             fs::remove_file(&dest).ok();
         }
@@ -405,13 +405,12 @@ fn replace_files_with(
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).map_err(|_| ApplyError::Io)?;
         }
-        replace_one(&source, &dest, Some(ApplyError::ReplaceFailed))?;
+        replace_one(&source, &dest, ApplyError::ReplaceFailed)?;
     }
     Ok(())
 }
 
-fn replace_one(source: &Path, dest: &Path, error: Option<ApplyError>) -> Result<(), ApplyError> {
-    let error_kind = error.unwrap_or(ApplyError::Io);
+fn replace_one(source: &Path, dest: &Path, error: ApplyError) -> Result<(), ApplyError> {
     let parent = dest.parent().ok_or(ApplyError::Io)?;
     let file_name = dest
         .file_name()
@@ -439,7 +438,7 @@ fn replace_one(source: &Path, dest: &Path, error: Option<ApplyError>) -> Result<
         }
     }
     log::warn!("替换文件失败: {} ({last_error:?})", dest.display());
-    Err(error_kind)
+    Err(error)
 }
 
 fn walk_stage(dir: &Path, base: &Path, out: &mut Vec<String>) -> Result<(), ApplyError> {

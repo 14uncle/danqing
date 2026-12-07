@@ -4,7 +4,7 @@
 //! 更新包 (便携 zip) 校验与解压: 条目白名单、路径穿越/符号链接/重名拒绝、
 //! 解压大小与压缩比上限。先校验成计划, 再解压到独立 stage; 目标应用目录零触碰。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
@@ -189,16 +189,20 @@ pub fn extract_package(
     fs::create_dir_all(stage).map_err(|_| PackageError::Io)?;
     let file = File::open(zip_path).map_err(|_| PackageError::Open)?;
     let mut archive = ZipArchive::new(file).map_err(|_| PackageError::Read)?;
+    let planned_by_name: HashMap<(&str, bool), &PackageEntry> = plan
+        .entries
+        .iter()
+        .map(|entry| ((entry.name.as_str(), entry.is_dir), entry))
+        .collect();
 
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|_| PackageError::Read)?;
         let raw = entry.name();
         let is_dir = entry.is_dir() || raw.ends_with('/') || raw.ends_with('\\');
         let name = normalize_entry_name(raw)?;
-        let planned = plan
-            .entries
-            .iter()
-            .find(|item| item.name.eq_ignore_ascii_case(&name) && item.is_dir == is_dir)
+        let planned = planned_by_name
+            .get(&(name.as_str(), is_dir))
+            .copied()
             .ok_or(PackageError::DisallowedEntry)?;
         let target = stage.join(&planned.name);
         if !target.starts_with(stage) {
