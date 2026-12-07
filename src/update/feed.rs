@@ -189,31 +189,31 @@ pub fn feed_action_text() -> &'static str {
 }
 
 /// 指定 feed 的缓存文件路径: `%APPDATA%/danqing/update-feed-<fnv>.json`。
-pub fn cache_path(spec: &FeedSpec) -> Option<PathBuf> {
+pub fn feed_cache_path(spec: &FeedSpec) -> Option<PathBuf> {
     let slug = format!("{:016x}", fnv1a(spec.feed_url.as_bytes()));
     crate::persist::config_dir("danqing").map(|p| p.join(format!("update-feed-{slug}.json")))
 }
 
 /// 读缓存: 缺失/损坏一律 None。
-pub fn load_cache_from(path: &Path) -> Option<FeedCache> {
+pub fn feed_load_cache_from(path: &Path) -> Option<FeedCache> {
     let text = std::fs::read_to_string(path).ok()?;
     serde_json::from_str(&text).ok()
 }
 
 /// 写缓存 (原子写)。
-pub fn save_cache_to(path: &Path, cache: &FeedCache) -> std::io::Result<()> {
+pub fn feed_save_cache_to(path: &Path, cache: &FeedCache) -> std::io::Result<()> {
     let json = serde_json::to_string(cache).map_err(std::io::Error::other)?;
     crate::persist::atomic_save(path, json.as_bytes())
 }
 
 /// 读指定 feed 的缓存。
-pub fn load_cache(spec: &FeedSpec) -> Option<FeedCache> {
-    cache_path(spec).and_then(|p| load_cache_from(&p))
+pub fn feed_load_cache(spec: &FeedSpec) -> Option<FeedCache> {
+    feed_cache_path(spec).and_then(|p| feed_load_cache_from(&p))
 }
 
 /// 检查 feed (带 24h 缓存): 缓存命中不发网络请求; 失败不覆盖旧缓存。
 pub fn check_feed_cached(spec: &FeedSpec) -> Result<FeedState, FeedError> {
-    if let Some(cache) = load_cache(spec) {
+    if let Some(cache) = feed_load_cache(spec) {
         let usable = cache.feed_url == spec.feed_url
             && cache.checked_version == spec.current_version
             && cache.is_fresh(now_secs());
@@ -228,9 +228,9 @@ pub fn check_feed_cached(spec: &FeedSpec) -> Result<FeedState, FeedError> {
         feed_url: spec.feed_url.clone(),
         state: state.clone(),
     };
-    match cache_path(spec) {
+    match feed_cache_path(spec) {
         Some(path) => {
-            if let Err(err) = save_cache_to(&path, &cache) {
+            if let Err(err) = feed_save_cache_to(&path, &cache) {
                 log::warn!("更新 feed 缓存写入失败: {err}");
             }
         }
@@ -607,9 +607,9 @@ mod tests {
     }
 
     #[test]
-    fn cache_path_depends_on_feed_url() {
-        let a = cache_path(&spec("https://a.example/feed.json"));
-        let b = cache_path(&spec("https://b.example/feed.json"));
+    fn feed_cache_path_depends_on_feed_url() {
+        let a = feed_cache_path(&spec("https://a.example/feed.json"));
+        let b = feed_cache_path(&spec("https://b.example/feed.json"));
         assert!(a.is_some());
         assert_ne!(a, b);
     }
@@ -626,8 +626,8 @@ mod tests {
             feed_url: "https://example.com/feed.json".to_string(),
             state: FeedState::UpToDate,
         };
-        save_cache_to(&path, &cache).expect("写缓存");
-        assert_eq!(load_cache_from(&path), Some(cache.clone()));
+        feed_save_cache_to(&path, &cache).expect("写缓存");
+        assert_eq!(feed_load_cache_from(&path), Some(cache.clone()));
         assert!(cache.is_fresh(1_000 + CACHE_TTL_SECS - 1));
         assert!(!cache.is_fresh(1_000 + CACHE_TTL_SECS));
         assert!(cache.is_fresh(500));

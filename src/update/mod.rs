@@ -1,23 +1,54 @@
 //! @author 十四叔
 //! @date 2026/09/06
 //!
-//! 应用内更新检查核心: 纯逻辑 (版本对比/24h TTL 缓存+换版作废/后台检查/每帧角标)
-//! 与 GitHub 轨运输 (`releases/latest` 查 tag)。整模块挂 `update` feature (默认关)。
-//! 产品经 [`UpdateSpec`] 注入 repo/user_agent/发布页/当前版本 —— 框架不替产品定身份。
-//! 只有 GitHub 轨; store/MSIX 轨与授权/IAP 是产品政策, 明确留在产品。
-//! 约定: 任何一步解析/读写/网络失败都按「无新版」静默处理, 不打扰用户。
+//! 应用内更新: 检查轨 (默认) + 自更新轨 (`self-update` feature)。
+//!
+//! - **检查轨** (`update` feature): 版本对比 / 24h TTL 缓存 + 换版作废 / GitHub
+//!   `releases/latest` 运输 / 每帧角标。产品经 [`UpdateSpec`] 注入身份。
+//! - **自更新轨** (`self-update` feature): feed v1 检查、下载与 SHA-256 校验、
+//!   zip 白名单校验/解压、备份 + 替换 + 回滚、helper 进程协议与重启。
+//!
+//! 安全边界 (自更新轨): feed 只允许提供版本 / 发布页 / 资产 URL + 大小 + 摘要。
+//! 默认轨道资产 URL 必须命中产品给定的仓库前缀; 显式测试覆盖才允许本地源;
+//! 摘要与 zip 白名单全部通过才允许触碰应用目录。任何解析/读写/网络失败都按
+//! 「无新版」或静态原因处理, 不打扰用户、不回显远端原文。
+//! store/MSIX 轨与授权/IAP 是产品政策, 明确留在产品。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "self-update")]
-pub mod apply;
-pub mod feed;
+mod apply;
+mod feed;
 #[cfg(feature = "self-update")]
-pub mod package;
+mod package;
 #[cfg(feature = "self-update")]
-pub mod transfer;
+mod transfer;
+
+#[cfg(feature = "self-update")]
+pub use apply::{
+    ApplyError, ApplyOutcome, ApplyResult, HELPER_FLAG, HELPER_WAIT, HelperArgs, apply_from_stage,
+    backup_dir, backup_files, collect_stage_files, is_helper_invocation, parse_helper_args,
+    probe_writable, read_result, relaunch, replace_files, restore_files, result_path, run_helper,
+    write_result,
+};
+pub use feed::{
+    FEED_SCHEMA, FeedAsset, FeedCache, FeedError, FeedHint, FeedSource, FeedSpec, FeedState,
+    MAX_ASSET_SIZE, UpdateFeed, check_feed, check_feed_cached, feed_action_text, feed_cache_path,
+    feed_hint, feed_load_cache, feed_load_cache_from, feed_save_cache_to, resolve_feed_source,
+};
+#[cfg(feature = "self-update")]
+pub use package::{
+    MAX_ENTRY_UNCOMPRESSED, MAX_RATIO, MAX_TOTAL_UNCOMPRESSED, PackageEntry, PackageError,
+    PackageLimits, PackagePlan, RATIO_MIN_SIZE, extract_package, inspect_package,
+    inspect_package_with_limits, unpack_to,
+};
+#[cfg(feature = "self-update")]
+pub use transfer::{
+    CONNECT_TIMEOUT_SECS, DownloadRequest, MAX_DOWNLOAD_SECS, MAX_REDIRECTS, TransferError,
+    download, sha256_file, verify_sha256,
+};
 
 /// 检查结果缓存新鲜度: 24 小时内不重复发起网络查询。
 pub const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
