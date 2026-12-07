@@ -118,10 +118,15 @@ impl Widget for Image {
     }
 
     fn paint(&self, area: Rect, rects: &mut RectBatch, _texts: &mut TextBatch) {
-        // 绘制主色调色块作为背景 (回退或纹理尚未上传时可见)
-        let color = self.dominant_color();
-        rects.push_rect(area, color, 0.0);
-        rects.push_rounded_border(area, Color::rgba(0.6, 0.6, 0.6, 1.0), 0.0, 1.0);
+        // 仅**空数据**画占位色块 + 边框 (真·回退)。有纹理时一律不铺底、不描边：
+        // 不透明底会从纹理的透明像素里透出来、1px 灰框也会把图圈死 —— 带 alpha
+        // 的插画因此被框成色块（2026-12-07 围炉抠底插画实录：看到的「边框」与
+        // 「米色底」其实都是这里画的，不是产品代码）。
+        if self.data.is_empty() {
+            let color = self.dominant_color();
+            rects.push_rect(area, color, 0.0);
+            rects.push_rounded_border(area, Color::rgba(0.6, 0.6, 0.6, 1.0), 0.0, 1.0);
+        }
     }
 
     fn paint_image(&self, area: Rect, images: &mut ImageBatch) {
@@ -227,16 +232,28 @@ mod tests {
         assert!((size.height - 50.0).abs() < 1e-4);
     }
 
+    /// 空数据才画占位：色块填充 + 描边 (描边包含多条线段)。
     #[test]
-    fn paint_pushes_color_and_border() {
+    fn paint_pushes_placeholder_only_without_data() {
+        let img = Image::new(vec![], 0, 0);
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        let area = Rect::from_xywh(0.0, 0.0, 80.0, 40.0);
+        img.paint(area, &mut rects, &mut texts);
+        assert!(rects.len() >= 2, "空数据应画占位色块 + 描边");
+    }
+
+    /// 有纹理时 paint 不得铺底/描边：否则透明像素会透出底色、四周出现灰框，
+    /// 带 alpha 的插画被框成色块（2026-12-07 围炉抠底插画实录）。
+    #[test]
+    fn paint_pushes_nothing_when_texture_present() {
         let (data, w, h) = solid_image(10, 10, [100, 150, 200, 255]);
         let img = Image::new(data, w, h);
         let mut rects = RectBatch::new();
         let mut texts = TextBatch::new();
         let area = Rect::from_xywh(0.0, 0.0, 80.0, 40.0);
         img.paint(area, &mut rects, &mut texts);
-        // 应推送填充 + 描边 (描边包含多条线段)
-        assert!(rects.len() >= 2);
+        assert_eq!(rects.len(), 0, "有纹理时不得再画底色/边框");
     }
 
     #[test]
