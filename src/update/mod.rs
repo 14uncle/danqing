@@ -13,6 +13,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub mod feed;
 #[cfg(feature = "self-update")]
+pub mod package;
+#[cfg(feature = "self-update")]
 pub mod transfer;
 
 /// 检查结果缓存新鲜度: 24 小时内不重复发起网络查询。
