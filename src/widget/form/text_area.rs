@@ -577,12 +577,18 @@ impl Widget for TextArea {
             );
         }
 
-        // 光标
+        // 光标。组合期画在 preedit **之后**：画在组合起点时，屏上唯一的
+        // 文字就是 preedit，光标看起来像「跑到了正文最前面」（2026-12-07
+        // 围炉实录「录入中文过程光标始终跑到前面」）。
         if self.focused && self.caret_visible {
             let line_idx = self.cursor_line();
             let line = self.lines[line_idx];
             let col = self.editor.cursor() - line.start;
-            let caret_x = text_x + self.measure_to(line_idx, col);
+            let preedit_w = self
+                .preedit
+                .as_ref()
+                .map_or(0.0, |preedit| texts.measure(preedit, self.font_size));
+            let caret_x = text_x + self.measure_to(line_idx, col) + preedit_w;
             let caret_y = area.origin.y + self.padding.top + line_idx as f32 * self.line_height;
             rects.push_rect(
                 Rect::from_xywh(caret_x, caret_y, 2.0, self.line_height),
@@ -1095,6 +1101,55 @@ mod tests {
         );
         assert_eq!(t.value(), "你好好");
         assert_eq!(t.cursor(), 3);
+    }
+
+    /// 组合期光标画在 preedit 之后（2026-12-07 围炉实录「录入中文过程光标
+    /// 始终跑到前面」：画在组合起点时，屏上唯一文字是 preedit，光标看起来
+    /// 就跑到了正文最前面）。判据：挂上 preedit 后光标右移恰好一个 preedit 宽。
+    #[test]
+    fn caret_sits_after_preedit_during_composition() {
+        fn caret_x(t: &TextArea, area: Rect) -> f32 {
+            let mut rects = RectBatch::new();
+            let mut texts = TextBatch::new();
+            t.paint(area, &mut rects, &mut texts);
+            rects
+                .instance_rects()
+                .into_iter()
+                .find(|r| r.size.width == 2.0 && r.size.height == t.line_height)
+                .map(|r| r.origin.x)
+                .expect("光标实例必须在")
+        }
+
+        let mut t = TextArea::new();
+        let area = Rect::from_xywh(0.0, 0.0, 600.0, 120.0);
+        let mut msgs = Vec::new();
+        let mut texts = TextBatch::new();
+        t.layout(Constraints::loose(Size::new(600.0, 120.0)), &mut texts);
+        t.event(&Event::FocusIn, area, &mut msgs);
+        t.event(
+            &Event::Ime(ImeEvent::Commit {
+                value: "你好".into(),
+            }),
+            area,
+            &mut msgs,
+        );
+        t.layout(Constraints::loose(Size::new(600.0, 120.0)), &mut texts);
+        let before = caret_x(&t, area);
+
+        t.event(
+            &Event::Ime(ImeEvent::Preedit {
+                value: "ni".into(),
+                cursor: None,
+            }),
+            area,
+            &mut msgs,
+        );
+        let after = caret_x(&t, area);
+        let pre_w = TextBatch::new().measure("ni", t.font_size);
+        assert!(
+            (after - before - pre_w).abs() < 0.5,
+            "组合期光标应在 preedit 之后: before={before}, after={after}, pre_w={pre_w}"
+        );
     }
 
     #[test]
