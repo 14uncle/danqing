@@ -116,8 +116,6 @@ pub struct RenderSpan {
 
 /// 标题字号倍率（h1–h6）。
 const HEADING_SIZES: [f32; 6] = [1.9, 1.55, 1.32, 1.18, 1.08, 1.0];
-/// 列表项悬挂标记（无序）；现役字体缺 `•` 字形（见记忆），用 `●`。
-const BULLET: &str = "● ";
 /// 块间距倍率（× 行高）：标题/段落/分割线/列表项。
 const GAP_HEADING: f32 = 1.0;
 const GAP_PARAGRAPH: f32 = 0.5;
@@ -125,6 +123,8 @@ const GAP_RULE: f32 = 0.75;
 const GAP_LIST_ITEM: f32 = 0.25;
 /// 引用内文缩进倍率（× 正文字号）。
 const QUOTE_INDENT: f32 = 1.5;
+/// 顶层列表整体缩进倍率（× 正文字号；列表不再与段落左缘齐平）。
+const LIST_INDENT: f32 = 1.0;
 /// 列表嵌套缩进倍率（× 正文字号）。
 const ITEM_INDENT: f32 = 2.0;
 
@@ -142,7 +142,15 @@ pub fn render_markdown(
         measure,
     };
     let mut blocks = Vec::new();
-    render_blocks(&doc.blocks, 0.0, metrics, max_width, &mut ctx, &mut blocks);
+    render_blocks(
+        &doc.blocks,
+        0.0,
+        0,
+        metrics,
+        max_width,
+        &mut ctx,
+        &mut blocks,
+    );
     RenderDoc {
         styles: ctx.styles,
         blocks,
@@ -175,6 +183,7 @@ impl Ctx<'_> {
 fn render_blocks(
     blocks: &[Block],
     indent: f32,
+    list_level: usize,
     metrics: Metrics,
     max_width: f32,
     ctx: &mut Ctx,
@@ -226,6 +235,7 @@ fn render_blocks(
                 render_blocks(
                     inner,
                     indent + QUOTE_INDENT * metrics.text_size,
+                    list_level,
                     metrics,
                     max_width,
                     ctx,
@@ -237,14 +247,28 @@ fn render_blocks(
                 start,
                 items,
             } => {
+                // 顶层列表整体右移一档（嵌套层已由 ITEM_INDENT 累积，不再叠加）。
+                let item_indent = indent
+                    + if list_level == 0 {
+                        LIST_INDENT * metrics.text_size
+                    } else {
+                        0.0
+                    };
                 for (n, item) in items.iter().enumerate() {
                     let marker = if *ordered {
                         format!("{}. ", start + n as u64)
                     } else {
-                        BULLET.to_string()
+                        String::new()
                     };
                     let body = ctx.style(TextStyle::BODY);
-                    let marker_w = ctx.width_of(&marker, TextStyle::BODY);
+                    // 无序标记是矢量圆点（不含字形），advance 只留 1× 字号——
+                    // 原来按 "● " 字宽算 2× 字号，圆点与正文之间的空隙过大
+                    // （2026-12-07 用户实拍）。
+                    let marker_w = if *ordered {
+                        ctx.width_of(&marker, TextStyle::BODY)
+                    } else {
+                        metrics.text_size
+                    };
                     // 按 item.blocks 顺序流式产出：段落成行块（首块带标记、
                     // 其余悬挂 padding），嵌套块就地加深缩进递归——保视觉序
                     // （[Para, List, Para] 不得倒成段落全前置）。
@@ -255,7 +279,7 @@ fn render_blocks(
                                 inlines,
                                 TextStyle::BODY,
                                 body,
-                                indent,
+                                item_indent,
                                 max_width - marker_w,
                                 ctx,
                             );
@@ -264,7 +288,9 @@ fn render_blocks(
                                 .into_iter()
                                 .enumerate()
                                 .map(|(li, line)| {
-                                    let is_marker = li == 0 && !head.is_empty();
+                                    // 无序标记不再有字形文本（head 为空），
+                                    // 标记位以「是否项首块」判定。
+                                    let is_marker = li == 0 && first;
                                     let bullet = is_marker && !ordered;
                                     let prefix = if bullet {
                                         String::new()
@@ -288,7 +314,7 @@ fn render_blocks(
                                 .collect();
                             out.push(RenderBlock {
                                 kind: BlockKind::ListItem,
-                                indent,
+                                indent: item_indent,
                                 gap_before: GAP_LIST_ITEM * metrics.line_height,
                                 line_height: metrics.line_height,
                                 lines,
@@ -297,7 +323,8 @@ fn render_blocks(
                         } else {
                             render_blocks(
                                 std::slice::from_ref(part),
-                                indent + ITEM_INDENT * metrics.text_size,
+                                item_indent + ITEM_INDENT * metrics.text_size,
+                                list_level + 1,
                                 metrics,
                                 max_width,
                                 ctx,
@@ -309,7 +336,7 @@ fn render_blocks(
                         // 空项：单行只带标记。
                         out.push(RenderBlock {
                             kind: BlockKind::ListItem,
-                            indent,
+                            indent: item_indent,
                             gap_before: GAP_LIST_ITEM * metrics.line_height,
                             line_height: metrics.line_height,
                             lines: vec![RenderLine {
@@ -633,7 +660,7 @@ mod tests {
         let marker = &out.blocks[0].lines[0].spans[0];
         assert!(marker.bullet, "无序标记应为矢量圆点位");
         assert!(marker.text.is_empty(), "矢量标记不带文本");
-        assert_eq!(marker.width, 20.0);
+        assert_eq!(marker.width, 10.0, "圆点 advance = 1× 字号");
         let doc = parse_markdown("1. 甲");
         let out = render_markdown(&doc, metrics(), 400.0, &mut fixed);
         let marker = &out.blocks[0].lines[0].spans[0];
@@ -655,16 +682,39 @@ mod tests {
         let first = &items[0].lines[0].spans;
         assert!(first[0].bullet, "无序标记应为矢量圆点位");
         assert!(first[0].text.is_empty(), "矢量标记不带文本");
-        assert_eq!(first[0].width, 20.0);
+        assert_eq!(first[0].width, 10.0, "圆点 advance = 1× 字号");
         assert_eq!(first[1].text, "甲");
         // 次项：软换行断行，续行带同宽 padding 占位段（非 bullet）。
         assert_eq!(items[1].lines.len(), 2);
         let cont = &items[1].lines[1].spans;
         assert!(cont[0].text.is_empty() && !cont[0].bullet);
-        assert_eq!(cont[0].width, 20.0);
+        assert_eq!(cont[0].width, 10.0);
         assert_eq!(cont[1].text, "乙续");
-        // 嵌套项：缩进 2× 字号。
-        assert_eq!(items[2].indent, 20.0);
+        // 嵌套项：顶层列表 1× 字号 + 嵌套 2× 字号。
+        assert_eq!(items[2].indent, 30.0);
+    }
+
+    #[test]
+    fn top_level_list_is_indented_from_paragraph_margin() {
+        // 2026-12-07 用户反馈：无序列表圆点与段落左缘齐平没有缩进。
+        let doc = parse_markdown("段落\n\n- 项");
+        let out = render_markdown(&doc, metrics(), 400.0, &mut fixed);
+        let para = out
+            .blocks
+            .iter()
+            .find(|b| b.kind == BlockKind::Paragraph)
+            .unwrap();
+        let item = out
+            .blocks
+            .iter()
+            .find(|b| b.kind == BlockKind::ListItem)
+            .unwrap();
+        assert_eq!(para.indent, 0.0);
+        assert_eq!(
+            item.indent,
+            LIST_INDENT * metrics().text_size,
+            "顶层列表应整体右移一档"
+        );
     }
 
     #[test]
@@ -688,7 +738,8 @@ mod tests {
 
     #[test]
     fn wrap_budget_subtracts_indent_and_marker() {
-        // 可用 50 = 标记 20 + 正文 30 → 每行 3 字，8 字折 3 行；续行悬挂对齐。
+        // 可用 50 = 列表缩进 10 + 圆点 advance 10 + 正文 30 → 每行 3 字，
+        // 8 字折 3 行；续行悬挂对齐。
         let doc = parse_markdown("- 甲甲甲甲甲甲甲甲");
         let out = render_markdown(&doc, metrics(), 50.0, &mut fixed);
         let item = &out.blocks[0];
@@ -698,7 +749,8 @@ mod tests {
         assert_eq!(item.lines[1].spans[0].text, "");
         assert_eq!(item.lines[1].spans[1].text, "甲甲甲");
         assert_eq!(item.lines[2].spans[1].text, "甲甲");
-        assert_eq!(item.lines[0].width, 50.0);
+        // 行宽 = 标记 10 + 正文 30（块缩进由绘制侧施加，不计入行宽）。
+        assert_eq!(item.lines[0].width, 40.0);
     }
 
     #[test]

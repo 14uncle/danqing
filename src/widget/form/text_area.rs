@@ -113,6 +113,8 @@ pub struct TextArea {
     preedit: Option<String>,
     /// 鼠标拖拽选区状态。
     dragging: bool,
+    /// 稳定焦点标识 (供 `App::focus_request` 按名聚焦)。
+    id: Option<&'static str>,
 }
 
 impl TextArea {
@@ -152,6 +154,7 @@ impl TextArea {
             set_binding: None,
             last_set_rev: 0,
             dragging: false,
+            id: None,
         }
     }
 
@@ -201,6 +204,21 @@ impl TextArea {
     /// 设置背景圆角半径。
     pub fn radius(mut self, radius: f32) -> Self {
         self.radius = radius;
+        self
+    }
+
+    /// 设置边框粗细 (0 = 不画边框)。
+    ///
+    /// 用于「外层卡片承托」的复合输入卡: 文本区去边框融进卡面,
+    /// 焦点提示交给卡片或占位文案, 避免双层描边。
+    pub fn border_width(mut self, width: f32) -> Self {
+        self.border_width = width;
+        self
+    }
+
+    /// 设置稳定焦点标识 (供 `App::focus_request` 按名聚焦)。
+    pub fn id(mut self, id: &'static str) -> Self {
+        self.id = Some(id);
         self
     }
 
@@ -784,6 +802,10 @@ impl Widget for TextArea {
         true
     }
 
+    fn focus_id(&self) -> Option<&'static str> {
+        self.id
+    }
+
     /// 重置焦点视觉: 与 FocusOut 同语义 (清聚焦/IME 合成/拖拽/光标),
     /// 但隐藏面板收不到 FocusOut, 须主动清除 (面板隐藏时被容器调用)。
     fn reset_focus(&mut self) {
@@ -937,6 +959,32 @@ mod tests {
 
         ta.event(&Event::FocusOut, area(), &mut msgs);
         assert_eq!(top_border_color(&mut ta), resting, "失焦后: 复原常规边框色");
+    }
+
+    #[test]
+    fn border_width_zero_draws_no_border() {
+        // 复合输入卡（外层卡片承托）: 文本区边框归零后不再有任何描边实例,
+        // 否则卡内会出现第二层框。
+        let ta = TextArea::new().border_width(0.0);
+        let a = area();
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        ta.paint(a, &mut rects, &mut texts);
+        let border_count = rects
+            .instance_rects()
+            .iter()
+            .filter(|r| r.size.height == 1.0 && r.size.width > 1.0)
+            .count();
+        assert_eq!(border_count, 0, "border_width(0) 不应再画边框");
+    }
+
+    #[test]
+    fn id_builder_is_reported_as_focus_id() {
+        // 启动即聚焦输入框（chat-ui-polish R-4）：TextArea 必须能被
+        // App::focus_request 按稳定 id 找到。
+        let ta = TextArea::new().id("chat-input");
+        assert_eq!(ta.focus_id(), Some("chat-input"));
+        assert_eq!(TextArea::new().focus_id(), None, "未设 id 时不参与按名聚焦");
     }
 
     #[test]

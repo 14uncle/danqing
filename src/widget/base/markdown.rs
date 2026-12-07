@@ -305,7 +305,9 @@ impl Widget for Markdown {
                         // 矢量圆点（无序列表标记）：圆角方块 ≈ 字身 1/4 见方，
                         // 色随正文 token——不依赖字形（现役字体缺 •，● 亦嫌重）。
                         let side = (f32::from(px) * 0.25).max(2.0);
-                        let cx = x + f32::from(px) * 0.5;
+                        // 圆点在标记 advance 内居中（advance = 1× 字号，见
+                        // 渲染侧 marker_w 口径）。
+                        let cx = x + span.width * 0.5;
                         let cy = baseline - f32::from(px) * 0.35;
                         rects.push_rounded_rect(
                             Rect::from_xywh(cx - side / 2.0, cy - side / 2.0, side, side),

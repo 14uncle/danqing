@@ -1,0 +1,478 @@
+//! @author 十四叔
+//! @date 2026/12/07
+//! 图标按钮：固定方形钮面 + 矢量图标（[`IconKind`]），不依赖字体字形。
+//!
+//! 悬停背景提亮（或产品绑定悬停色）、按下图标变暗、持焦画焦点环；
+//! 点击（原地按下抬起）或聚焦按回车/空格产出应用消息。图标种类可绑定
+//! 应用状态（发送 ⇄ 停止），底色/图标色同理。
+
+use std::any::Any;
+
+use super::icon::{IconKind, paint_icon};
+use crate::event::{Event, Key, NamedKey};
+use crate::render::{RectBatch, TextBatch};
+use crate::widget::{EventResult, Widget};
+use crate::{Color, Constraints, Point, Rect, Size, Theme};
+
+/// 颜色绑定闭包：从类型擦除的应用状态产出颜色。
+type ColorBinding = Box<dyn Fn(&dyn Any) -> Color>;
+/// 图标种类绑定闭包。
+type KindBinding = Box<dyn Fn(&dyn Any) -> IconKind>;
+/// 消息工厂：点击时产出一条应用消息。
+type MsgFactory = Box<dyn Fn() -> Box<dyn Any>>;
+
+/// 图标按钮。
+pub struct IconButton {
+    kind: IconKind,
+    kind_binding: Option<KindBinding>,
+    /// 钮面边长（方形）。
+    size: f32,
+    /// 图标占钮面的比例（图标方形 = size × icon_scale）。
+    icon_scale: f32,
+    radius: f32,
+    /// 底色。
+    color: Color,
+    color_binding: Option<ColorBinding>,
+    /// 显式悬停底色（None = 底色提亮 1.15）。
+    hover_color: Option<Color>,
+    /// 图标颜色。
+    icon_color: Color,
+    icon_color_binding: Option<ColorBinding>,
+    /// 焦点环颜色。
+    focus_color: Color,
+    focus_binding: Option<ColorBinding>,
+    on_click: Option<MsgFactory>,
+    /// 悬停提示文案（空 = 不提示；可绑定状态，如 发送/停止）。
+    tip: &'static str,
+    tip_binding: Option<TipBinding>,
+    tip_px: u16,
+    hovered: bool,
+    pressed: bool,
+    focused: bool,
+}
+
+/// 悬停提示文案绑定闭包。
+type TipBinding = Box<dyn Fn(&dyn Any) -> &'static str>;
+
+impl IconButton {
+    /// 创建图标按钮（默认 28×28、圆角 6、浅底次级图标色）。
+    pub fn new(kind: IconKind) -> Self {
+        Self {
+            kind,
+            kind_binding: None,
+            size: 28.0,
+            icon_scale: 0.58,
+            radius: 6.0,
+            color: Color::rgba(0.0, 0.0, 0.0, 0.0),
+            color_binding: None,
+            hover_color: None,
+            icon_color: Color::rgb(0.35, 0.4, 0.45),
+            icon_color_binding: None,
+            focus_color: Color::WHITE,
+            focus_binding: None,
+            on_click: None,
+            tip: "",
+            tip_binding: None,
+            tip_px: 12,
+            hovered: false,
+            pressed: false,
+            focused: false,
+        }
+    }
+
+    /// 使用主题默认值创建（浅底药丸底、次级图标色、accent 焦点环）。
+    pub fn themed(theme: &impl Theme, kind: IconKind) -> Self {
+        Self::new(kind)
+            .radius(theme.radius_sm())
+            .color(theme.surface_variant())
+            .icon_color(theme.text_secondary())
+            .focus_color(theme.accent())
+            .tip_size(theme.font_size_small())
+    }
+
+    /// 设置悬停提示文案（图标钮的语义靠它兜底）。
+    pub fn tip(mut self, tip: &'static str) -> Self {
+        self.tip = tip;
+        self
+    }
+
+    /// 绑定悬停提示文案（每帧从应用状态读取）。
+    pub fn bind_tip<S: 'static>(mut self, f: impl Fn(&S) -> &'static str + 'static) -> Self {
+        self.tip_binding = Some(Box::new(move |state: &dyn Any| {
+            f(state
+                .downcast_ref::<S>()
+                .expect("IconButton 提示绑定的状态类型不匹配"))
+        }));
+        self
+    }
+
+    /// 设置提示字号。
+    pub fn tip_size(mut self, px: u16) -> Self {
+        self.tip_px = px;
+        self
+    }
+
+    /// 设置钮面边长（方形；半径取半即圆形钮）。
+    pub fn size(mut self, size: f32) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// 设置图标占钮面的比例（默认 0.58）。
+    pub fn icon_scale(mut self, scale: f32) -> Self {
+        self.icon_scale = scale;
+        self
+    }
+
+    /// 设置钮面圆角。
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.radius = radius;
+        self
+    }
+
+    /// 设置底色。
+    pub fn color(mut self, color: Color) -> Self {
+        self.color = color;
+        self
+    }
+
+    /// 绑定底色：每帧从应用状态读取（覆盖静态值）。
+    pub fn bind_color<S: 'static>(mut self, f: impl Fn(&S) -> Color + 'static) -> Self {
+        self.color_binding = Some(Box::new(move |state: &dyn Any| {
+            f(state
+                .downcast_ref::<S>()
+                .expect("IconButton 底色绑定的状态类型不匹配"))
+        }));
+        self
+    }
+
+    /// 设置显式悬停底色（None = 底色提亮 1.15）。
+    pub fn hover_color(mut self, color: Color) -> Self {
+        self.hover_color = Some(color);
+        self
+    }
+
+    /// 设置图标颜色。
+    pub fn icon_color(mut self, color: Color) -> Self {
+        self.icon_color = color;
+        self
+    }
+
+    /// 绑定图标颜色：每帧从应用状态读取（覆盖静态值）。
+    pub fn bind_icon_color<S: 'static>(mut self, f: impl Fn(&S) -> Color + 'static) -> Self {
+        self.icon_color_binding = Some(Box::new(move |state: &dyn Any| {
+            f(state
+                .downcast_ref::<S>()
+                .expect("IconButton 图标色绑定的状态类型不匹配"))
+        }));
+        self
+    }
+
+    /// 绑定图标种类：每帧从应用状态读取（如发送 ⇄ 停止）。
+    pub fn bind_kind<S: 'static>(mut self, f: impl Fn(&S) -> IconKind + 'static) -> Self {
+        self.kind_binding = Some(Box::new(move |state: &dyn Any| {
+            f(state
+                .downcast_ref::<S>()
+                .expect("IconButton 图标种类绑定的状态类型不匹配"))
+        }));
+        self
+    }
+
+    /// 设置焦点环颜色。
+    pub fn focus_color(mut self, color: Color) -> Self {
+        self.focus_color = color;
+        self
+    }
+
+    /// 绑定焦点环颜色。
+    pub fn bind_focus_color<S: 'static>(mut self, f: impl Fn(&S) -> Color + 'static) -> Self {
+        self.focus_binding = Some(Box::new(move |state: &dyn Any| {
+            f(state
+                .downcast_ref::<S>()
+                .expect("IconButton 焦点色绑定的状态类型不匹配"))
+        }));
+        self
+    }
+
+    /// 设置点击时产出的消息。
+    pub fn on_click<M: 'static>(mut self, f: impl Fn() -> M + 'static) -> Self {
+        self.on_click = Some(Box::new(move || Box::new(f()) as Box<dyn Any>));
+        self
+    }
+
+    /// 当前是否持焦（测试与调试用）。
+    pub fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    /// 当前图标种类（测试与调试用）。
+    pub fn kind(&self) -> IconKind {
+        self.kind
+    }
+}
+
+impl Widget for IconButton {
+    fn sync(&mut self, state: &dyn Any) {
+        if let Some(bind) = &self.kind_binding {
+            self.kind = bind(state);
+        }
+        if let Some(bind) = &self.color_binding {
+            self.color = bind(state);
+        }
+        if let Some(bind) = &self.icon_color_binding {
+            self.icon_color = bind(state);
+        }
+        if let Some(bind) = &self.focus_binding {
+            self.focus_color = bind(state);
+        }
+        if let Some(bind) = &self.tip_binding {
+            self.tip = bind(state);
+        }
+    }
+
+    fn layout(&mut self, constraints: Constraints, _texts: &mut TextBatch) -> Size {
+        constraints.constrain(Size::new(self.size, self.size))
+    }
+
+    fn paint(&self, area: Rect, rects: &mut RectBatch, texts: &mut TextBatch) {
+        let area = area.snap_to_pixels();
+        let bg = if self.hovered {
+            self.hover_color.unwrap_or_else(|| {
+                let scale = 1.15;
+                Color::rgba(
+                    (self.color.r * scale).min(1.0),
+                    (self.color.g * scale).min(1.0),
+                    (self.color.b * scale).min(1.0),
+                    self.color.a,
+                )
+            })
+        } else {
+            self.color
+        };
+        if bg.a > 0.0 {
+            rects.push_rect(area, bg, self.radius);
+        }
+        if self.focused {
+            // 焦点环与 Button / CloseButton 同款（内缩 3px、虚线 4/2/1）。
+            let inset = 3.0;
+            let focus_rect = Rect::new(
+                Point::new(area.origin.x + inset, area.origin.y + inset),
+                Size::new(
+                    area.size.width - inset * 2.0,
+                    area.size.height - inset * 2.0,
+                ),
+            );
+            rects.push_dashed_border(
+                focus_rect,
+                self.focus_color,
+                self.radius.max(4.0),
+                4.0,
+                2.0,
+                1.0,
+            );
+        }
+        let scale = if self.pressed { 0.7 } else { 1.0 };
+        let icon_color = Color::rgba(
+            self.icon_color.r * scale,
+            self.icon_color.g * scale,
+            self.icon_color.b * scale,
+            self.icon_color.a,
+        );
+        let icon_side = area.size.width.min(area.size.height) * self.icon_scale;
+        paint_icon(
+            rects,
+            self.kind,
+            Rect::from_xywh(
+                area.origin.x + (area.size.width - icon_side) * 0.5,
+                area.origin.y + (area.size.height - icon_side) * 0.5,
+                icon_side,
+                icon_side,
+            ),
+            icon_color,
+        );
+        // 悬停提示（图标钮没有文字，语义靠它兜底）：深底浅字，居中浮在钮上方。
+        if self.hovered && !self.tip.is_empty() {
+            let pad_x = 7.0;
+            let pad_y = 3.0;
+            let text_w = texts.measure(self.tip, self.tip_px);
+            let line_h = texts.line_height(f32::from(self.tip_px));
+            let tip_w = text_w + pad_x * 2.0;
+            let tip_h = line_h + pad_y * 2.0;
+            let tip_x = area.origin.x + (area.size.width - tip_w) * 0.5;
+            let tip_y = area.origin.y - tip_h - 6.0;
+            rects.push_rect(
+                Rect::from_xywh(tip_x, tip_y, tip_w, tip_h),
+                Color::rgba(0.06, 0.09, 0.16, 0.96),
+                4.0,
+            );
+            texts.push_text(
+                self.tip,
+                tip_x + pad_x,
+                tip_y + pad_y + texts.ascent(f32::from(self.tip_px)),
+                self.tip_px,
+                Color::WHITE,
+            );
+        }
+    }
+
+    fn event(
+        &mut self,
+        event: &Event,
+        area: Rect,
+        msgs: &mut crate::widget::MsgQueue,
+    ) -> EventResult {
+        match event {
+            Event::CursorMoved(p) => {
+                self.hovered = area.contains(*p);
+                if self.hovered {
+                    EventResult::Consumed
+                } else {
+                    self.pressed = false;
+                    EventResult::Ignored
+                }
+            }
+            Event::CursorLeft => {
+                self.hovered = false;
+                self.pressed = false;
+                EventResult::Ignored
+            }
+            Event::MouseInput {
+                pressed, position, ..
+            } => {
+                let inside = area.contains(*position);
+                if *pressed {
+                    if inside {
+                        self.pressed = true;
+                        EventResult::Consumed
+                    } else {
+                        EventResult::Ignored
+                    }
+                } else {
+                    let clicked = self.pressed && inside;
+                    self.pressed = false;
+                    if clicked {
+                        if let Some(factory) = &self.on_click {
+                            msgs.push(factory());
+                        }
+                        EventResult::Consumed
+                    } else {
+                        EventResult::Ignored
+                    }
+                }
+            }
+            Event::Key {
+                key: Key::Named(NamedKey::Enter | NamedKey::Space),
+                pressed: true,
+                ..
+            } => {
+                if let Some(factory) = &self.on_click {
+                    msgs.push(factory());
+                }
+                EventResult::Consumed
+            }
+            Event::FocusIn => {
+                self.focused = true;
+                EventResult::Consumed
+            }
+            Event::FocusOut => {
+                self.focused = false;
+                self.pressed = false;
+                EventResult::Consumed
+            }
+            _ => EventResult::Ignored,
+        }
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    fn reset_focus(&mut self) {
+        self.focused = false;
+        self.pressed = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::MouseButton;
+    use crate::widget::MsgQueue;
+
+    struct State {
+        pending: bool,
+    }
+
+    fn area() -> Rect {
+        Rect::from_xywh(0.0, 0.0, 28.0, 28.0)
+    }
+
+    #[test]
+    fn layout_is_fixed_square() {
+        let mut button = IconButton::new(IconKind::Copy).size(24.0);
+        let mut texts = TextBatch::new();
+        let size = button.layout(Constraints::loose(Size::new(300.0, 300.0)), &mut texts);
+        assert_eq!(size, Size::new(24.0, 24.0));
+    }
+
+    #[test]
+    fn click_inside_release_inside_emits_message() {
+        let mut button = IconButton::new(IconKind::Retry).on_click(|| "retry");
+        let mut msgs = MsgQueue::new();
+        let a = area();
+        button.event(
+            &Event::MouseInput {
+                button: MouseButton::Left,
+                pressed: true,
+                position: Point::new(10.0, 10.0),
+            },
+            a,
+            &mut msgs,
+        );
+        button.event(
+            &Event::MouseInput {
+                button: MouseButton::Left,
+                pressed: false,
+                position: Point::new(10.0, 10.0),
+            },
+            a,
+            &mut msgs,
+        );
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].downcast_ref::<&str>(), Some(&"retry"));
+    }
+
+    #[test]
+    fn bind_kind_follows_state() {
+        let mut button = IconButton::new(IconKind::Send).bind_kind(|s: &State| {
+            if s.pending {
+                IconKind::Stop
+            } else {
+                IconKind::Send
+            }
+        });
+        button.sync(&State { pending: false });
+        assert_eq!(button.kind(), IconKind::Send);
+        button.sync(&State { pending: true });
+        assert_eq!(button.kind(), IconKind::Stop);
+    }
+
+    #[test]
+    fn paint_draws_something_for_every_kind() {
+        for kind in [
+            IconKind::Copy,
+            IconKind::Retry,
+            IconKind::More,
+            IconKind::Send,
+            IconKind::Stop,
+            IconKind::Edit,
+            IconKind::Check,
+        ] {
+            let button = IconButton::new(kind).color(Color::BLACK);
+            let mut rects = RectBatch::new();
+            let mut texts = TextBatch::new();
+            button.paint(area(), &mut rects, &mut texts);
+            assert!(!rects.is_empty(), "图标 {kind:?} 未绘制任何图元");
+        }
+    }
+}

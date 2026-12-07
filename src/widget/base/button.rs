@@ -141,6 +141,14 @@ impl Button {
         self
     }
 
+    /// 设置控件高度（默认取主题 `control_height`）。
+    ///
+    /// 场景分层用：页面主动作走主题标准高，卡内工具钮/圆形图标钮用更矮的值。
+    pub fn height(mut self, height: f32) -> Self {
+        self.control_height = height;
+        self
+    }
+
     /// 设置内边距。
     pub fn padding(mut self, edges: Edges) -> Self {
         self.padding = edges;
@@ -401,6 +409,19 @@ mod tests {
             (size.height - LightTheme.control_height()).abs() < 0.01,
             "按钮高度应精确等于 control_height {}, 实际 {}",
             LightTheme.control_height(),
+            size.height
+        );
+    }
+
+    #[test]
+    fn height_builder_overrides_control_height() {
+        // 场景分层: 卡内工具钮用更矮的显式高度, 不再被主题标准高撑满。
+        let mut button = Button::new(Text::new("工具")).height(28.0);
+        let mut texts = TextBatch::new();
+        let size = button.layout(Constraints::loose(Size::new(200.0, 100.0)), &mut texts);
+        assert!(
+            (size.height - 28.0).abs() < 0.01,
+            "显式高度应生效, 实际 {}",
             size.height
         );
     }

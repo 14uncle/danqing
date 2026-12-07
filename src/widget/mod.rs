@@ -18,7 +18,7 @@ mod layout;
 mod title_bar;
 mod view;
 
-pub use base::{Button, CloseButton, Image, Markdown, Text};
+pub use base::{Button, CloseButton, IconButton, IconKind, Image, Markdown, Text, paint_icon};
 pub use focus::FocusManager;
 pub(crate) use focus::cursor_at;
 pub use form::{Checkbox, CheckboxColors, Dropdown, IconInput, Switch, TextArea, TextInput};
@@ -45,18 +45,15 @@ pub enum EventResult {
 /// 应用消息队列：组件事件 (如按钮点击) 产出的类型擦除消息。
 pub type MsgQueue = Vec<std::boxed::Box<dyn Any>>;
 
-/// 用轴对齐小圆点队列近似一条对角线 (crate 内共享：
-/// TitleBar 的 ×/时钟指针与 CloseButton 的 × 同一算法)。
+/// 用轴对齐小圆点队列近似一条对角线 (TitleBar 的 ×/时钟指针、CloseButton
+/// 的 ×、Checkbox 勾、Dropdown 箭头同一算法；产品侧矢量图标也可直接用)。
 ///
 /// 每个步进放置一个 `thickness × thickness` 的圆角矩形，
 /// 圆角半径为 `thickness/2` 使其呈圆形，彼此重叠形成平滑线段。
-pub(crate) fn push_diagonal(
-    rects: &mut RectBatch,
-    p1: Point,
-    p2: Point,
-    thickness: f32,
-    color: Color,
-) {
+///
+/// **勿改用 `RectInstance.rotation` 画斜线**：该路径实测躺平成横杠
+/// （根因未定，见 danqing `tasks/todo-dropdown.md` T7）。
+pub fn push_diagonal(rects: &mut RectBatch, p1: Point, p2: Point, thickness: f32, color: Color) {
     if thickness <= 0.0 {
         return;
     }
