@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(feature = "self-update")]
+pub mod apply;
 pub mod feed;
 #[cfg(feature = "self-update")]
 pub mod package;
