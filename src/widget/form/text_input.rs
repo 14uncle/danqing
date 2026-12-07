@@ -691,6 +691,12 @@ impl Widget for TextInput {
     }
 
     fn event(&mut self, event: &Event, area: Rect, msgs: &mut MsgQueue) -> EventResult {
+        // IME 组合期键盘归输入法：preedit 未上屏前，方向/退格/空格/快捷键一律
+        // 不落到编辑器（否则 Ctrl+Z 等会在组合中途清走正文、光标跳回行首，
+        // preedit 随之画到正文前面；2026-12-07 围炉实录）。
+        if self.preedit.is_some() && matches!(event, Event::Key { pressed: true, .. }) {
+            return EventResult::Consumed;
+        }
         let mut changed = false;
         let result = match event {
             Event::FocusIn => {
@@ -769,10 +775,8 @@ impl Widget for TextInput {
                     EventResult::Consumed
                 }
                 Key::Named(NamedKey::Enter) => {
-                    // IME 合成期回车是选词上屏，不触发回调（守卫）。
-                    if self.preedit.is_none()
-                        && let Some(cb) = &self.enter_cb
-                    {
+                    // 裸回车 = 回调；合成期回车是选词上屏，由顶部 preedit 守卫吞掉。
+                    if let Some(cb) = &self.enter_cb {
                         msgs.push(cb());
                     }
                     EventResult::Consumed
@@ -1167,6 +1171,80 @@ mod tests {
             &mut msgs,
         );
         assert!(msgs.is_empty(), "未注册时回车零消息");
+    }
+
+    /// 组合期键盘整体归输入法（与 TextArea 同锁）：preedit 未上屏前
+    /// Ctrl+Z/退格/空格都不得改动正文，否则撤销会把光标清回行首、
+    /// 组合文本画到正文前面（2026-12-07 围炉实录）。
+    #[test]
+    fn keys_are_swallowed_during_ime_composition() {
+        let area = Rect::default();
+        let mut t = TextInput::new();
+        let mut msgs = Vec::new();
+        t.event(
+            &Event::Ime(ImeEvent::Commit {
+                value: "你好".into(),
+            }),
+            area,
+            &mut msgs,
+        );
+        t.event(
+            &Event::Ime(ImeEvent::Preedit {
+                value: "ni".into(),
+                cursor: None,
+            }),
+            area,
+            &mut msgs,
+        );
+        assert_eq!(t.cursor(), 2, "上屏后光标在正文末尾");
+
+        for key in [
+            Event::Key {
+                key: Key::Character("z".into()),
+                pressed: true,
+                shift: false,
+                ctrl: true,
+                alt: false,
+            },
+            Event::Key {
+                key: Key::Named(NamedKey::Backspace),
+                pressed: true,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            },
+            Event::Key {
+                key: Key::Named(NamedKey::Space),
+                pressed: true,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            },
+            // 组合期 Esc 首按 = 取消组合，归输入法；框架「Esc 清焦」让位给
+            // 第二次（语义选择在此钉死，防漂移）。
+            Event::Key {
+                key: Key::Named(NamedKey::Escape),
+                pressed: true,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            },
+        ] {
+            assert_eq!(t.event(&key, area, &mut msgs), EventResult::Consumed);
+        }
+        assert_eq!(t.value(), "你好", "组合期按键不得改动正文");
+        assert_eq!(t.cursor(), 2, "组合期光标不得跳动");
+        assert!(t.is_composing(), "组合态不得被按键破坏");
+
+        t.event(
+            &Event::Ime(ImeEvent::Commit {
+                value: "好".into()
+            }),
+            area,
+            &mut msgs,
+        );
+        assert_eq!(t.value(), "你好好");
+        assert_eq!(t.cursor(), 3);
     }
 
     #[test]
