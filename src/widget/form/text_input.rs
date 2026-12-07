@@ -1609,7 +1609,7 @@ mod tests {
     /// 内部值仍是原文。A/B: paint 改回 `editor.text()` 须精确红 (步进不同)。
     #[test]
     fn masked_paint_shows_dot_glyphs_not_plain_text() {
-        let mut input = TextInput::themed(&LightTheme)
+        let input = TextInput::themed(&LightTheme)
             .font_size(14)
             .masked(true)
             .text("sk-123");

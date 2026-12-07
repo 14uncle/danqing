@@ -589,15 +589,6 @@ mod tests {
         doc.styles[span.style]
     }
 
-    fn span(text: &str, width: f32) -> RenderSpan {
-        RenderSpan {
-            text: text.to_string(),
-            style: 0,
-            width,
-            bullet: false,
-        }
-    }
-
     #[test]
     fn mixed_inline_styles_and_hardbreak() {
         let doc = parse_markdown("**粗**和`码`");

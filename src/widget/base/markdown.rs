@@ -589,7 +589,7 @@ mod tests {
             &mut tl,
         );
         assert!(tb.len() > tp.len(), "粗体应双绘出更多字形");
-        assert!(rl.len() >= 1, "链接应有下划线矩形");
+        assert!(!rl.is_empty(), "链接应有下划线矩形");
     }
 
     #[test]

@@ -681,8 +681,11 @@ impl Widget for TextArea {
                 }
                 Key::Named(NamedKey::Enter) => {
                     // 裸回车 = 回调(发送语义); Shift+Enter 换行; 合成期回车是
-                    // 选词上屏——两类都不触发 (chat-ui-polish R-4/P-1 口径)。
-                    if *shift || self.preedit.is_some() {
+                    // 选词上屏——只吞键不插字（文本由 Commit 事件上屏），
+                    // 否则组合期敲回车会往正文塞换行 (chat-ui-polish 必改 10)。
+                    if self.preedit.is_some() {
+                        // IME 组合中：交由输入法提交，这里不动作。
+                    } else if *shift {
                         self.insert("\n");
                         changed = true;
                     } else if let Some(cb) = &self.enter_cb {
@@ -992,6 +995,7 @@ mod tests {
             &mut msgs,
         );
         assert!(msgs.is_empty(), "IME 合成期回车不得触发");
+        assert_eq!(t.value(), "", "组合期回车只吞键，不得往正文插换行");
         t.event(
             &Event::Ime(ImeEvent::Commit {
                 value: "你".into()

@@ -951,9 +951,7 @@ mod tests {
             backdrop_light: Color::WHITE,
             backdrop_dark: Color::WHITE,
         };
-        let mut ii = IconInput::new()
-            .width(200.0)
-            .bind_theme(|s: &S| s.0.clone());
+        let mut ii = IconInput::new().width(200.0).bind_theme(|s: &S| s.0);
         ii.sync(&S(SceneTheme::new(palette)));
         assert_eq!(
             ii.input.text_color(),
