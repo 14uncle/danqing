@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use super::feed::{is_local_url, local_path};
+use super::feed::{MAX_ASSET_SIZE, is_local_url, local_path};
 
 /// 下载总时长上限。
 pub const MAX_DOWNLOAD_SECS: u64 = 300;
@@ -20,8 +20,6 @@ pub const MAX_DOWNLOAD_SECS: u64 = 300;
 pub const CONNECT_TIMEOUT_SECS: u64 = 10;
 /// 最多跟随重定向上限。
 pub const MAX_REDIRECTS: u32 = 5;
-/// 更新包大小上限 (与 feed 契约一致)。
-pub const MAX_ASSET_SIZE: u64 = 200 * 1024 * 1024;
 
 /// 下载/摘要失败原因 (静态文案)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,8 +186,8 @@ fn copy_exact<R: Read, W: Write>(
     Ok(())
 }
 
-fn transfer_agent() -> ureq::Agent {
-    let config = ureq::Agent::config_builder()
+fn transfer_config() -> ureq::config::Config {
+    ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(MAX_DOWNLOAD_SECS)))
         .timeout_connect(Some(Duration::from_secs(CONNECT_TIMEOUT_SECS)))
         .max_redirects(MAX_REDIRECTS)
@@ -200,8 +198,11 @@ fn transfer_agent() -> ureq::Agent {
                 .root_certs(ureq::tls::RootCerts::PlatformVerifier)
                 .build(),
         )
-        .build();
-    ureq::Agent::new_with_config(config)
+        .build()
+}
+
+fn transfer_agent() -> ureq::Agent {
+    ureq::Agent::new_with_config(transfer_config())
 }
 
 fn part_path(dest: &Path) -> PathBuf {
@@ -389,6 +390,18 @@ mod tests {
             Err(TransferError::DigestMismatch)
         );
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn transfer_agent_pins_https_and_redirect_policy() {
+        let config = transfer_config();
+        assert!(config.https_only(), "下载轨必须拒绝 http（含重定向）");
+        assert_eq!(config.max_redirects(), MAX_REDIRECTS);
+        assert!(config.max_redirects_will_error());
+        assert!(matches!(
+            config.tls_config().root_certs(),
+            ureq::tls::RootCerts::PlatformVerifier
+        ));
     }
 
     #[test]

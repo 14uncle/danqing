@@ -34,6 +34,8 @@ pub enum ApplyError {
     InvalidArgs,
     /// 等待主进程退出超时。
     WaitTimeout,
+    /// 暂存区缺少主程序。
+    MissingExe,
     /// 拉起新/旧主程序失败。
     LaunchFailed,
     /// 本地文件操作失败。
@@ -51,6 +53,7 @@ impl ApplyError {
             Self::RollbackFailed => "更新失败：回滚失败，请手动重新安装",
             Self::InvalidArgs => "更新失败：helper 参数非法",
             Self::WaitTimeout => "更新失败：等待主程序退出超时",
+            Self::MissingExe => "更新失败：暂存区缺少主程序",
             Self::LaunchFailed => "更新失败：拉起主程序失败",
             Self::Io => "更新失败：本地文件操作失败",
         }
@@ -199,11 +202,13 @@ pub fn parse_helper_args(args: &[String]) -> Result<HelperArgs, ApplyError> {
             "--stage" => stage = Some(PathBuf::from(next_arg(&mut iter)?)),
             "--target" => target = Some(PathBuf::from(next_arg(&mut iter)?)),
             "--wait-pid" => {
-                wait_pid = Some(
-                    next_arg(&mut iter)?
-                        .parse()
-                        .map_err(|_| ApplyError::InvalidArgs)?,
-                );
+                let parsed: u32 = next_arg(&mut iter)?
+                    .parse()
+                    .map_err(|_| ApplyError::InvalidArgs)?;
+                if parsed == 0 {
+                    return Err(ApplyError::InvalidArgs);
+                }
+                wait_pid = Some(parsed);
             }
             "--relaunch" => relaunch = Some(PathBuf::from(next_arg(&mut iter)?)),
             _ => return Err(ApplyError::InvalidArgs),
@@ -295,12 +300,15 @@ fn run_helper_inner(
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or(ApplyError::InvalidArgs)?;
+    if !args.stage.join(exe_name).is_file() {
+        let error = ApplyError::MissingExe;
+        let _ = write_result(&result_file, &ApplyResult::failure(args, error));
+        let _ = relaunch_fn(&args.relaunch);
+        return Err(error);
+    }
     match apply_from_stage(&args.stage, &args.target, exe_name) {
         Ok(outcome) => {
-            if let Err(error) = relaunch_fn(&args.relaunch) {
-                let _ = write_result(&result_file, &ApplyResult::failure(args, error));
-                return Err(error);
-            }
+            // 结果先落盘再重启：新进程启动时同步读 last-result.json，不能竞态。
             let result = ApplyResult {
                 ok: true,
                 version: version_of(&args.stage),
@@ -308,11 +316,15 @@ fn run_helper_inner(
                 target: args.target.display().to_string(),
             };
             let _ = write_result(&result_file, &result);
+            if let Err(error) = relaunch_fn(&args.relaunch) {
+                let _ = write_result(&result_file, &ApplyResult::failure(args, error));
+                return Err(error);
+            }
             Ok(outcome)
         }
         Err(error) => {
-            let _ = relaunch_fn(&args.relaunch);
             let _ = write_result(&result_file, &ApplyResult::failure(args, error));
+            let _ = relaunch_fn(&args.relaunch);
             Err(error)
         }
     }
@@ -332,22 +344,28 @@ pub fn relaunch(exe: &Path, working_dir: &Path) -> Result<(), ApplyError> {
 
 #[cfg(windows)]
 fn wait_for_pid(pid: u32, timeout: Duration) -> bool {
-    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, WAIT_OBJECT_0,
+    };
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
     };
 
-    // 进程可能刚退出, OpenProcess 短暂失败: 重试几次再判定已退出。
+    // 进程可能刚退出, OpenProcess 短暂失败: 重试几次。
+    // 只有「参数无效」(进程不存在) 才判已退出; 访问拒绝等一律按未退出，
+    // 让 helper 超时中止，避免对仍在运行的 exe 做替换后拉起第二实例。
     let mut handle = std::ptr::null_mut();
+    let mut last_error = 0;
     for _ in 0..5 {
         handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
         if !handle.is_null() {
             break;
         }
+        last_error = unsafe { GetLastError() };
         thread::sleep(Duration::from_millis(200));
     }
     if handle.is_null() {
-        return true;
+        return last_error == ERROR_INVALID_PARAMETER;
     }
     let millis = timeout.as_millis().min(u128::from(u32::MAX)) as u32;
     let event = unsafe { WaitForSingleObject(handle, millis) };
@@ -401,19 +419,22 @@ fn replace_one(source: &Path, dest: &Path, error: Option<ApplyError>) -> Result<
         .ok_or(ApplyError::Io)?;
     let temp = parent.join(format!(".{file_name}.tmp-{}", std::process::id()));
     let mut last_error = None;
-    for _ in 0..REPLACE_RETRIES {
-        let attempt = (|| -> std::io::Result<()> {
+    for attempt in 0..=REPLACE_RETRIES {
+        let result = (|| -> std::io::Result<()> {
             fs::copy(source, &temp)?;
-            fs::remove_file(dest).ok();
+            // Windows rename 走 MoveFileEx(REPLACE_EXISTING)：不先删目标，
+            // 避免「旧文件已删、新文件未到」的半写窗口。
             fs::rename(&temp, dest)?;
             Ok(())
         })();
-        match attempt {
+        match result {
             Ok(()) => return Ok(()),
             Err(err) => {
                 last_error = Some(err);
                 let _ = fs::remove_file(&temp);
-                thread::sleep(RETRY_DELAY);
+                if attempt < REPLACE_RETRIES {
+                    thread::sleep(RETRY_DELAY);
+                }
             }
         }
     }
@@ -674,6 +695,10 @@ mod tests {
         let mut unknown = args.clone();
         unknown.push("--x".to_string());
         assert_eq!(parse_helper_args(&unknown), Err(ApplyError::InvalidArgs));
+
+        let mut zero_pid = args.clone();
+        zero_pid[6] = "0".to_string();
+        assert_eq!(parse_helper_args(&zero_pid), Err(ApplyError::InvalidArgs));
     }
 
     #[test]
@@ -746,7 +771,11 @@ mod tests {
             relaunch: target.join(EXE),
         };
         let launched = std::cell::RefCell::new(Vec::new());
+        let result_file = result_path(&stage).expect("结果路径");
         let outcome = run_helper_inner(&args, Duration::from_secs(5), &|exe| {
+            // 结果必须先于重启落盘，重启后的应用启动即读。
+            let written = read_result(&result_file).expect("重启前结果已写");
+            assert!(written.ok, "成功结果应在重启前写入");
             launched.borrow_mut().push(exe.to_path_buf());
             Ok(())
         })
@@ -796,6 +825,42 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn run_helper_rejects_stage_without_exe() {
+        let dir = temp_dir("helper-no-exe");
+        let stage = dir.join("updates/0.2.0/stage");
+        let target = dir.join("app");
+        write(&stage.join("assets/a.txt"), b"new-a");
+        write(&target.join(EXE), b"old-exe");
+        let mut child = Command::new("cmd")
+            .args(["/C", "exit"])
+            .spawn()
+            .expect("spawn");
+        let args = HelperArgs {
+            stage: stage.clone(),
+            target: target.clone(),
+            wait_pid: child.id(),
+            relaunch: target.join(EXE),
+        };
+        let launched = std::cell::RefCell::new(Vec::new());
+        let error = run_helper_inner(&args, Duration::from_secs(5), &|exe| {
+            launched.borrow_mut().push(exe.to_path_buf());
+            Ok(())
+        })
+        .expect_err("缺主程序应拒绝");
+        assert_eq!(error, ApplyError::MissingExe);
+        assert_eq!(read(&target.join(EXE)), b"old-exe", "目标零改动");
+        assert_eq!(launched.into_inner(), vec![target.join(EXE)]);
+        let result = read_result(&result_path(&stage).unwrap()).expect("结果");
+        assert_eq!(
+            result.reason.as_deref(),
+            Some(ApplyError::MissingExe.line())
+        );
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn run_helper_relaunches_old_on_failure() {
         let dir = temp_dir("helper-fail");
         let stage = dir.join("updates/0.2.0/stage");
@@ -813,7 +878,10 @@ mod tests {
             relaunch: target.join(EXE),
         };
         let launched = std::cell::RefCell::new(Vec::new());
+        let result_file = result_path(&stage).expect("结果路径");
         let error = run_helper_inner(&args, Duration::from_secs(5), &|exe| {
+            let written = read_result(&result_file).expect("重启前结果已写");
+            assert!(!written.ok, "失败结果应在重启前写入");
             launched.borrow_mut().push(exe.to_path_buf());
             Ok(())
         })

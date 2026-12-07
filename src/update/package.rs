@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
 
 use zip::ZipArchive;
@@ -212,7 +212,12 @@ pub fn extract_package(
             fs::create_dir_all(parent).map_err(|_| PackageError::Io)?;
         }
         let mut out = File::create(&target).map_err(|_| PackageError::Io)?;
-        let written = io::copy(&mut entry, &mut out).map_err(|_| PackageError::Io)?;
+        // 不信任 zip 中央目录声明的 size：多读 1 字节即可发现谎报并中止。
+        let written = io::copy(
+            &mut entry.by_ref().take(planned.size.saturating_add(1)),
+            &mut out,
+        )
+        .map_err(|_| PackageError::Io)?;
         if written != planned.size {
             return Err(PackageError::Read);
         }
@@ -268,7 +273,15 @@ fn is_allowed(name: &str, is_dir: bool, exe_name: &str) -> bool {
     if lower.contains('/') {
         return false;
     }
-    lower == "readme.md" || lower.starts_with("license") || lower.ends_with(".dll")
+    lower == "readme.md" || is_license_file(&lower) || lower.ends_with(".dll")
+}
+
+/// LICENSE / LICENSE-MIT / LICENSE-APACHE 等文档；拒绝 `license.exe` 这类可执行名。
+fn is_license_file(lower: &str) -> bool {
+    lower == "license"
+        || lower == "license.md"
+        || lower == "license.txt"
+        || (lower.starts_with("license-") && !lower.contains('.'))
 }
 
 #[cfg(test)]
@@ -366,6 +379,18 @@ mod tests {
                 "{name} 应被拒绝"
             );
         }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn license_like_executables_are_rejected() {
+        let dir = temp_dir("license");
+        let zip = dir.join("license.zip");
+        write_zip(&zip, &[(EXE, b"fake"), ("license.exe", b"bad")]);
+        assert_eq!(
+            inspect_package(&zip, EXE),
+            Err(PackageError::DisallowedEntry)
+        );
         let _ = fs::remove_dir_all(dir);
     }
 

@@ -218,7 +218,16 @@ pub fn check_feed_cached(spec: &FeedSpec) -> Result<FeedState, FeedError> {
             && cache.checked_version == spec.current_version
             && cache.is_fresh(now_secs());
         if usable {
-            return Ok(cache.state);
+            // 缓存只锁 feed URL，不锁来源策略；命中后按当前策略重新校验资产 URL，
+            // 防止同一 URL 从显式覆盖轨切到默认轨时绕过前缀/本地限制。
+            match &cache.state {
+                FeedState::UpToDate => return Ok(cache.state),
+                FeedState::Available(feed) => {
+                    if validate_feed(feed.clone(), spec).is_ok() {
+                        return Ok(cache.state);
+                    }
+                }
+            }
         }
     }
     let state = check_feed(spec)?;
@@ -351,35 +360,28 @@ fn is_http_url(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
 }
 
-/// 本地源判定: `file://`、盘符路径、UNC `/` 开头路径。
+/// 本地源判定: 只接受 `file://` 与盘符绝对路径。
+///
+/// 明确拒绝 UNC (`\\host\share` / `//host/share`) 与 `file://host/share`：
+/// 否则远端 feed 可把资产 URL 指到 SMB，造成出站 SMB / NetNTLM 泄露面。
 pub(crate) fn is_local_url(url: &str) -> bool {
-    if url.starts_with("file://") || url.starts_with("\\\\") || url.starts_with('/') {
-        return true;
+    url.starts_with("file://") || is_drive_path(url)
+}
+
+pub(crate) fn local_path(url: &str) -> Option<PathBuf> {
+    if let Some(rest) = url.strip_prefix("file://") {
+        let rest = rest.strip_prefix('/').unwrap_or(rest);
+        return is_drive_path(rest).then(|| PathBuf::from(rest));
     }
-    let bytes = url.as_bytes();
+    is_drive_path(url).then(|| PathBuf::from(url))
+}
+
+fn is_drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
     bytes.len() >= 3
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
         && (bytes[2] == b'\\' || bytes[2] == b'/')
-}
-
-pub(crate) fn local_path(url: &str) -> Option<PathBuf> {
-    let Some(rest) = url.strip_prefix("file://") else {
-        return Some(PathBuf::from(url));
-    };
-    // `file:///C:/x` → `C:/x`; `file://host/share` 不在支持范围。
-    let rest = rest
-        .strip_prefix('/')
-        .filter(|path| {
-            let bytes = path.as_bytes();
-            bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
-        })
-        .unwrap_or(rest);
-    if rest.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(rest))
-    }
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -572,6 +574,17 @@ mod tests {
         };
         assert_eq!(feed.page_url, None);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn unc_and_file_host_sources_are_rejected() {
+        assert!(!is_local_url("\\\\server\\share\\feed.json"));
+        assert!(!is_local_url("//server/share/feed.json"));
+        assert_eq!(local_path("file://server/share/feed.json"), None);
+        assert_eq!(
+            validate_asset_url("\\\\server\\share\\pkg.zip", None, true),
+            Err(FeedError::InvalidAssetUrl)
+        );
     }
 
     #[test]

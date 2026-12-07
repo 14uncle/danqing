@@ -286,11 +286,14 @@ pub fn perform_action(spec: &UpdateSpec) {
 /// 安全权衡 (SPEC-update-badge D2): 系统证书库意味着信任系统管理员装进信任存储的
 /// 任何 CA (含 `CurrentUser\Root` 这类免提权可写的) —— 最坏代价是攻击者**伪造或
 /// 压制**「有新版」提示、并观察检查时机 (固定 UA, 无 PII); 而「前往下载」的 URL
-/// 是编译期常量, 改不动, 用户落点始终是真发布页。**这条边界靠「远端 JSON 永不作
-/// 定位符」成立** —— 见 [`fetch_update_status`] 的不变量注释, 加字段前先读它。
+/// 是编译期常量, 改不动, 用户落点始终是真发布页。**GitHub 检查轨靠「远端 JSON 永
+/// 不作定位符」成立** —— 见 [`fetch_update_status`] 的不变量注释, 加字段前先读它。
+/// 自更新 feed 轨是另一套边界 (有界定位符 + 摘要锚定, 见 [`crate::update::feed`])。
+/// `https_only` 同时锁死重定向降级: feed 轨的信任锚是 HTTPS 源, 不能被 302 降到明文。
 pub(crate) fn agent_config() -> ureq::config::Config {
     ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(FETCH_TIMEOUT_SECS)))
+        .https_only(true)
         .tls_config(
             ureq::tls::TlsConfig::builder()
                 .root_certs(ureq::tls::RootCerts::PlatformVerifier)
@@ -511,6 +514,10 @@ mod tests {
             ),
             "更新检查的根证书必须走系统证书库 (PlatformVerifier), 实际: {:?}",
             config.tls_config().root_certs()
+        );
+        assert!(
+            config.https_only(),
+            "更新检查/feed 轨必须拒绝 http 重定向降级"
         );
     }
 
