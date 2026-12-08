@@ -441,7 +441,14 @@ impl Widget for SegmentedControl {
     }
 
     fn focusable(&self) -> bool {
-        !self.segments.is_empty()
+        // 全段禁用 = 死控件，不入焦点链（焦点环不套在不可操作的控件上）。
+        !self.segments.is_empty() && !(0..self.segments.len()).all(|i| self.segment_disabled(i))
+    }
+
+    fn hit_area(&self) -> Option<Rect> {
+        // 必须实现：visit_hits 只探测有 hit_area 的节点——缺了它点击定焦找不到
+        // 控件，键盘 ←/→ 在鼠标使用后不可达（与 Switch/Checkbox/Button 同款）。
+        Some(self.area)
     }
 }
 
@@ -655,5 +662,35 @@ mod tests {
         });
         assert_eq!(sc.active, 2, "越界绑定值钳到末段");
         assert!(!sc.segment_disabled(1));
+    }
+
+    /// 评审发现 1 回归锁：visit_hits 只探测有 hit_area 的节点——缺 hit_area
+    /// 则点击定焦找不到控件，键盘 ←/→ 在鼠标使用后不可达。
+    #[test]
+    fn click_focuses_control_for_keyboard_nav() {
+        let mut sc = SegmentedControl::new().segment("日").segment("周");
+        let area = laid_out(&mut sc);
+        let root = crate::widget::node(sc);
+        let mut focus = crate::widget::FocusManager::new();
+        focus.rebuild(&root);
+        focus.set_by_click(
+            &root,
+            Point::new(area.size.width / 2.0, area.size.height / 2.0),
+        );
+        assert!(
+            focus.current().is_some(),
+            "点击应把焦点定到分段控件（键盘导航前提）"
+        );
+    }
+
+    /// 评审发现 4：全段禁用 = 死控件，不入焦点链。
+    #[test]
+    fn all_disabled_is_not_focusable() {
+        let sc = SegmentedControl::new()
+            .segment("日")
+            .segment("周")
+            .disabled_segment(0)
+            .disabled_segment(1);
+        assert!(!sc.focusable(), "全段禁用不得进焦点链");
     }
 }

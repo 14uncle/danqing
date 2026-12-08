@@ -476,8 +476,15 @@ impl Widget for ContextMenu {
                 }
                 MenuEntry::Item(item) => {
                     if self.highlight == Some(i) {
+                        // 悬停底：水平满宽 + 垂直内缩 2px（对称；inset+translate
+                        // 的写法会让右缘多缩 4px——评审发现 2）。
                         rects.push_rect(
-                            row.inset(2.0).translate(-2.0, 0.0),
+                            Rect::from_xywh(
+                                row.origin.x,
+                                row.origin.y + 2.0,
+                                row.size.width,
+                                (row.size.height - 4.0).max(0.0),
+                            ),
                             self.colors.hover,
                             self.radius,
                         );
@@ -916,5 +923,43 @@ mod tests {
         );
         assert!(msgs.is_empty(), "无高亮 Enter 不得产消息");
         assert!(m.popup_area().is_none());
+    }
+
+    /// 评审发现 2 回归锁：悬停底 = 水平满宽 + 垂直内缩 2px，左右对称
+    /// （inset+translate 写法会让右缘多缩 4px）。
+    #[test]
+    fn hover_fill_is_symmetric_full_width() {
+        let mut m = menu();
+        laid_out(&mut m);
+        let mut msgs = MsgQueue::new();
+        m.event(&right_press(Point::new(100.0, 80.0)), reg_area(), &mut msgs);
+        let popup = m.popup_area().unwrap();
+        let row0 = Point::new(
+            popup.origin.x + popup.size.width / 2.0,
+            popup.origin.y + m.row_height / 2.0,
+        );
+        m.event(&Event::CursorMoved(row0), reg_area(), &mut msgs);
+        let mut rects = RectBatch::default();
+        let mut texts = TextBatch::default();
+        m.paint_popup(popup, &mut rects, &mut texts);
+
+        let hover = crate::render::LinearRgba::from(m.colors.hover);
+        let fill = rects
+            .instance_rects()
+            .into_iter()
+            .zip(rects.instance_colors())
+            .find(|(_, c)| *c == [hover.r, hover.g, hover.b, hover.a])
+            .map(|(r, _)| r)
+            .expect("悬停行应有 hover 底");
+        assert_eq!(fill.origin.x, popup.origin.x, "hover 底左缘平齐");
+        assert_eq!(fill.size.width, popup.size.width, "hover 底满宽");
+        assert!(
+            (fill.origin.y - (popup.origin.y + 2.0)).abs() < 0.01,
+            "上内缩 2"
+        );
+        assert!(
+            (fill.size.height - (m.row_height - 4.0)).abs() < 0.01,
+            "下内缩 2（总高 -4）"
+        );
     }
 }

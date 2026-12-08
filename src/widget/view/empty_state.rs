@@ -266,7 +266,11 @@ impl Widget for EmptyState {
             );
         }
         if let Some(button) = &self.action {
-            let rect = self.button_abs_rect(area).expect("按钮矩形已布局");
+            // 未布局时按钮矩形缺失：跳过绘制（事件路径同理，不 panic——
+            // UI 框架事件/绘制路径不留 panic 面，评审发现 3）。
+            let Some(rect) = self.button_abs_rect(area) else {
+                return;
+            };
             if self.action_elevated {
                 rects.push_soft_shadow(
                     rect,
@@ -281,21 +285,21 @@ impl Widget for EmptyState {
     }
 
     fn paint_image(&self, area: Rect, images: &mut crate::render::ImageBatch) {
-        if let Some(button) = &self.action {
-            let rect = self.button_abs_rect(area).expect("按钮矩形已布局");
+        if let Some(button) = &self.action
+            && let Some(rect) = self.button_abs_rect(area)
+        {
             button.paint_image(rect, images);
         }
     }
 
     fn event(&mut self, event: &Event, area: Rect, msgs: &mut MsgQueue) -> EventResult {
-        if self.action.is_none() {
+        let Some(rect) = self.button_abs_rect(area) else {
             return EventResult::Ignored;
-        }
-        let rect = self.button_abs_rect(area).expect("按钮矩形已布局");
-        self.action
-            .as_mut()
-            .expect("已检查存在")
-            .event(event, rect, msgs)
+        };
+        let Some(button) = &mut self.action else {
+            return EventResult::Ignored;
+        };
+        button.event(event, rect, msgs)
     }
 
     fn children(&self) -> &[Node] {
