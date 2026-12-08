@@ -199,9 +199,9 @@ Source spec: `docs/specs/SPEC-iconpark-2026-12-08.md` · Plan: `tasks/plan-iconp
 - [x] code-review 通过，无未决 Critical / Required（热路径修复：`push_icon` 缓存命中不再缩放掩码）
 - [x] spec 判据 8 条逐条有归属（下表）
 - [x] 旧 spec / 能力地图 / 本 todo 已回填
-- [ ] 用户人工验收（showcase 60 图标观感；截图 `target/tmp/showcase-iconpark.png`）
+- [x] 用户人工验收（2026-12-08 用户确认「效果还可以」；截图 `target/tmp/showcase-iconpark.png`）
 
-**状态：** ✅ 机器侧完成（2026-12-08），待用户视觉确认
+**状态：** ✅ 完成（2026-12-08，用户视觉验收通过）
 
 **成功判据 → 归属：**
 
