@@ -112,11 +112,11 @@ Source spec: `docs/specs/SPEC-icon-set.md` · Plan: `tasks/plan-icon-set.md`
 **Description：** 新增 `Search`、`Plus`、`Close`、`ArrowLeft`、`ArrowRight`、`ArrowUp`、`ArrowDown`、`ChevronDown`：enum 变体 + `paint_icon` 分支 + `ALL` 补齐。沿用 T4 定下的线径/圆角基线；图形外缘控制在 0.46s 内。
 
 **Acceptance：**
-- [ ] 8 种全部进 enum、`paint_icon`、`ALL`
-- [ ] 每种在 12/16/24/32px 画得出、不越界、颜色不串
-- [ ] `ArrowLeft/Right/Up/Down` 方向语义正确（俯视可辨）
+- [x] 8 种全部进 enum、`paint_icon`、`ALL`
+- [x] 每种在 12/16/24/32px 画得出、不越界、颜色不串
+- [x] `ArrowLeft/Right/Up/Down` 方向语义正确（俯视可辨）
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-08；`arrow_action_group_is_in_all_and_paints` + 遍历式几何/颜色测试）
 **Verification：** `cargo test --lib icon`
 **Dependencies：** T4
 **Files：** `src/widget/base/icon.rs`

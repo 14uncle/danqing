@@ -25,13 +25,29 @@ pub enum IconKind {
     Edit,
     /// 完成（对勾）。
     Check,
+    /// 搜索（圆环 + 手柄）。
+    Search,
+    /// 添加（加号）。
+    Plus,
+    /// 关闭（叉）。
+    Close,
+    /// 左箭头 / 返回。
+    ArrowLeft,
+    /// 右箭头 / 前进。
+    ArrowRight,
+    /// 上箭头。
+    ArrowUp,
+    /// 下箭头。
+    ArrowDown,
+    /// 向下折角（展开 / 下拉）。
+    ChevronDown,
 }
 
 impl IconKind {
     /// 全部图标种类（测试、图标选择器、showcase 共用）。
     ///
     /// 新增变体时必须同步加入本表，否则遍历式测试会漏掉它。
-    pub const ALL: [IconKind; 7] = [
+    pub const ALL: [IconKind; 15] = [
         IconKind::Copy,
         IconKind::Retry,
         IconKind::More,
@@ -39,6 +55,14 @@ impl IconKind {
         IconKind::Stop,
         IconKind::Edit,
         IconKind::Check,
+        IconKind::Search,
+        IconKind::Plus,
+        IconKind::Close,
+        IconKind::ArrowLeft,
+        IconKind::ArrowRight,
+        IconKind::ArrowUp,
+        IconKind::ArrowDown,
+        IconKind::ChevronDown,
     ];
 }
 
@@ -159,6 +183,11 @@ impl Icon {
     pub(crate) fn color_value(&self) -> Color {
         self.color
     }
+}
+
+/// 统一线径基线：0.08s，下限 1.4px。
+fn stroke_width(s: f32) -> f32 {
+    (s * 0.08).max(1.4)
 }
 
 /// 顺时针圆弧（屏幕坐标 y 向下，角度增大为顺时针）。
@@ -385,6 +414,139 @@ pub fn paint_icon(rects: &mut RectBatch, kind: IconKind, area: Rect, color: Colo
                 color,
             );
         }
+        IconKind::Search => {
+            let t = stroke_width(s);
+            let ring = s * 0.50;
+            rects.push_rounded_border(
+                Rect::from_xywh(cx - ring * 0.5, cy - ring * 0.5, ring, ring),
+                color,
+                ring * 0.5,
+                t,
+            );
+            // 手柄从圆环右下 45° 处向外。
+            let inner = ring * 0.5 * std::f32::consts::FRAC_1_SQRT_2;
+            push_diagonal(
+                rects,
+                Point::new(cx + inner, cy + inner),
+                Point::new(cx + s * 0.38, cy + s * 0.38),
+                t,
+                color,
+            );
+        }
+        IconKind::Plus => {
+            let t = stroke_width(s);
+            let len = s * 0.62;
+            rects.push_rect(
+                Rect::from_xywh(cx - len * 0.5, cy - t * 0.5, len, t),
+                color,
+                t * 0.5,
+            );
+            rects.push_rect(
+                Rect::from_xywh(cx - t * 0.5, cy - len * 0.5, t, len),
+                color,
+                t * 0.5,
+            );
+        }
+        IconKind::Close => {
+            let t = stroke_width(s);
+            let d = s * 0.22;
+            push_diagonal(
+                rects,
+                Point::new(cx - d, cy - d),
+                Point::new(cx + d, cy + d),
+                t,
+                color,
+            );
+            push_diagonal(
+                rects,
+                Point::new(cx - d, cy + d),
+                Point::new(cx + d, cy - d),
+                t,
+                color,
+            );
+        }
+        IconKind::ArrowLeft => {
+            let t = stroke_width(s);
+            let tip = Point::new(cx - s * 0.30, cy);
+            push_diagonal(rects, tip, Point::new(cx + s * 0.30, cy), t, color);
+            push_diagonal(
+                rects,
+                tip,
+                Point::new(cx - s * 0.10, cy - s * 0.16),
+                t,
+                color,
+            );
+            push_diagonal(
+                rects,
+                tip,
+                Point::new(cx - s * 0.10, cy + s * 0.16),
+                t,
+                color,
+            );
+        }
+        IconKind::ArrowRight => {
+            let t = stroke_width(s);
+            let tip = Point::new(cx + s * 0.30, cy);
+            push_diagonal(rects, tip, Point::new(cx - s * 0.30, cy), t, color);
+            push_diagonal(
+                rects,
+                tip,
+                Point::new(cx + s * 0.10, cy - s * 0.16),
+                t,
+                color,
+            );
+            push_diagonal(
+                rects,
+                tip,
+                Point::new(cx + s * 0.10, cy + s * 0.16),
+                t,
+                color,
+            );
+        }
+        IconKind::ArrowUp => {
+            let t = stroke_width(s);
+            let tip = Point::new(cx, cy - s * 0.30);
+            push_diagonal(rects, tip, Point::new(cx, cy + s * 0.30), t, color);
+            push_diagonal(
+                rects,
+                tip,
+                Point::new(cx - s * 0.16, cy - s * 0.10),
+                t,
+                color,
+            );
+            push_diagonal(
+                rects,
+                tip,
+                Point::new(cx + s * 0.16, cy - s * 0.10),
+                t,
+                color,
+            );
+        }
+        IconKind::ArrowDown => {
+            let t = stroke_width(s);
+            let tip = Point::new(cx, cy + s * 0.30);
+            push_diagonal(rects, tip, Point::new(cx, cy - s * 0.30), t, color);
+            push_diagonal(
+                rects,
+                tip,
+                Point::new(cx - s * 0.16, cy + s * 0.10),
+                t,
+                color,
+            );
+            push_diagonal(
+                rects,
+                tip,
+                Point::new(cx + s * 0.16, cy + s * 0.10),
+                t,
+                color,
+            );
+        }
+        IconKind::ChevronDown => {
+            let t = (s * 0.10).max(1.4);
+            let mid = Point::new(cx, cy + s * 0.12);
+            push_diagonal(rects, Point::new(cx - s * 0.22, cy - s * 0.10), mid, t, color);
+            push_diagonal(rects, mid, Point::new(cx + s * 0.22, cy - s * 0.10), t, color);
+        }
     }
 }
 
@@ -542,5 +704,28 @@ mod tests {
     fn zero_size_paints_nothing() {
         let rects = paint_at(IconKind::Check, 0.0, Color::BLACK);
         assert!(rects.is_empty(), "0 尺寸不应产出图元");
+    }
+
+    #[test]
+    fn arrow_action_group_is_in_all_and_paints() {
+        let kinds = [
+            IconKind::Search,
+            IconKind::Plus,
+            IconKind::Close,
+            IconKind::ArrowLeft,
+            IconKind::ArrowRight,
+            IconKind::ArrowUp,
+            IconKind::ArrowDown,
+            IconKind::ChevronDown,
+        ];
+        for kind in kinds {
+            assert!(IconKind::ALL.contains(&kind), "{kind:?} 未进 IconKind::ALL");
+            for size in SIZES {
+                assert!(
+                    !paint_at(kind, size, Color::BLACK).is_empty(),
+                    "{kind:?} @ {size}px 未绘制任何图元"
+                );
+            }
+        }
     }
 }
