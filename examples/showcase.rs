@@ -1738,8 +1738,29 @@ fn page_nav(t: &LightTheme) -> impl Widget + 'static {
         Column::new()
             .gap(t.spacing_lg())
             .cross_stretch()
-            .child(card(t, "Tabs 组件 (多面板切换)", tabs_card(t))),
+            .child(card(t, "Tabs 组件 (多面板切换)", tabs_card(t)))
+            .child(card(
+                t,
+                "Tabs icon+文字（tab_icon，第三项禁用）",
+                tabs_icon_card(t),
+            )),
     )
+}
+
+/// Tabs icon+文字：矢量图标颜色跟随页签文字四态（选中 / hover / 禁用）。
+fn tabs_icon_card(t: &LightTheme) -> impl Widget + 'static {
+    Tabs::new(t)
+        .hover_highlight()
+        .tab("陪谈")
+        .tab_icon(IconKind::Chat)
+        .tab("台账")
+        .tab_icon(IconKind::List)
+        .tab("复盘")
+        .tab_icon(IconKind::Calendar)
+        .tab("设置")
+        .tab_icon(IconKind::Settings)
+        .active(0)
+        .disabled_tab(2)
 }
 
 /// 视图页：视口与可见性; 自定义组件演示。
