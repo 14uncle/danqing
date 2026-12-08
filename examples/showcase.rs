@@ -16,8 +16,8 @@
 use danqing::widget::{
     self, Box as UiBox, Button, Checkbox, CloseButton, Column, ContextMenu, DragArea, Dropdown,
     EmptyState, EventResult, Icon, IconButton, IconInput, IconKind, MenuItem, MsgQueue, MultiPanel,
-    Node, Overlay, Padding, ReachArea, Row, Scrollable, Stack, Switch, Tabs, Text, TextArea,
-    TextInput, TitleBar, Widget,
+    Node, Overlay, Padding, ReachArea, Row, Scrollable, SegmentedControl, Stack, Switch, Tabs,
+    Text, TextArea, TextInput, TitleBar, Widget,
 };
 use danqing::{
     App, AsyncJob, BackgroundConfig, Color, Crossfade, Easing, Event, GlobalHotkey, Key,
@@ -98,6 +98,8 @@ struct Showcase {
     menu_action: String,
     /// 空状态演示: 动作按钮是否已触发。
     empty_action_fired: bool,
+    /// 分段控件演示: 选中段下标。
+    seg_selected: usize,
     /// 动画原语演示: 补间 (目标由按钮翻转)。
     anim_tween: Tween,
     /// 动画原语演示: 补间目标 (0/1 交替)。
@@ -203,6 +205,8 @@ enum Msg {
     MenuAction(&'static str),
     /// 空状态演示: 动作按钮触发。
     EmptyAction,
+    /// 分段控件演示: 切换选中段。
+    SegChanged(usize),
 }
 
 impl App for Showcase {
@@ -330,6 +334,7 @@ impl App for Showcase {
             }
             Msg::MenuAction(name) => self.menu_action = name.into(),
             Msg::EmptyAction => self.empty_action_fired = true,
+            Msg::SegChanged(i) => self.seg_selected = i,
         }
     }
 
@@ -1882,6 +1887,39 @@ fn drag_area_card(t: &LightTheme) -> impl Widget + 'static {
 }
 
 /// 表单页：单行与多行文本输入。
+/// 分段控件演示：基础（日/周/月 + 回显）/ 图标段 / 禁用段。
+fn segmented_card(t: &LightTheme) -> impl Widget + 'static {
+    let echo = Text::bind(|s: &Showcase| format!("选中段：{}", s.seg_selected))
+        .font_size(t.font_size_small())
+        .color(t.text_secondary());
+    Column::new()
+        .gap(t.spacing_md())
+        .child(
+            SegmentedControl::themed(t)
+                .segment("日")
+                .segment("周")
+                .segment("月")
+                .active(0)
+                .on_change(|i| Msg::SegChanged(i)),
+        )
+        .child(echo)
+        .child(
+            SegmentedControl::themed(t)
+                .segment("列表")
+                .segment_icon(IconKind::List)
+                .segment("网格")
+                .segment("日历")
+                .segment_icon(IconKind::Calendar),
+        )
+        .child(
+            SegmentedControl::themed(t)
+                .segment("自动")
+                .segment("手动")
+                .disabled_segment(1)
+                .segment("关闭"),
+        )
+}
+
 fn page_form(t: &LightTheme) -> impl Widget + 'static {
     page(
         t,
@@ -1895,7 +1933,8 @@ fn page_form(t: &LightTheme) -> impl Widget + 'static {
             .child(card(t, "多行输入", textarea_card(t)))
             .child(card(t, "下拉选择器", dropdown_card(t)))
             .child(card(t, "滑动开关", switch_card(t)))
-            .child(card(t, "复选框", checkbox_card(t))),
+            .child(card(t, "复选框", checkbox_card(t)))
+            .child(card(t, "分段控件（SegmentedControl）", segmented_card(t))),
     )
 }
 
@@ -2225,6 +2264,7 @@ fn main() -> anyhow::Result<()> {
         reach_state: "未按".into(),
         menu_action: "无".into(),
         empty_action_fired: false,
+        seg_selected: 0,
         anim_tween: Tween::new(std::time::Duration::from_millis(800), Easing::EaseInOut),
         anim_tween_target: 0.0,
         anim_tween_value: 0.0,
