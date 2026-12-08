@@ -179,14 +179,25 @@ use std::sync::Mutex;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_NOREMOVE, PeekMessageW,
-    PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN,
-    WM_QUIT, WM_SYSKEYDOWN,
+    CallNextHookEx, GetMessageW, KBDLLHOOKSTRUCT, KillTimer, LLKHF_INJECTED, MSG, PM_NOREMOVE,
+    PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN, WM_TIMER,
 };
+
+/// 低级钩子重装周期。
+///
+/// 为什么需要: Windows 在回调超过 `LowLevelHooksTimeout` (默认约 300ms) 时
+/// **静默摘除** `WH_KEYBOARD_LL` 钩子——不回调、不报错、不通知。一旦发生,
+/// 进程内的键盘接管会一直失效到重启。定时用同一过程重新 `SetWindowsHookEx`
+/// 是唯一可靠的自愈路径 (2026-12-08 danqing-clipboard 实机故障: 终端图片转路径
+/// 突然失效, 文本 Ctrl+V 仍原生可用, 必须重启应用才恢复)。
+const REARM_INTERVAL_MS: u32 = 60_000;
 
 /// 钩子事件处理器: 同步裁决吞键/透传。
 ///
 /// 必须极快 (纯决策 + 无阻塞投递); 重活交给调用方的工作线程。
+/// **严禁文件 I/O / 日志写盘 / 可能阻塞的等待**: 回调超过系统
+/// `LowLevelHooksTimeout` (~300ms) 会被静默摘钩且无通知, 只能靠定时重装自愈。
 type HookHandler = Box<dyn Fn(HookKey) -> HookDecision + Send>;
 
 static HANDLER: Mutex<Option<HookHandler>> = Mutex::new(None);
@@ -283,6 +294,14 @@ where
     }
 }
 
+/// 判定消息是否为本线程的钩子重装定时器。
+///
+/// 线程定时器的 `WM_TIMER` 没有窗口 (`hwnd == NULL`), `wParam` 即 `SetTimer`
+/// 返回的 id; `timer == 0` (SetTimer 失败) 时永不命中。
+fn is_rearm_timer(msg: &MSG, timer: usize) -> bool {
+    timer != 0 && msg.message == WM_TIMER && msg.hwnd.is_null() && msg.wParam == timer
+}
+
 fn hook_thread(tx: std::sync::mpsc::Sender<Result<u32, String>>) {
     // edition 2024: unsafe 操作收进显式块, 函数本身保持安全签名
     unsafe {
@@ -295,7 +314,7 @@ fn hook_thread(tx: std::sync::mpsc::Sender<Result<u32, String>>) {
             )));
             return;
         }
-        let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), hmod, 0);
+        let mut hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), hmod, 0);
         if hook.is_null() {
             let _ = tx.send(Err(format!(
                 "SetWindowsHookExW 失败: {}",
@@ -307,9 +326,31 @@ fn hook_thread(tx: std::sync::mpsc::Sender<Result<u32, String>>) {
         let mut msg: MSG = std::mem::zeroed();
         PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
         let _ = tx.send(Ok(thread_id));
+        // 定时重装窗口: 系统摘钩不会发出任何通知, 只能周期性重新武装。
+        // 先装新钩再摘旧钩: 极短重叠窗口内 Pass 键可能被同一处理器看到两次,
+        // 处理器必须对重复事件幂等 (本模块的按键状态机满足)。
+        let timer = SetTimer(std::ptr::null_mut(), 0, REARM_INTERVAL_MS, None);
         // 消息泵: 低级钩子事件在本线程消息检索期间被投递
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            if is_rearm_timer(&msg, timer) {
+                let rearmed = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), hmod, 0);
+                if rearmed.is_null() {
+                    // 保留旧钩子, 下个周期再试。
+                    log::debug!(
+                        "键盘钩子重装失败, 保留旧钩子: {}",
+                        std::io::Error::last_os_error()
+                    );
+                } else {
+                    let old = std::mem::replace(&mut hook, rearmed);
+                    if UnhookWindowsHookEx(old) == 0 {
+                        log::debug!("旧键盘钩子注销失败: {}", std::io::Error::last_os_error());
+                    }
+                }
+            }
             // LL 钩子无窗口消息需要 Dispatch, 泵本身即投递机制
+        }
+        if timer != 0 {
+            KillTimer(std::ptr::null_mut(), timer);
         }
         UnhookWindowsHookEx(hook);
     }
@@ -350,6 +391,28 @@ mod tests {
             down,
             injected: false,
         }
+    }
+
+    /// 重装定时器判定锁定 Win32 语义: 线程定时器 `hwnd = NULL`、`wParam = timer id`。
+    #[test]
+    fn rearm_timer_message_requires_null_hwnd_and_matching_id() {
+        let mut msg: MSG = unsafe { std::mem::zeroed() };
+        msg.message = WM_TIMER;
+        msg.wParam = 7;
+        assert!(is_rearm_timer(&msg, 7), "线程定时器应命中");
+        assert!(!is_rearm_timer(&msg, 8), "id 不匹配不得命中");
+        assert!(!is_rearm_timer(&msg, 0), "SetTimer 失败 (0) 永不命中");
+        msg.wParam = 0;
+        assert!(
+            !is_rearm_timer(&msg, 0),
+            "timer=0 且 wParam=0 也不得命中 (防御 SetTimer 失败)"
+        );
+        msg.wParam = 7;
+        msg.message = WM_KEYDOWN;
+        assert!(!is_rearm_timer(&msg, 7), "非 WM_TIMER 不得命中");
+        msg.message = WM_TIMER;
+        msg.hwnd = 1 as *mut core::ffi::c_void;
+        assert!(!is_rearm_timer(&msg, 7), "窗口定时器不得误判为线程定时器");
     }
 
     #[test]
