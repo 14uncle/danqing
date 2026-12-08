@@ -28,7 +28,7 @@ Source spec: `docs/specs/SPEC-iconpark-2026-12-08.md` · Plan: `tasks/plan-iconp
 
 **Acceptance：**
 - [x] 60 个 SVG 与 spec §1 清单一致，文件名 = IconPark id
-- [ ] 每个 SVG 可被 resvg 解析；fill-only 图标（More 等）仍有可见填充（More 已确认保留填充；resvg 解析由 T2 验证）
+- [x] 每个 SVG 可被 resvg 解析；fill-only 图标（More 等）仍有可见填充（T2 生成掩码时 60 个全部解析通过）
 - [x] `manifest.txt` 60 行，IconKind 名与 spec 一致
 - [x] `LICENSE`（Apache 2.0 全文）+ `NOTICE`（bytedance/iconpark 署名）入仓
 
@@ -45,11 +45,11 @@ Source spec: `docs/specs/SPEC-iconpark-2026-12-08.md` · Plan: `tasks/plan-iconp
 **Description：** 写 `examples/gen_icon_masks.rs`（用 dev 依赖 `resvg`）：读 `assets/icons/iconpark/svg/`，64×64 渲染，取 alpha 写 `assets/icons/iconpark/masks/<id>.a8`；同时输出一张预览 PNG 供人工核对。
 
 **Acceptance：**
-- [ ] 60 个 `.a8`，每个恰好 64×64 = 4096 字节
-- [ ] 每个掩码 alpha 非全零
-- [ ] 预览图上 60 个图标语义可辨，无空白/糊成一坨
+- [x] 60 个 `.a8`，每个恰好 64×64 = 4096 字节
+- [x] 每个掩码 alpha 非全零
+- [x] 预览图上 60 个图标语义可辨，无空白/糊成一坨（`target/tmp/iconpark-preview.png` 人工确认）
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-08；`gen_icon_masks` 生成 60 掩码，`tests/iconpark_assets.rs` 2 测绿）
 **Verification：** `cargo run --example gen_icon_masks`；检查文件数与预览图
 **Dependencies：** T1
 **Files：** `examples/gen_icon_masks.rs`、`assets/icons/iconpark/masks/*.a8`
