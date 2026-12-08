@@ -27,12 +27,12 @@ Source spec: `docs/specs/SPEC-interaction-states-2026-12-08.md` · Plan: `tasks/
 **Description：** 新建 `src/widget/state.rs`：`DISABLED_ALPHA`（0.45）、`DISABLED_SCRIM_ALPHA`（0.55）、`LOADING_PERIOD`（1.2s）、`LOADING_MIN_ALPHA`（0.35）；`disabled_color(base)` 乘 alpha；`loading_alpha(elapsed)` 正弦脉冲 0.35–1.0；`paint_loading(rects, texts, area, px, color, alpha)` 用 `IconKind::Loading` 掩码居中绘制。`widget/mod.rs` 声明 `mod state;`；`base/mod.rs` 补 `pub(crate) use icon::MASK_SIZE;`。
 
 **Acceptance：**
-- [ ] `disabled_color` 只乘 alpha，不改 RGB
-- [ ] `loading_alpha` 始终在 0.35–1.0；1.2s 回到同值
-- [ ] `paint_loading` 在目标矩形中心 push 一个图标实例
-- [ ] `MASK_SIZE` 可从 `state.rs` 访问；无循环依赖
+- [x] `disabled_color` 只乘 alpha，不改 RGB
+- [x] `loading_alpha` 始终在 0.35–1.0；1.2s 回到同值
+- [x] `paint_loading` 在目标矩形中心 push 一个图标实例
+- [x] `MASK_SIZE` 可从 `state.rs` 访问；无循环依赖
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-08；4 个 state 单测绿；`mod state` 暂带 `#[allow(dead_code)]`，T2–T4 接线后移除）
 **Verification：** `cargo test --lib widget::state`
 **Dependencies：** T0
 **Files：** `src/widget/state.rs`、`src/widget/mod.rs`、`src/widget/base/mod.rs`
