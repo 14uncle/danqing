@@ -70,12 +70,12 @@ Source spec: `docs/specs/SPEC-iconpark-2026-12-08.md` · Plan: `tasks/plan-iconp
 **Description：** 在 `src/text/atlas.rs` 增加 `masks: HashMap<(u16, u16), GlyphInfo>` 与 `get_or_insert_mask(id, px, width, height, data)`；复用现有 bucket 分配器、1px 内边距、dirty 区域；`bearing_x/y = 0`、`advance = width`。
 
 **Acceptance：**
-- [ ] 首次插入返回正确 UV/尺寸；二次同键命中缓存
-- [ ] 1px 内边距生效；dirty 区域覆盖整个图标 + 内边距
-- [ ] 图集满返回 `AtlasError::Full`，不 panic
-- [ ] 不破坏既有字形测试
+- [x] 首次插入返回正确 UV/尺寸；二次同键命中缓存
+- [x] 1px 内边距生效；dirty 区域覆盖整个图标 + 内边距
+- [x] 图集满返回 `AtlasError::FullMask`，不 panic
+- [x] 不破坏既有字形测试
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-08；`get_or_insert_mask` + `mask_count`，5 个掩码单测绿）
 **Verification：** `cargo test --lib text::atlas`
 **Dependencies：** T0
 **Files：** `src/text/atlas.rs`

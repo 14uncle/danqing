@@ -41,6 +41,28 @@ pub enum AtlasError {
         /// 像素字号。
         px: u16,
     },
+    /// 图标掩码尺寸非法（空 / 数据长度不足）。
+    #[error("图标掩码尺寸非法: id={id} {px}px {width}×{height}, data {len} bytes")]
+    InvalidMask {
+        /// 图标 id（`IconKind` 稳定编号）。
+        id: u16,
+        /// 物理像素边长。
+        px: u16,
+        /// 掩码宽。
+        width: u32,
+        /// 掩码高。
+        height: u32,
+        /// 实际数据长度。
+        len: usize,
+    },
+    /// 图标图集已满，无法分配新掩码。
+    #[error("图标图集已满，无法放入 id={id} ({px}px)")]
+    FullMask {
+        /// 图标 id（`IconKind` 稳定编号）。
+        id: u16,
+        /// 物理像素边长。
+        px: u16,
+    },
 }
 
 /// 字形图集 (u8 alpha 单通道位图 + bucket 分配器)。
@@ -52,6 +74,8 @@ pub struct GlyphAtlas {
     pixels: Vec<u8>,
     /// (字符，像素字号) → 图集信息。
     glyphs: HashMap<(char, u16), GlyphInfo>,
+    /// (图标 id，物理像素边长) → 图集信息。
+    masks: HashMap<(u16, u16), GlyphInfo>,
     /// 尚未上传 GPU 的脏区域 (min_x, min_y, max_x, max_y), 纹素坐标。
     dirty: Option<(u32, u32, u32, u32)>,
 }
@@ -74,6 +98,7 @@ impl GlyphAtlas {
             width: size,
             pixels: vec![0; (size * size) as usize],
             glyphs: HashMap::new(),
+            masks: HashMap::new(),
             dirty: None,
         }
     }
@@ -147,9 +172,80 @@ impl GlyphAtlas {
         Ok(info)
     }
 
+    /// 取图标掩码信息；未缓存则把 alpha 掩码放入图集。
+    ///
+    /// `data` 是 `width × height` 行主序 u8 alpha（0 = 透明，255 = 覆盖）。
+    /// 键 `(id, px)` 由调用方负责语义：`id` 是 `IconKind` 的稳定编号，
+    /// `px` 是物理像素边长；同一键只占一次图集空间。
+    pub fn get_or_insert_mask(
+        &mut self,
+        id: u16,
+        px: u16,
+        width: u32,
+        height: u32,
+        data: &[u8],
+    ) -> Result<GlyphInfo, AtlasError> {
+        let key = (id, px);
+        if let Some(info) = self.masks.get(&key) {
+            return Ok(*info);
+        }
+
+        let expected = (width as usize) * (height as usize);
+        if width == 0 || height == 0 || data.len() < expected {
+            return Err(AtlasError::InvalidMask {
+                id,
+                px,
+                width,
+                height,
+                len: data.len(),
+            });
+        }
+
+        let alloc_w = width as i32 + Self::PADDING as i32 * 2;
+        let alloc_h = height as i32 + Self::PADDING as i32 * 2;
+        let allocation = self
+            .packer
+            .allocate(size2(alloc_w, alloc_h))
+            .ok_or(AtlasError::FullMask { id, px })?;
+        let (x0, y0) = (
+            allocation.rectangle.min.x as u32 + Self::PADDING,
+            allocation.rectangle.min.y as u32 + Self::PADDING,
+        );
+
+        for row in 0..height as usize {
+            let dst = ((y0 + row as u32) * self.width + x0) as usize;
+            let src = row * width as usize;
+            self.pixels[dst..dst + width as usize]
+                .copy_from_slice(&data[src..src + width as usize]);
+        }
+        self.expand_dirty(
+            x0 - Self::PADDING,
+            y0 - Self::PADDING,
+            x0 + width + Self::PADDING,
+            y0 + height + Self::PADDING,
+        );
+
+        let info = GlyphInfo {
+            uv_min: (x0, y0),
+            uv_max: (x0 + width, y0 + height),
+            width,
+            height,
+            bearing_x: 0,
+            bearing_y: 0,
+            advance: width as f32,
+        };
+        self.masks.insert(key, info);
+        Ok(info)
+    }
+
     /// 已缓存字形数量。
     pub fn glyph_count(&self) -> usize {
         self.glyphs.len()
+    }
+
+    /// 已缓存图标掩码数量。
+    pub fn mask_count(&self) -> usize {
+        self.masks.len()
     }
 
     /// 图集位图数据 (行主序 u8 alpha)。
@@ -254,5 +350,75 @@ mod tests {
             "bearing_y 必须指向位图顶边 (基线以上)"
         );
         assert!(info.bearing_y > 0, "顶边必须在基线之上");
+    }
+
+    // ---- 图标掩码 (IconPark) ----
+
+    #[test]
+    fn mask_inserts_caches_and_copies_pixels() {
+        let mut atlas = GlyphAtlas::with_size(64);
+        let mut data = vec![0u8; 16 * 16];
+        data[0] = 255;
+        data[16 * 16 - 1] = 128;
+
+        let first = atlas.get_or_insert_mask(7, 16, 16, 16, &data).unwrap();
+        assert_eq!(first.width, 16);
+        assert_eq!(first.height, 16);
+        assert_eq!(first.bearing_x, 0);
+        assert_eq!(first.bearing_y, 0);
+        assert_eq!(first.advance, 16.0);
+        assert_eq!(atlas.mask_count(), 1);
+
+        // 缓存命中：同键同信息，不重复占图集
+        let second = atlas.get_or_insert_mask(7, 16, 16, 16, &data).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(atlas.mask_count(), 1);
+    }
+
+    #[test]
+    fn mask_uv_keeps_one_pixel_padding_and_copies_rows() {
+        let mut atlas = GlyphAtlas::with_size(64);
+        let data = vec![64u8; 12 * 12];
+        let info = atlas.get_or_insert_mask(3, 12, 12, 12, &data).unwrap();
+        assert!(
+            info.uv_min.0 >= 1 && info.uv_min.1 >= 1,
+            "UV 必须留 1px 内边距"
+        );
+        let atlas_w = atlas.size() as usize;
+        for row in 0..12usize {
+            let start = (info.uv_min.1 as usize + row) * atlas_w + info.uv_min.0 as usize;
+            assert!(
+                atlas.pixels()[start..start + 12].iter().all(|&p| p == 64),
+                "第 {row} 行掩码像素必须原样拷入图集"
+            );
+        }
+    }
+
+    #[test]
+    fn mask_dirty_region_covers_padding() {
+        let mut atlas = GlyphAtlas::with_size(64);
+        let data = vec![255u8; 10 * 10];
+        let info = atlas.get_or_insert_mask(1, 10, 10, 10, &data).unwrap();
+        let (min_x, min_y, max_x, max_y) = atlas.take_dirty().expect("掩码插入必须有脏区");
+        assert!(min_x <= info.uv_min.0 - 1);
+        assert!(min_y <= info.uv_min.1 - 1);
+        assert!(max_x >= info.uv_max.0 + 1);
+        assert!(max_y >= info.uv_max.1 + 1);
+    }
+
+    #[test]
+    fn mask_full_atlas_reports_full_mask_error() {
+        let mut atlas = GlyphAtlas::with_size(8);
+        let data = vec![255u8; 16 * 16];
+        let result = atlas.get_or_insert_mask(1, 16, 16, 16, &data);
+        assert!(matches!(result, Err(AtlasError::FullMask { .. })));
+    }
+
+    #[test]
+    fn mask_with_wrong_data_len_is_rejected() {
+        let mut atlas = GlyphAtlas::with_size(64);
+        let data = vec![255u8; 10];
+        let result = atlas.get_or_insert_mask(1, 16, 16, 16, &data);
+        assert!(matches!(result, Err(AtlasError::InvalidMask { .. })));
     }
 }
