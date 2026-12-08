@@ -9,6 +9,8 @@ use crate::event::{Event, Key, NamedKey};
 use crate::render::{RectBatch, TextBatch};
 use crate::widget::state;
 use crate::widget::{EventResult, Node, Widget};
+
+use super::{IconKind, MASK_SIZE};
 use crate::{Color, Constraints, Edges, LightTheme, Point, Rect, Size, Theme};
 
 /// 消息工厂：点击时产出一条应用消息。
@@ -63,6 +65,15 @@ pub struct Button {
     loading_icon_size: f32,
     /// 当前加载脉冲 alpha（animate 推进）。
     loading_alpha: f32,
+    /// 前置图标（icon+文字按钮）；`None` 时行为与无图标按钮一致。
+    icon: Option<IconKind>,
+    /// 图标边长（默认 `theme.icon_size()`）。
+    icon_size: f32,
+    /// 图标与文字的间距（默认 `theme.spacing_xs()`）。
+    icon_gap: f32,
+    /// 图标颜色（默认 `theme.on_accent()`）。
+    icon_color: Color,
+    icon_color_binding: Option<ColorBinding>,
 }
 
 impl Button {
@@ -101,6 +112,11 @@ impl Button {
             loading_color: Color::WHITE,
             loading_icon_size: theme.icon_size(),
             loading_alpha: 1.0,
+            icon: None,
+            icon_size: theme.icon_size(),
+            icon_gap: theme.spacing_xs(),
+            icon_color: theme.on_accent(),
+            icon_color_binding: None,
         }
     }
 
@@ -237,6 +253,46 @@ impl Button {
         self
     }
 
+    /// 设置前置图标（icon+文字按钮）。
+    ///
+    /// 图标参与布局：按钮宽度 = 图标边长 + 间距 + 标签宽，图标与标签垂直居中；
+    /// 禁用时随标签一起被遮罩压淡，加载时两者都不画、只剩脉冲。
+    pub fn icon(mut self, kind: IconKind) -> Self {
+        self.icon = Some(kind);
+        self
+    }
+
+    /// 设置图标边长（默认 `theme.icon_size()`）。
+    pub fn icon_size(mut self, size: f32) -> Self {
+        self.icon_size = size;
+        self
+    }
+
+    /// 设置图标与文字的间距（默认 `theme.spacing_xs()`）。
+    pub fn icon_gap(mut self, gap: f32) -> Self {
+        self.icon_gap = gap;
+        self
+    }
+
+    /// 设置图标颜色（默认 `theme.on_accent()`；ghost 按钮可覆盖）。
+    pub fn icon_color(mut self, color: Color) -> Self {
+        self.icon_color = color;
+        self
+    }
+
+    /// 绑定图标颜色：每帧从应用状态读取（导航选中态等）。
+    ///
+    /// 与 [`Button::bind_color`] 同构；设置后覆盖 `icon_color` 的静态值。
+    pub fn bind_icon_color<S: 'static>(mut self, f: impl Fn(&S) -> Color + 'static) -> Self {
+        self.icon_color_binding = Some(Box::new(move |state: &dyn Any| {
+            let state = state
+                .downcast_ref::<S>()
+                .expect("Button 图标颜色绑定的状态类型不匹配");
+            f(state)
+        }));
+        self
+    }
+
     /// 当前是否禁用（测试与调试用）。
     pub fn is_disabled(&self) -> bool {
         self.disabled
@@ -257,16 +313,47 @@ impl Button {
         self.disabled || self.loading
     }
 
-    /// 绘制子组件（正常 / 禁用共用）。
+    /// 绘制子组件（正常 / 禁用共用）；有图标时右移图标占位。
     fn paint_child(&self, area: Rect, rects: &mut RectBatch, texts: &mut TextBatch) {
+        let leading = self.leading_icon_width();
         let inner = Rect::new(
             Point::new(
-                area.origin.x + self.padding.left,
+                area.origin.x + self.padding.left + leading,
                 area.origin.y + self.vertical_pad,
             ),
             self.child_size,
         );
         self.child.paint(inner, rects, texts);
+    }
+
+    /// 图标占位宽（图标 + 间距）；无图标为 0。
+    fn leading_icon_width(&self) -> f32 {
+        match self.icon {
+            Some(_) => self.icon_size + self.icon_gap,
+            None => 0.0,
+        }
+    }
+
+    /// 绘制前置图标（正常 / 禁用共用）；加载时由调用方跳过。
+    fn paint_icon(&self, area: Rect, texts: &mut TextBatch) {
+        let Some(kind) = self.icon else {
+            return;
+        };
+        let side = self
+            .icon_size
+            .min(area.size.width)
+            .min(area.size.height)
+            .max(0.0);
+        if side <= 0.0 {
+            return;
+        }
+        let square = Rect::from_xywh(
+            area.origin.x + self.padding.left,
+            area.origin.y + (area.size.height - side) * 0.5,
+            side,
+            side,
+        );
+        texts.push_icon(kind.id(), kind.mask(), MASK_SIZE, square, self.icon_color);
     }
 
     /// 按交互状态调制后的实际绘制颜色。
@@ -314,6 +401,9 @@ impl Widget for Button {
         if let Some(binding) = &self.disabled_scrim_binding {
             self.disabled_scrim = binding(state);
         }
+        if let Some(binding) = &self.icon_color_binding {
+            self.icon_color = binding(state);
+        }
         if self.blocked() {
             self.hovered = false;
             self.pressed = false;
@@ -346,7 +436,7 @@ impl Widget for Button {
         self.child_size = self.child.layout(child_constraints, texts);
         let vertical_pad = ((height - self.child_size.height) / 2.0).max(0.0);
         let size = constraints.constrain(Size::new(
-            self.child_size.width + self.padding.horizontal(),
+            self.child_size.width + self.padding.horizontal() + self.leading_icon_width(),
             height,
         ));
         self.area = Rect::new(Point::ZERO, size);
@@ -358,7 +448,8 @@ impl Widget for Button {
         rects.push_rect(area, self.effective_color(), self.radius);
 
         if self.disabled {
-            // 禁用：内容照画，再盖一层页面背景半透明遮罩，整体压淡。
+            // 禁用：内容（图标 + 标签）照画，再盖一层页面背景半透明遮罩，整体压淡。
+            self.paint_icon(area, texts);
             self.paint_child(area, rects, texts);
             rects.push_rect(area, self.disabled_scrim, self.radius);
             return;
@@ -389,6 +480,7 @@ impl Widget for Button {
             // 虚线参数：划线 4px、空隙 2px。
             rects.push_dashed_border(focus_rect, self.focus_color, self.radius, 4.0, 2.0, 1.0);
         }
+        self.paint_icon(area, texts);
         self.paint_child(area, rects, texts);
     }
 
@@ -547,6 +639,26 @@ impl Button {
     /// 当前标准控件高度 (测试用)。
     pub(crate) fn control_height_value(&self) -> f32 {
         self.control_height
+    }
+
+    /// 当前前置图标 (测试用)。
+    pub(crate) fn icon_value(&self) -> Option<IconKind> {
+        self.icon
+    }
+
+    /// 当前图标边长 (测试用)。
+    pub(crate) fn icon_size_value(&self) -> f32 {
+        self.icon_size
+    }
+
+    /// 当前图标间距 (测试用)。
+    pub(crate) fn icon_gap_value(&self) -> f32 {
+        self.icon_gap
+    }
+
+    /// 当前图标颜色 (测试用)。
+    pub(crate) fn icon_color_value(&self) -> Color {
+        self.icon_color
     }
 }
 
@@ -824,5 +936,153 @@ mod tests {
         assert!(!button.is_focused());
         assert!(!button.hovered);
         assert!(!button.pressed);
+    }
+
+    /// 供 icon 测试使用的布局 + 绘制区（原点在 0）。
+    fn laid_out_area(button: &mut Button, texts: &mut TextBatch) -> Rect {
+        let constraints = Constraints::loose(Size::new(400.0, 100.0));
+        let size = button.layout(constraints, texts);
+        Rect::new(Point::ZERO, size)
+    }
+
+    #[test]
+    fn default_button_has_no_icon_and_theme_defaults() {
+        let button = Button::new(Text::new("OK"));
+        assert!(button.icon_value().is_none());
+        assert!((button.icon_size_value() - LightTheme.icon_size()).abs() < 0.01);
+        assert!((button.icon_gap_value() - LightTheme.spacing_xs()).abs() < 0.01);
+        assert_eq!(button.icon_color_value(), LightTheme.on_accent());
+    }
+
+    #[test]
+    fn icon_grows_layout_width_by_icon_plus_gap() {
+        let mut plain = Button::new(Text::new("保存"));
+        let mut with_icon = Button::new(Text::new("保存")).icon(IconKind::Save);
+        let mut texts = TextBatch::new();
+        let constraints = Constraints::loose(Size::new(400.0, 100.0));
+        let plain_size = plain.layout(constraints, &mut texts);
+        let icon_size = with_icon.layout(constraints, &mut texts);
+        let extra = LightTheme.icon_size() + LightTheme.spacing_xs();
+        assert!(
+            (icon_size.width - plain_size.width - extra).abs() < 0.01,
+            "有图标宽度应多出 {}，实际多出 {}",
+            extra,
+            icon_size.width - plain_size.width
+        );
+        assert!(
+            (icon_size.height - plain_size.height).abs() < 0.01,
+            "高度不变"
+        );
+    }
+
+    #[test]
+    fn icon_builders_override_size_and_gap() {
+        let mut plain = Button::new(Text::new("保存"));
+        let mut custom = Button::new(Text::new("保存"))
+            .icon(IconKind::Save)
+            .icon_size(20.0)
+            .icon_gap(6.0);
+        let mut texts = TextBatch::new();
+        let constraints = Constraints::loose(Size::new(400.0, 100.0));
+        let plain_size = plain.layout(constraints, &mut texts);
+        let custom_size = custom.layout(constraints, &mut texts);
+        assert!(
+            (custom_size.width - plain_size.width - 26.0).abs() < 0.01,
+            "自定义 20+6 应生效，实际多出 {}",
+            custom_size.width - plain_size.width
+        );
+    }
+
+    #[test]
+    fn icon_is_vertically_centered_and_starts_at_left_padding() {
+        let mut button = Button::new(Text::new("OK")).icon(IconKind::Save);
+        let mut layout_texts = TextBatch::new();
+        let area = laid_out_area(&mut button, &mut layout_texts);
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        button.paint(area, &mut rects, &mut texts);
+
+        let icon = texts.instance_rects()[0];
+        let padding = LightTheme.spacing_lg();
+        assert!(
+            (icon.origin.x - padding).abs() < 0.01,
+            "图标起点 = 左 padding"
+        );
+        let expected_y = (area.size.height - LightTheme.icon_size()) / 2.0;
+        assert!(
+            (icon.origin.y - expected_y).abs() < 0.01,
+            "图标应垂直居中：期望 y={expected_y}，实际 {}",
+            icon.origin.y
+        );
+        assert!((icon.size.width - LightTheme.icon_size()).abs() < 0.01);
+    }
+
+    #[test]
+    fn icon_paints_before_label() {
+        let mut button = Button::new(Text::new("OK")).icon(IconKind::Save);
+        let mut layout_texts = TextBatch::new();
+        let area = laid_out_area(&mut button, &mut layout_texts);
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        button.paint(area, &mut rects, &mut texts);
+
+        assert!(texts.len() >= 2, "图标实例 + 至少一个文字实例");
+        let icon = texts.instance_rects()[0];
+        assert!((icon.size.width - LightTheme.icon_size()).abs() < 0.01);
+    }
+
+    #[test]
+    fn icon_color_binding_follows_state() {
+        struct State {
+            active: bool,
+        }
+        let mut button = Button::new(Text::new("OK"))
+            .icon(IconKind::Save)
+            .bind_icon_color(
+                |s: &State| {
+                    if s.active { Color::WHITE } else { Color::BLACK }
+                },
+            );
+        button.sync(&State { active: true });
+        assert_eq!(button.icon_color_value(), Color::WHITE);
+        button.sync(&State { active: false });
+        assert_eq!(button.icon_color_value(), Color::BLACK);
+    }
+
+    #[test]
+    fn disabled_keeps_icon_under_scrim() {
+        let mut button = Button::new(Text::new("OK"))
+            .icon(IconKind::Save)
+            .disabled(true);
+        let mut layout_texts = TextBatch::new();
+        let area = laid_out_area(&mut button, &mut layout_texts);
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        button.paint(area, &mut rects, &mut texts);
+
+        let geometry = rects.instance_rects();
+        let colors = rects.instance_colors();
+        assert_eq!(geometry.len(), 2, "底色 + 遮罩");
+        assert!(
+            (colors[1][3] - state::DISABLED_SCRIM_ALPHA).abs() < 1e-5,
+            "遮罩仍最后绘制"
+        );
+        assert!(texts.len() >= 2, "禁用时图标与标签照画");
+    }
+
+    #[test]
+    fn loading_with_icon_paints_only_pulse() {
+        let mut button = Button::new(Text::new("OK"))
+            .icon(IconKind::Save)
+            .loading(true);
+        let mut layout_texts = TextBatch::new();
+        let area = laid_out_area(&mut button, &mut layout_texts);
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        button.paint(area, &mut rects, &mut texts);
+
+        assert_eq!(texts.len(), 1, "加载时只画脉冲图标");
+        let pulse = texts.instance_rects()[0];
+        assert!((pulse.size.width - button.loading_icon_size).abs() < 0.01);
     }
 }
