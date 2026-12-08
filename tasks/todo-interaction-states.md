@@ -90,13 +90,13 @@ Source spec: `docs/specs/SPEC-interaction-states-2026-12-08.md` · Plan: `tasks/
 **Description：** `src/widget/view/tabs.rs` 增加 `disabled_mask: u64`、`.disabled_tab(index)`、`.bind_disabled_mask(f)`；`TabColors` 增加 `disabled`（`state::disabled_color(theme.text_secondary())`）；`paint` 对禁用页签用 disabled 色、不画 hover 底色；`event` 点击禁用页签 Consumed 不切换、不产消息；hover 不进入禁用页签。
 
 **Acceptance：**
-- [ ] 禁用页签点击不改变 active、不发消息
-- [ ] 禁用页签不进入 hover 态、文字用 disabled 色
-- [ ] active 指示线不受禁用影响
-- [ ] `bind_disabled_mask` 每帧生效；>64 页签文档注明忽略
-- [ ] 既有 Tabs 测试不破
+- [x] 禁用页签点击不改变 active、不发消息
+- [x] 禁用页签不进入 hover 态、文字用 disabled 色
+- [x] active 指示线不受禁用影响
+- [x] `bind_disabled_mask` 每帧生效；>64 页签文档注明忽略
+- [x] 既有 Tabs 测试不破
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-08；4 个新增 Tabs 测试，28 Tabs 测全绿；全量 914 lib 绿）
 **Verification：** `cargo test --lib widget::view::tabs`
 **Dependencies：** T1
 **Files：** `src/widget/view/tabs.rs`

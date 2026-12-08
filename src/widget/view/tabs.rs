@@ -13,6 +13,7 @@ use std::any::Any;
 use crate::app::AnimationCtx;
 use crate::event::{Event, MouseButton};
 use crate::render::{RectBatch, TextBatch};
+use crate::widget::state;
 use crate::widget::{EventResult, MsgQueue, Node, Widget};
 use crate::{Color, Constraints, Point, Rect, Size, Theme};
 
@@ -20,6 +21,8 @@ use crate::{Color, Constraints, Point, Rect, Size, Theme};
 type ActiveBinding = Box<dyn Fn(&dyn Any) -> usize>;
 /// 主题绑定闭包：每帧从应用状态产出随主题流动的颜色。
 type ThemeBinding = Box<dyn Fn(&dyn Any) -> TabColors>;
+/// 禁用页签掩码绑定闭包：每帧从应用状态读取（bit i = 第 i 个页签禁用）。
+type DisabledMaskBinding = Box<dyn Fn(&dyn Any) -> u64>;
 /// tab 切换时产出的应用消息工厂。
 type ChangeFactory = Box<dyn Fn(usize) -> Box<dyn Any>>;
 /// icon 数据 (RGBA 像素, 宽, 高)。
@@ -46,6 +49,8 @@ struct TabColors {
     hover: Color,
     /// 悬停页签的底色 (仅 [`Tabs::hover_highlight`] 开启时绘制)。
     hover_fill: Color,
+    /// 禁用页签文字色（前景乘 0.45）。
+    disabled: Color,
 }
 
 impl TabColors {
@@ -58,6 +63,7 @@ impl TabColors {
             indicator: theme.accent(),
             hover: theme.text_primary(),
             hover_fill: theme.surface_variant(),
+            disabled: state::disabled_color(theme.text_secondary()),
         }
     }
 }
@@ -113,6 +119,8 @@ pub struct Tabs {
     color_hover: Color,
     /// hover 页签底色 (随主题刷新)。
     color_hover_fill: Color,
+    /// 禁用页签文字色 (随主题刷新)。
+    color_disabled: Color,
     /// 是否绘制 hover 底色 —— 默认关, 既有产品观感不变
     /// (标题栏导航这类「页签即按钮」的场景用 [`Tabs::hover_highlight`] 打开)。
     hover_highlight: bool,
@@ -140,6 +148,10 @@ pub struct Tabs {
     /// 纵向条目行宽铺满父约束（侧栏导航：hover 底色要平满侧栏宽度，
     /// 2026-12-08 报修 6）。默认 false，行宽按最宽条目计。
     fill_width: bool,
+    /// 禁用页签掩码（bit i = 第 i 个页签禁用；最多 64 个）。
+    disabled_mask: u64,
+    /// 禁用掩码绑定闭包（每帧从应用状态读取）。
+    disabled_binding: Option<DisabledMaskBinding>,
 }
 
 /// tab 栏底部指示线高度。
@@ -189,6 +201,7 @@ impl Tabs {
             color_indicator: colors.indicator,
             color_hover: colors.hover,
             color_hover_fill: colors.hover_fill,
+            color_disabled: colors.disabled,
             hover_highlight: false,
             hover_radius: theme.radius_sm(),
             font_size,
@@ -201,6 +214,8 @@ impl Tabs {
             panel_pad: panel_top_pad(theme),
             vertical: false,
             fill_width: false,
+            disabled_mask: 0,
+            disabled_binding: None,
         }
     }
 
@@ -275,6 +290,31 @@ impl Tabs {
     pub fn fill_width(mut self) -> Self {
         self.fill_width = true;
         self
+    }
+
+    /// 禁用第 `index` 个页签（最多 64 个；越界忽略）。
+    ///
+    /// 禁用页签不进入 hover、点击不切换、文字压淡；active 指示线不受影响。
+    pub fn disabled_tab(mut self, index: usize) -> Self {
+        if index < 64 {
+            self.disabled_mask |= 1u64 << index;
+        }
+        self
+    }
+
+    /// 绑定禁用页签掩码：每帧从应用状态读取（bit i = 第 i 个页签禁用）。
+    pub fn bind_disabled_mask<S: 'static>(mut self, f: impl Fn(&S) -> u64 + 'static) -> Self {
+        self.disabled_binding = Some(Box::new(move |state: &dyn Any| {
+            f(state
+                .downcast_ref::<S>()
+                .expect("Tabs 禁用掩码绑定的状态类型不匹配"))
+        }));
+        self
+    }
+
+    /// 第 `index` 个页签是否禁用（最多 64 个）。
+    fn tab_disabled(&self, index: usize) -> bool {
+        index < 64 && (self.disabled_mask >> index) & 1 == 1
     }
 
     /// 设置初始 active 索引。
@@ -546,9 +586,16 @@ impl Widget for Tabs {
             self.color_indicator = c.indicator;
             self.color_hover = c.hover;
             self.color_hover_fill = c.hover_fill;
+            self.color_disabled = c.disabled;
         }
         if let Some(binding) = &self.binding {
             self.active = binding(state);
+        }
+        if let Some(binding) = &self.disabled_binding {
+            self.disabled_mask = binding(state);
+        }
+        if self.hovered.is_some_and(|i| self.tab_disabled(i)) {
+            self.hovered = None;
         }
         // 刷新角标显隐 (未绑定 = false, 零痕迹)。
         self.badges.clear();
@@ -659,6 +706,7 @@ impl Widget for Tabs {
                 if self.hover_highlight
                     && self.hovered == Some(i)
                     && self.active != i
+                    && !self.tab_disabled(i)
                     && let Some(hit) = self.hit_rects.get(i)
                 {
                     // 侧栏导航（纵向 + 铺满）：左右不再内缩，底色平满侧栏宽。
@@ -688,7 +736,9 @@ impl Widget for Tabs {
                         0.0
                     };
                 let text_y = area.origin.y + text_info.origin.y;
-                let color = if self.active == i {
+                let color = if self.tab_disabled(i) {
+                    self.color_disabled
+                } else if self.active == i {
                     self.color_active
                 } else if self.hovered == Some(i) {
                     self.color_hover
@@ -784,7 +834,9 @@ impl Widget for Tabs {
         // 先处理 tab 栏交互
         match event {
             Event::CursorMoved(p) => {
-                self.hovered = self.hit_test(*p, area);
+                self.hovered = self
+                    .hit_test(*p, area)
+                    .filter(|idx| !self.tab_disabled(*idx));
                 if self.hovered.is_some() {
                     return EventResult::Consumed;
                 }
@@ -798,6 +850,10 @@ impl Widget for Tabs {
                 position,
             } => {
                 if let Some(idx) = self.hit_test(*position, area) {
+                    if self.tab_disabled(idx) {
+                        self.hovered = None;
+                        return EventResult::Consumed;
+                    }
                     if idx != self.active {
                         self.active = idx;
                         self.clamp_active();
@@ -1239,6 +1295,101 @@ mod tests {
         };
         let _ = tabs.event(&click, Rect::new(Point::ZERO, size), &mut msgs);
         assert_eq!(tabs.active, 1, "点击 tab 应切换 active");
+    }
+
+    // ---- 禁用页签 ----
+
+    fn click_tab_at(tabs: &mut Tabs, index: usize, size: Size, msgs: &mut MsgQueue) -> EventResult {
+        let hit = tabs.hit_rects[index];
+        let click = Event::MouseInput {
+            button: MouseButton::Left,
+            pressed: true,
+            position: Point::new(
+                hit.origin.x + hit.size.width / 2.0,
+                hit.origin.y + hit.size.height / 2.0,
+            ),
+        };
+        tabs.event(&click, Rect::new(Point::ZERO, size), msgs)
+    }
+
+    #[test]
+    fn disabled_tab_click_does_not_change_active() {
+        let mut tabs = Tabs::default()
+            .tab("a")
+            .tab("b")
+            .child(Text::new("panel a"))
+            .child(Text::new("panel b"))
+            .active(0)
+            .disabled_tab(1)
+            .on_change(|idx| idx);
+        let mut texts = TextBatch::default();
+        let size = tabs.layout(loose(), &mut texts);
+        let mut msgs = MsgQueue::new();
+
+        assert_eq!(
+            click_tab_at(&mut tabs, 1, size, &mut msgs),
+            EventResult::Consumed
+        );
+        assert_eq!(tabs.active, 0, "禁用页签不得切换");
+        assert!(msgs.is_empty(), "禁用页签不得产消息");
+    }
+
+    #[test]
+    fn disabled_tab_does_not_enter_hover() {
+        let mut tabs = Tabs::default()
+            .tab("a")
+            .tab("b")
+            .child(Text::new("a"))
+            .child(Text::new("b"))
+            .disabled_tab(1);
+        let mut texts = TextBatch::default();
+        let size = tabs.layout(loose(), &mut texts);
+        let hit = tabs.hit_rects[1];
+        let mut msgs = MsgQueue::new();
+        tabs.event(
+            &Event::CursorMoved(Point::new(
+                hit.origin.x + hit.size.width / 2.0,
+                hit.origin.y + hit.size.height / 2.0,
+            )),
+            Rect::new(Point::ZERO, size),
+            &mut msgs,
+        );
+        assert_eq!(tabs.hovered, None, "禁用页签不得进入 hover");
+    }
+
+    #[test]
+    fn disabled_tab_paints_muted_label() {
+        let mut tabs = Tabs::default()
+            .tab("a")
+            .tab("b")
+            .disabled_tab(1);
+        let (_, _, texts) = paint_tabs(&mut tabs);
+        let colors = texts.instance_colors();
+        assert_eq!(colors.len(), 2, "纯页签条应只有两个标签实例");
+        assert!(
+            (colors[1].a - state::DISABLED_ALPHA).abs() < 1e-4,
+            "禁用页签 alpha 应为 {}，实得 {}",
+            state::DISABLED_ALPHA,
+            colors[1].a
+        );
+    }
+
+    #[test]
+    fn bind_disabled_mask_follows_state() {
+        struct DisabledState {
+            mask: u64,
+        }
+        let mut tabs = Tabs::default()
+            .tab("a")
+            .tab("b")
+            .child(Text::new("a"))
+            .child(Text::new("b"))
+            .bind_disabled_mask(|s: &DisabledState| s.mask);
+        tabs.sync(&DisabledState { mask: 0b10 });
+        assert!(tabs.tab_disabled(1));
+        assert!(!tabs.tab_disabled(0));
+        tabs.sync(&DisabledState { mask: 0 });
+        assert!(!tabs.tab_disabled(1));
     }
 
     /// 统计选中指示线实例 (radius 1.0 四角同值) —— 与角标圆点 ([3.0;4])、
