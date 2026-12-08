@@ -137,6 +137,9 @@ pub struct Tabs {
     /// 纵向模式（侧栏导航）：条目自上而下堆叠、指示线在条目左侧、面板在条右侧。
     /// 默认 false（横向，既有观感零变化）。
     vertical: bool,
+    /// 纵向条目行宽铺满父约束（侧栏导航：hover 底色要平满侧栏宽度，
+    /// 2026-12-08 报修 6）。默认 false，行宽按最宽条目计。
+    fill_width: bool,
 }
 
 /// tab 栏底部指示线高度。
@@ -197,6 +200,7 @@ impl Tabs {
             badges: Vec::new(),
             panel_pad: panel_top_pad(theme),
             vertical: false,
+            fill_width: false,
         }
     }
 
@@ -260,6 +264,16 @@ impl Tabs {
     /// 高度按条目数计、宽度按行宽计；挂面板时面板在条右侧（镜像横向的「栏下」）。
     pub fn vertical(mut self) -> Self {
         self.vertical = true;
+        self
+    }
+
+    /// 纵向条目行宽铺满父约束（配合 [`Self::vertical`] 的侧栏导航用）：
+    /// hover 底色/点击热区覆盖整条侧栏，而不是只包住文字（2026-12-08 报修 6）。
+    ///
+    /// 只在纵向生效；横向忽略。父级应给出有限宽（如侧栏固定宽），否则会铺满
+    /// 整窗——这是调用方的几何责任。
+    pub fn fill_width(mut self) -> Self {
+        self.fill_width = true;
         self
     }
 
@@ -376,7 +390,7 @@ impl Tabs {
     /// 布局方式：从左往右紧凑排列，每个 tab 宽度 = title_w + 左右 padding。
     /// 有 icon 时: 标题宽 = icon_size + icon_gap + text_w;
     /// 无 icon 时: 标题宽 = text_w。
-    fn measure_tabs(&mut self, texts: &mut TextBatch) {
+    fn measure_tabs(&mut self, texts: &mut TextBatch, avail_w: f32) {
         let n = self.labels.len();
         if n == 0 {
             self.tab_areas.clear();
@@ -404,7 +418,13 @@ impl Tabs {
                     text_w
                 });
             }
-            let row_w = title_ws.iter().fold(0.0f32, |a, &b| a.max(b)) + tab_pad * 2.0;
+            let content_w = title_ws.iter().fold(0.0f32, |a, &b| a.max(b)) + tab_pad * 2.0;
+            // 侧栏导航：行宽铺满父约束，hover 底色平满侧栏（报修 6）。
+            let row_w = if self.fill_width && avail_w.is_finite() {
+                avail_w.max(content_w)
+            } else {
+                content_w
+            };
             // 行内基线口径与横向一致 (行高 = tab_bar_height)。
             let baseline = texts.title_baseline(self.tab_bar_height, f32::from(self.font_size));
             for (i, title_w) in title_ws.iter().enumerate() {
@@ -571,7 +591,7 @@ impl Widget for Tabs {
             return Size::ZERO;
         }
         // 测量 tab 栏
-        self.measure_tabs(texts);
+        self.measure_tabs(texts, constraints.max().width);
         // 纵向：条目沿 Y 堆叠 —— 高度内容计（有面板时占满约束高），宽度内容计。
         if self.vertical {
             let bar_w = self
@@ -641,11 +661,17 @@ impl Widget for Tabs {
                     && self.active != i
                     && let Some(hit) = self.hit_rects.get(i)
                 {
+                    // 侧栏导航（纵向 + 铺满）：左右不再内缩，底色平满侧栏宽。
+                    let pad_x = if self.vertical && self.fill_width {
+                        0.0
+                    } else {
+                        HOVER_FILL_PAD_X
+                    };
                     rects.push_rect(
                         Rect::from_xywh(
-                            area.origin.x + hit.origin.x + HOVER_FILL_PAD_X,
+                            area.origin.x + hit.origin.x + pad_x,
                             area.origin.y + hit.origin.y + HOVER_FILL_PAD_Y + HOVER_FILL_SHIFT_Y,
-                            (hit.size.width - HOVER_FILL_PAD_X * 2.0).max(0.0),
+                            (hit.size.width - pad_x * 2.0).max(0.0),
                             (hit.size.height - HOVER_FILL_PAD_Y * 2.0).max(0.0),
                         ),
                         self.color_hover_fill,
@@ -1371,6 +1397,49 @@ mod tests {
     }
 
     /// 纵向 hover 高亮沿用横向成法: 悬停行画一块 surface_variant 圆角底。
+    /// 报修 6：侧栏导航行宽铺满父约束，hover 底色平满整条侧栏（不再只包住文字）。
+    /// A/B：把 fill_width 分支摘掉须精确红（行宽回落到文字宽）。
+    #[test]
+    fn vertical_fill_width_rows_and_hover_span_the_bar() {
+        let mut tabs = Tabs::default()
+            .tab("陪谈")
+            .tab("台账")
+            .vertical()
+            .fill_width()
+            .hover_highlight();
+        tabs.sync(&State { active: 0 });
+        let mut texts = TextBatch::default();
+        let size = tabs.layout(
+            Constraints::loose(Size::new(208.0, 300.0)),
+            &mut texts,
+        );
+        assert_eq!(size.width, 208.0, "行宽应铺满父约束");
+        assert!(
+            tabs.hit_rects.iter().all(|r| r.size.width == 208.0),
+            "每行热区都应平满侧栏: {:?}",
+            tabs.hit_rects
+        );
+        let hit = tabs.hit_rects[1];
+        let mut msgs = MsgQueue::new();
+        tabs.event(
+            &Event::CursorMoved(Point::new(100.0, hit.origin.y + hit.size.height * 0.5)),
+            Rect::new(Point::ZERO, size),
+            &mut msgs,
+        );
+        let mut rects = RectBatch::default();
+        tabs.paint(Rect::new(Point::ZERO, size), &mut rects, &mut texts);
+        let l = crate::render::LinearRgba::from(crate::LightTheme.surface_variant());
+        let expected = [l.r, l.g, l.b, l.a];
+        let fill = rects
+            .instance_colors()
+            .iter()
+            .zip(rects.instance_rects())
+            .find(|(c, _)| **c == expected)
+            .map(|(_, r)| r)
+            .expect("悬停行应画底色");
+        assert_eq!(fill.size.width, 208.0, "hover 底色应平满侧栏宽度");
+    }
+
     #[test]
     fn vertical_hover_highlight_marks_hovered_row() {
         let mut tabs = Tabs::default()
