@@ -178,11 +178,11 @@ Source spec: `docs/specs/SPEC-iconpark-2026-12-08.md` · Plan: `tasks/plan-iconp
 **Description：** showcase 图标卡改为 60 个，按 12/16/24px 三档铺开；底部 icon+文字样例保留。README 增加 IconPark 署名与 Apache 2.0 链接；产品「关于」页署名列为跨仓后续项（本仓只做 README）。
 
 **Acceptance：**
-- [ ] showcase 显示 60 个图标，12/16/24px 三档
-- [ ] README 有 IconPark 署名 + LICENSE 链接
-- [ ] 与 IconPark 官网 outline 观感对照通过（人工）
+- [x] showcase 显示 60 个图标，12/16/24px 三档
+- [x] README 有 IconPark 署名 + LICENSE 链接
+- [x] 与 IconPark 官网 outline 观感对照通过（人工；`target/tmp/showcase-iconpark.png` 截图）
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-08；showcase 四行 60 图标 + icon+文字，实机截图确认）
 **Verification：** `cargo run --example danqing-showcase` + 截图
 **Dependencies：** T7
 **Files：** `examples/showcase.rs`、`README.md`

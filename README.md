@@ -12,6 +12,12 @@
 | 字形图集 | `etagere` 0.3 | shelf-packer 缓存字形位图 |
 | 系统字体 | `font-kit` 0.14 | 加载系统中文字体,失败回退 OFL 内嵌字体 |
 
+## 第三方资产
+
+- 图标：IconPark（Apache-2.0），https://github.com/bytedance/iconpark
+  本仓 `assets/icons/iconpark/` 下的 outline SVG 与 64×64 A8 掩码由 IconPark 生成组件派生；
+  许可证与 NOTICE 随资产一同入仓。
+
 ## 运行
 
 ```bash
