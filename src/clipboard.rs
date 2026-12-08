@@ -7,6 +7,7 @@
 //! 监听器 (隐私判定/落库/轮询循环) 是产品业务, 本模块只提供读取原语。
 //! **写侧** (2026-10-10, 簇E/E3 补完): HTML 写 + 写后读回校验重试,
 //! 下沉自 danqing-luoban `clipboard.rs` —— 产品自填过的双路写/校验/归一收编于此。
+//! 2026-12-08 补纯文本写 (`set_text` + `copy_text_verified`，围炉写回目标用)。
 //! 平台代码驻地豁免见 CLAUDE.md (剪贴板域无法归入窗口域)。
 
 /// 剪贴板图片 (RGBA 原始字节)。
@@ -54,6 +55,10 @@ pub trait ClipSource {
     ///
     /// 双路写是 arboard 单次调用的能力 (CF_HTML + 纯文本备选), 不是两次独立写。
     fn set_html(&mut self, _html: &str, _alt_text: &str) -> Result<(), ClipWriteError> {
+        Err(ClipWriteError::Unsupported)
+    }
+    /// 写纯文本 (CF_UNICODETEXT)。默认**不支持** —— 只读源无需实现。
+    fn set_text(&mut self, _text: &str) -> Result<(), ClipWriteError> {
         Err(ClipWriteError::Unsupported)
     }
 }
@@ -126,6 +131,36 @@ pub fn copy_html_verified(
     Err(ClipWriteError::Verify { attempts, detail })
 }
 
+/// 写纯文本并读回校验, 不符则重试 (`attempts` 至少 1 次)。
+///
+/// 与 [`copy_html_verified`] 同口径: 写失败 / 读回为空 / 内容不符都重试;
+/// 耗尽返回 [`ClipWriteError`], **绝不静默**。读回走 `text()`,
+/// 与 HTML 写的 `html()` 读回分开, 避免两种格式互相冒充。
+pub fn copy_text_verified(
+    src: &mut (impl ClipSource + ?Sized),
+    text: &str,
+    attempts: u32,
+) -> Result<(), ClipWriteError> {
+    let attempts = attempts.max(1);
+    let mut detail = String::from("未知错误");
+    for _ in 0..attempts {
+        if let Err(e) = src.set_text(text) {
+            // 只读源重试无意义 —— 立即返回, 保住 `Unsupported` 语义。
+            if matches!(e, ClipWriteError::Unsupported) {
+                return Err(e);
+            }
+            detail = e.to_string();
+            continue;
+        }
+        match src.text() {
+            Some(back) if normalize_clip_text(&back) == normalize_clip_text(text) => return Ok(()),
+            Some(_) => detail = "自读回校验不符".to_string(),
+            None => detail = "写后读空".to_string(),
+        }
+    }
+    Err(ClipWriteError::Verify { attempts, detail })
+}
+
 /// DIB 来源的 RGBA 常带全 0 alpha (通道未定义), ALPHA_BLENDING 下整图隐形。
 /// 全 0 则视为不透明通道缺失 → 全部置 255; 存在非零 alpha 则尊重原通道。
 pub fn ensure_opaque_alpha(rgba: &mut [u8]) {
@@ -184,6 +219,12 @@ impl ClipSource for SystemClipSource {
     fn set_html(&mut self, html: &str, alt_text: &str) -> Result<(), ClipWriteError> {
         self.clipboard
             .set_html(html, Some(alt_text))
+            .map_err(|e| ClipWriteError::Backend(e.to_string()))
+    }
+
+    fn set_text(&mut self, text: &str) -> Result<(), ClipWriteError> {
+        self.clipboard
+            .set_text(text.to_string())
             .map_err(|e| ClipWriteError::Backend(e.to_string()))
     }
 
@@ -454,19 +495,23 @@ mod tests {
 
     struct FakeClip {
         stored: String,
+        stored_text: String,
         /// 前 N 次 set 失败 (模拟后端瞬时故障)。
         fail_sets: u32,
         set_calls: u32,
         echo: Echo,
+        text_echo: Echo,
     }
 
     impl FakeClip {
         fn new() -> Self {
             Self {
                 stored: String::new(),
+                stored_text: String::new(),
                 fail_sets: 0,
                 set_calls: 0,
                 echo: Echo::Stored,
+                text_echo: Echo::Stored,
             }
         }
     }
@@ -476,7 +521,11 @@ mod tests {
             0
         }
         fn text(&mut self) -> Option<String> {
-            None
+            match &self.text_echo {
+                Echo::Stored => Some(self.stored_text.clone()),
+                Echo::Empty => None,
+                Echo::Text(t) => Some(t.clone()),
+            }
         }
         fn html(&mut self) -> Option<String> {
             match &self.echo {
@@ -492,6 +541,15 @@ mod tests {
                 return Err(ClipWriteError::Backend("模拟写失败".into()));
             }
             self.stored = html.to_string();
+            Ok(())
+        }
+        fn set_text(&mut self, text: &str) -> Result<(), ClipWriteError> {
+            self.set_calls += 1;
+            if self.fail_sets > 0 {
+                self.fail_sets -= 1;
+                return Err(ClipWriteError::Backend("模拟写失败".into()));
+            }
+            self.stored_text = text.to_string();
             Ok(())
         }
     }
@@ -592,5 +650,91 @@ mod tests {
         assert_eq!(normalize_clip_text("  a\r\nb  "), "a\nb");
         assert_eq!(normalize_clip_text("a\rb"), "a\nb");
         assert_eq!(normalize_clip_text(""), "");
+    }
+
+    // ── 纯文本写 + 读回校验 (2026-12-08 围炉写回目标用) ──
+
+    #[test]
+    fn default_set_text_is_unsupported() {
+        struct ReadOnly;
+        impl ClipSource for ReadOnly {
+            fn sequence(&mut self) -> u32 {
+                0
+            }
+            fn text(&mut self) -> Option<String> {
+                None
+            }
+        }
+        let mut s = ReadOnly;
+        assert_eq!(s.set_text("x"), Err(ClipWriteError::Unsupported));
+        // 不支持写入 = 重试无意义: 立即原样返回 Unsupported
+        assert_eq!(
+            copy_text_verified(&mut s, "x", 2),
+            Err(ClipWriteError::Unsupported)
+        );
+    }
+
+    #[test]
+    fn copy_text_verified_succeeds_first_try() {
+        let mut c = FakeClip::new();
+        assert!(copy_text_verified(&mut c, "复盘 a\nb", 3).is_ok());
+        assert_eq!(c.set_calls, 1, "首试成功不该重试");
+        assert_eq!(c.stored_text, "复盘 a\nb");
+    }
+
+    #[test]
+    fn copy_text_verified_retries_on_set_failure_then_succeeds() {
+        let mut c = FakeClip::new();
+        c.fail_sets = 2;
+        assert!(copy_text_verified(&mut c, "hi", 3).is_ok());
+        assert_eq!(c.set_calls, 3, "写失败两次后第三次成");
+    }
+
+    #[test]
+    fn copy_text_verified_errors_after_attempts_exhausted() {
+        let mut c = FakeClip::new();
+        c.fail_sets = 5;
+        let err = copy_text_verified(&mut c, "hi", 3).unwrap_err();
+        assert!(
+            matches!(err, ClipWriteError::Verify { attempts: 3, .. }),
+            "耗尽须报 Verify 而非静默: {err:?}"
+        );
+        assert!(err.to_string().contains("已试 3 次"), "{err}");
+        assert_eq!(c.set_calls, 3);
+    }
+
+    #[test]
+    fn copy_text_verified_errors_when_readback_empty() {
+        let mut c = FakeClip::new();
+        c.text_echo = Echo::Empty;
+        let err = copy_text_verified(&mut c, "hi", 2).unwrap_err();
+        assert!(
+            matches!(err, ClipWriteError::Verify { attempts: 2, .. }),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("写后读空"), "{err}");
+    }
+
+    #[test]
+    fn copy_text_verified_attempts_zero_still_writes_once() {
+        let mut c = FakeClip::new();
+        assert!(copy_text_verified(&mut c, "hi", 0).is_ok());
+        assert_eq!(c.set_calls, 1, "attempts=0 也必须真写一次");
+    }
+
+    #[test]
+    fn copy_text_verified_errors_on_readback_mismatch() {
+        let mut c = FakeClip::new();
+        c.text_echo = Echo::Text("别的".into());
+        let err = copy_text_verified(&mut c, "hi", 2).unwrap_err();
+        assert!(err.to_string().contains("校验不符"), "{err}");
+    }
+
+    #[test]
+    fn copy_text_verified_normalizes_line_endings_on_readback() {
+        // 平台把写进去的 LF 回读成 CRLF —— 归一后应判相等, 不误报失败。
+        let mut c = FakeClip::new();
+        c.text_echo = Echo::Text("a\r\nb".into());
+        assert!(copy_text_verified(&mut c, "a\nb", 1).is_ok());
     }
 }
