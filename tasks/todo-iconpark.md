@@ -27,12 +27,12 @@ Source spec: `docs/specs/SPEC-iconpark-2026-12-08.md` · Plan: `tasks/plan-iconp
 **Description：** 从已克隆的 IconPark `8dc132d` 生成 60 个官方 outline 主题 SVG：写 `tools/gen_iconpark_svg.py`，读 `packages/svg/src/icons/<Pascal>.ts`，按官方 `IconConverter` 映射替换颜色（`colors[0]/[2]` → `#000`、`colors[1]/[3]` → `none`、strokeWidth → 4、linecap/linejoin → round），输出到 `assets/icons/iconpark/svg/<id>.svg`；写 `manifest.txt`（IconKind=id）与 LICENSE/NOTICE。
 
 **Acceptance：**
-- [ ] 60 个 SVG 与 spec §1 清单一致，文件名 = IconPark id
-- [ ] 每个 SVG 可被 resvg 解析；fill-only 图标（More 等）仍有可见填充
-- [ ] `manifest.txt` 60 行，IconKind 名与 spec 一致
-- [ ] `LICENSE`（Apache 2.0 全文）+ `NOTICE`（bytedance/iconpark 署名）入仓
+- [x] 60 个 SVG 与 spec §1 清单一致，文件名 = IconPark id
+- [ ] 每个 SVG 可被 resvg 解析；fill-only 图标（More 等）仍有可见填充（More 已确认保留填充；resvg 解析由 T2 验证）
+- [x] `manifest.txt` 60 行，IconKind 名与 spec 一致
+- [x] `LICENSE`（Apache 2.0 全文）+ `NOTICE`（bytedance/iconpark 署名）入仓
 
-**状态：** 未开始
+**状态：** ✅ 生成完成（2026-12-08；60 SVG + manifest + LICENSE/NOTICE + 生成脚本；resvg 解析待 T2）
 **Verification：** 运行脚本；`ls assets/icons/iconpark/svg | wc -l` = 60；抽 5 个 SVG 用 resvg 渲染不报错
 **Dependencies：** T0
 **Files：** `tools/gen_iconpark_svg.py`、`assets/icons/iconpark/manifest.txt`、`assets/icons/iconpark/svg/*.svg`、`assets/icons/iconpark/LICENSE`、`assets/icons/iconpark/NOTICE`
