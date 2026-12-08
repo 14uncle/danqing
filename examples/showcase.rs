@@ -15,8 +15,8 @@
 
 use danqing::widget::{
     self, Box as UiBox, Button, Checkbox, CloseButton, Column, DragArea, Dropdown, EventResult,
-    Icon, IconInput, IconKind, MsgQueue, MultiPanel, Node, Overlay, Padding, ReachArea, Row,
-    Scrollable, Stack, Switch, Tabs, Text, TextArea, TextInput, TitleBar, Widget,
+    Icon, IconButton, IconInput, IconKind, MsgQueue, MultiPanel, Node, Overlay, Padding, ReachArea,
+    Row, Scrollable, Stack, Switch, Tabs, Text, TextArea, TextInput, TitleBar, Widget,
 };
 use danqing::{
     App, AsyncJob, BackgroundConfig, Color, Crossfade, Easing, Event, GlobalHotkey, Key,
@@ -1127,6 +1127,34 @@ fn icon_gallery_card(t: &LightTheme) -> impl Widget + 'static {
         )
 }
 
+/// 交互状态：正常 / 禁用 / 加载 的 Button 与 IconButton，禁用页签的 Tabs。
+fn interaction_states_card(t: &LightTheme) -> impl Widget + 'static {
+    Column::new()
+        .gap(t.spacing_md())
+        .child(
+            Row::new()
+                .gap(t.spacing_sm())
+                .child(Button::themed(t, Text::new("正常")))
+                .child(Button::themed(t, Text::new("禁用")).disabled(true))
+                .child(Button::themed(t, Text::new("加载")).loading(true)),
+        )
+        .child(
+            Row::new()
+                .gap(t.spacing_sm())
+                .child(IconButton::themed(t, IconKind::Copy))
+                .child(IconButton::themed(t, IconKind::Copy).disabled(true))
+                .child(IconButton::themed(t, IconKind::Copy).loading(true)),
+        )
+        .child(
+            Tabs::new(t)
+                .tab("常规")
+                .tab("禁用")
+                .tab("预览")
+                .active(0)
+                .disabled_tab(1),
+        )
+}
+
 /// 基础页：按钮与文本。
 fn page_base(t: &LightTheme) -> impl Widget + 'static {
     page(
@@ -1136,6 +1164,11 @@ fn page_base(t: &LightTheme) -> impl Widget + 'static {
             .gap(t.spacing_lg())
             .cross_stretch()
             .child(card(t, "图标集 (Icon / IconKind)", icon_gallery_card(t)))
+            .child(card(
+                t,
+                "交互状态（禁用 / 加载）",
+                interaction_states_card(t),
+            ))
             .child(card(t, "按钮与计数", counter_row(t)))
             .child(card(
                 t,

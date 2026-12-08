@@ -116,11 +116,11 @@ Source spec: `docs/specs/SPEC-interaction-states-2026-12-08.md` · Plan: `tasks/
 **Description：** `examples/showcase.rs` 在基础页新增卡片：一行 Button（正常 / `.disabled(true)` / `.loading(true)`），一行 IconButton（正常 / disabled / loading），一行 Tabs（A/B/C，B 禁用）。loading 脉冲实机可见。
 
 **Acceptance：**
-- [ ] 四种状态肉眼可辨：正常、禁用、加载、禁用页签
-- [ ] loading 按钮宽度不跳
-- [ ] 不破坏既有 showcase 卡片
+- [x] 四种状态肉眼可辨：正常、禁用、加载、禁用页签
+- [x] loading 按钮宽度不跳
+- [x] 不破坏既有 showcase 卡片
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-08；实机截图 `target/tmp/showcase-interaction.png`）
 **Verification：** `cargo build --example danqing-showcase` + 实机截图
 **Dependencies：** T2、T3、T4
 **Files：** `examples/showcase.rs`
