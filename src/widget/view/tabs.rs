@@ -13,6 +13,7 @@ use std::any::Any;
 use crate::app::AnimationCtx;
 use crate::event::{Event, MouseButton};
 use crate::render::{RectBatch, TextBatch};
+use crate::widget::base::{IconKind, MASK_SIZE};
 use crate::widget::state;
 use crate::widget::{EventResult, MsgQueue, Node, Widget};
 use crate::{Color, Constraints, Point, Rect, Size, Theme};
@@ -25,8 +26,13 @@ type ThemeBinding = Box<dyn Fn(&dyn Any) -> TabColors>;
 type DisabledMaskBinding = Box<dyn Fn(&dyn Any) -> u64>;
 /// tab 切换时产出的应用消息工厂。
 type ChangeFactory = Box<dyn Fn(usize) -> Box<dyn Any>>;
-/// icon 数据 (RGBA 像素, 宽, 高)。
-type IconData = (Vec<u8>, u32, u32);
+/// 页签图标来源。
+enum TabIcon {
+    /// 既有 RGBA 像素 (兼容路径; 走 `paint_image`, 颜色烘死在像素里)。
+    Rgba(Vec<u8>, u32, u32),
+    /// IconPark 矢量图标 (走文本管线, 颜色跟随页签文字四态)。
+    Vector(IconKind),
+}
 /// tab 角标显隐绑定闭包：每帧从应用状态读取该 tab 是否画角标。
 type BadgeBinding = Box<dyn Fn(&dyn Any) -> bool>;
 
@@ -90,7 +96,7 @@ pub struct Tabs {
     /// tab 标签文字。
     labels: Vec<String>,
     /// tab 图标 (与 labels 一一对应，None 表示无图标)。
-    icons: Vec<Option<IconData>>,
+    icons: Vec<Option<TabIcon>>,
     /// 面板子组件 (与 labels 一一对应)。
     children: Vec<Node>,
     /// 当前 active 索引。
@@ -235,7 +241,27 @@ impl Tabs {
     ///
     /// 图标在 tab 栏中渲染于文字左侧，宽度计入 tab 标题总宽。
     /// 未设 icon 的 tab 在 measure_tabs 中自动填 None。
+    ///
+    /// 这是**兼容路径**：颜色烘死在像素里、不随主题态流动；新代码推荐
+    /// [`Tabs::tab_icon`]（矢量图标，颜色跟随页签文字）。同一页签后设者覆盖。
     pub fn icon(mut self, data: Vec<u8>, width: u32, height: u32) -> Self {
+        self.set_icon(TabIcon::Rgba(data, width, height));
+        self
+    }
+
+    /// 为最近一次追加的 tab 设置矢量图标 ([`IconKind`]，IconPark)。
+    ///
+    /// 图标颜色跟随该页签文字色（选中 / hover / 未选中 / 禁用四态同源，
+    /// `bind_theme` 切主题时自动流动），与属性文字一起走文本管线绘制。
+    /// 尺寸 / 间距沿用 [`Tabs::icon_size`] / [`Tabs::icon_gap`]；
+    /// 同一页签后设者覆盖（与 [`Tabs::icon`] 共用槽位）。
+    pub fn tab_icon(mut self, kind: IconKind) -> Self {
+        self.set_icon(TabIcon::Vector(kind));
+        self
+    }
+
+    /// 写入最近一次追加的 tab 图标槽位（补齐 + 覆盖，两入口共用）。
+    fn set_icon(&mut self, icon: TabIcon) {
         // 补齐到 labels 同长 (前面没设 icon 的 tab 填 None)
         while self.icons.len() < self.labels.len() {
             self.icons.push(None);
@@ -243,11 +269,10 @@ impl Tabs {
         // 覆盖当前位置 (labels 刚增长时 len 刚好对齐；连续调 icon 时覆盖上一个)
         let idx = self.labels.len().saturating_sub(1);
         if idx < self.icons.len() {
-            self.icons[idx] = Some((data, width, height));
+            self.icons[idx] = Some(icon);
         } else {
-            self.icons.push(Some((data, width, height)));
+            self.icons.push(Some(icon));
         }
-        self
     }
 
     /// 设置 icon 尺寸 (正方形，逻辑像素，默认 16)。
@@ -745,6 +770,19 @@ impl Widget for Tabs {
                 } else {
                     self.color_inactive
                 };
+                // 矢量图标：与文字同色、同层（文本管线），在文字之前绘制。
+                if let Some(TabIcon::Vector(kind)) = self.icons.get(i).and_then(|o| o.as_ref())
+                    && let Some(rel_rect) = self.icon_rects.get(i).and_then(|r| *r)
+                {
+                    let dst = Rect::new(
+                        Point::new(
+                            area.origin.x + rel_rect.origin.x,
+                            area.origin.y + rel_rect.origin.y,
+                        ),
+                        rel_rect.size,
+                    );
+                    texts.push_icon(kind.id(), kind.mask(), MASK_SIZE, dst, color);
+                }
                 texts.push_text(label, text_x, text_y, self.font_size, color);
 
                 // 角标: D1 同参圆点锚标题右上 (顶齐平 baseline−ascent, 右缘外 2px) ——
@@ -810,7 +848,7 @@ impl Widget for Tabs {
     fn paint_image(&self, area: Rect, images: &mut crate::render::ImageBatch) {
         // ── tab 栏 icon ──
         for (i, icon_opt) in self.icons.iter().enumerate() {
-            if let Some((data, w, h)) = icon_opt {
+            if let Some(TabIcon::Rgba(data, w, h)) = icon_opt {
                 if let Some(rel_rect) = self.icon_rects.get(i).and_then(|r| *r) {
                     let dst = Rect::new(
                         Point::new(
@@ -1641,5 +1679,123 @@ mod tests {
         );
         assert_eq!(panel.size, tabs.active_size);
         assert!(size.width > bar_w + tabs.panel_gap(), "面板宽度计入总宽");
+    }
+
+    /// 取矢量图标实例 (边长 == icon_size) 的 (rect, color)。
+    fn icon_instances(tabs: &Tabs, texts: &TextBatch) -> Vec<(Rect, crate::render::LinearRgba)> {
+        texts
+            .instance_rects()
+            .into_iter()
+            .zip(texts.instance_colors())
+            .filter(|(r, _)| (r.size.width - tabs.icon_size).abs() < 0.01)
+            .collect()
+    }
+
+    #[test]
+    fn vector_icon_grows_title_width() {
+        let mut plain = Tabs::default().tab("陪谈");
+        let mut with_icon = Tabs::default().tab("陪谈").tab_icon(IconKind::Chat);
+        let mut texts = TextBatch::default();
+        plain.layout(loose(), &mut texts);
+        with_icon.layout(loose(), &mut texts);
+        let extra = with_icon.icon_size + with_icon.icon_gap;
+        assert!(
+            (with_icon.hit_rects[0].size.width - plain.hit_rects[0].size.width - extra).abs()
+                < 0.01,
+            "矢量图标应计入标题宽: 期望多出 {extra}"
+        );
+    }
+
+    #[test]
+    fn later_icon_call_wins() {
+        let tabs = Tabs::default()
+            .tab("A")
+            .icon(vec![0u8; 4], 1, 1)
+            .tab_icon(IconKind::Chat);
+        assert!(
+            matches!(tabs.icons[0], Some(TabIcon::Vector(IconKind::Chat))),
+            "后设的矢量图标应覆盖 RGBA"
+        );
+        let tabs = Tabs::default()
+            .tab("A")
+            .tab_icon(IconKind::Chat)
+            .icon(vec![0u8; 4], 1, 1);
+        assert!(
+            matches!(tabs.icons[0], Some(TabIcon::Rgba(..))),
+            "后设的 RGBA 图标应覆盖矢量"
+        );
+    }
+
+    #[test]
+    fn vector_icon_paints_with_tab_text_color() {
+        let mut tabs = Tabs::default()
+            .tab("A")
+            .tab_icon(IconKind::Chat)
+            .tab("B")
+            .tab_icon(IconKind::List);
+        let (_, _, texts) = paint_tabs(&mut tabs);
+        let icons = icon_instances(&tabs, &texts);
+        assert_eq!(icons.len(), 2, "两页签各一个矢量图标");
+        assert_eq!(
+            icons[0].1,
+            crate::render::LinearRgba::from(tabs.color_active),
+            "选中页签图标 = 选中文字色"
+        );
+        assert_eq!(
+            icons[1].1,
+            crate::render::LinearRgba::from(tabs.color_inactive),
+            "未选中页签图标 = 未选中文字色"
+        );
+    }
+
+    #[test]
+    fn vector_icon_uses_disabled_color() {
+        let mut tabs = Tabs::default()
+            .tab("A")
+            .tab_icon(IconKind::Chat)
+            .disabled_tab(0);
+        let (_, _, texts) = paint_tabs(&mut tabs);
+        let icons = icon_instances(&tabs, &texts);
+        assert_eq!(icons.len(), 1);
+        assert_eq!(
+            icons[0].1,
+            crate::render::LinearRgba::from(tabs.color_disabled),
+            "禁用页签图标 = 禁用文字色"
+        );
+    }
+
+    #[test]
+    fn rgba_icon_still_goes_through_image_batch() {
+        let mut tabs = Tabs::default().tab("A").icon(vec![0u8; 16], 2, 2);
+        let mut texts = TextBatch::default();
+        let size = tabs.layout(loose(), &mut texts);
+        let mut images = crate::render::ImageBatch::default();
+        tabs.paint_image(Rect::new(Point::ZERO, size), &mut images);
+        assert_eq!(images.len(), 1, "RGBA 图标仍走图片批");
+
+        let mut rects = RectBatch::default();
+        let mut texts = TextBatch::default();
+        tabs.paint(Rect::new(Point::ZERO, size), &mut rects, &mut texts);
+        assert!(
+            icon_instances(&tabs, &texts).is_empty(),
+            "RGBA 图标不得进文本批"
+        );
+    }
+
+    #[test]
+    fn vector_icon_vertical_mode_uses_row_offset() {
+        let mut tabs = Tabs::default()
+            .tab("A")
+            .tab_icon(IconKind::Chat)
+            .tab("B")
+            .tab_icon(IconKind::List)
+            .vertical();
+        let (_, _, texts) = paint_tabs(&mut tabs);
+        let icons = icon_instances(&tabs, &texts);
+        assert_eq!(icons.len(), 2);
+        assert!(
+            (icons[1].0.origin.y - icons[0].0.origin.y - tabs.tab_bar_height).abs() < 0.01,
+            "纵向第二行图标须含行偏移 (防叠印回归)"
+        );
     }
 }
