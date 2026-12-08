@@ -147,6 +147,22 @@ pub trait Theme: Clone + Copy + std::fmt::Debug {
     }
     /// 主强调色 (按钮、光标、选区)。
     fn accent(&self) -> Color;
+    /// accent 底上的前景色 (文字、图标)。
+    ///
+    /// 白优先：白对 accent 过 WCAG AA 4.5 时用白；否则退回页面底色当墨水
+    /// —— 深色主题的亮玉 accent、场景主题的橙 accent 等亮底走后者，
+    /// 用「解出来的颜色」而不是逐处手写白字。判据由回归锁
+    /// `on_accent_clears_wcag_aa_for_builtin_themes` 守着。
+    ///
+    /// 返回值取 `background()` 作墨水，故要求页面底色不透明；带 alpha 的
+    /// 自定义主题应覆盖本方法返回一个不透明的深/浅墨色。
+    fn on_accent(&self) -> Color {
+        if contrast_ratio(Color::WHITE, self.accent()) >= 4.5 {
+            Color::WHITE
+        } else {
+            self.background()
+        }
+    }
     /// 主要文字色。
     fn text_primary(&self) -> Color;
     /// 次级文字色 (提示、占位)。
@@ -1600,6 +1616,57 @@ mod tests {
             ratio >= 4.5,
             "深色主题 accent vs background 对比度应 ≥4.5:1, 实际 {ratio:.2}"
         );
+    }
+
+    #[test]
+    fn light_theme_on_accent_is_white() {
+        let theme = LightTheme;
+        assert_eq!(theme.on_accent(), Color::WHITE);
+    }
+
+    #[test]
+    fn dark_theme_on_accent_falls_back_to_page_ink() {
+        let theme = DarkTheme;
+        // 白对亮玉 accent 只有 ~3.3（不过 AA），应退页面底色当墨水。
+        assert!(contrast_ratio(Color::WHITE, theme.accent()) < 4.5);
+        assert_eq!(theme.on_accent(), theme.background());
+    }
+
+    #[test]
+    fn on_accent_clears_wcag_aa_for_builtin_themes() {
+        let scene_dark = SceneTheme::new(sample_dark_palette());
+        let scene_bright = SceneTheme::new(sample_bright_palette());
+        let themes: [(&str, Color, Color); 4] = [
+            ("light", LightTheme.on_accent(), LightTheme.accent()),
+            ("dark", DarkTheme.on_accent(), DarkTheme.accent()),
+            ("scene-dark", scene_dark.on_accent(), scene_dark.accent()),
+            (
+                "scene-bright",
+                scene_bright.on_accent(),
+                scene_bright.accent(),
+            ),
+        ];
+        for (name, fg, bg) in themes {
+            let ratio = contrast_ratio(fg, bg);
+            assert!(
+                ratio >= 4.5,
+                "{name}: on_accent vs accent 对比度应 ≥4.5:1, 实际 {ratio:.2}"
+            );
+        }
+    }
+
+    #[test]
+    fn on_accent_is_opaque() {
+        for (name, color) in [
+            ("light", LightTheme.on_accent()),
+            ("dark", DarkTheme.on_accent()),
+            (
+                "scene-dark",
+                SceneTheme::new(sample_dark_palette()).on_accent(),
+            ),
+        ] {
+            assert_eq!(color.a, 1.0, "{name}: on_accent 应不透明");
+        }
     }
 
     #[test]
