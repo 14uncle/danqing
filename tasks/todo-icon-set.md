@@ -129,11 +129,11 @@ Source spec: `docs/specs/SPEC-icon-set.md` · Plan: `tasks/plan-icon-set.md`
 **Description：** 新增 `Folder`、`File`、`Settings`、`Calendar`、`Trash`、`Link`：enum + `paint_icon` + `ALL`。`Settings` 用滑杆范式（三条横线 + 错位旋钮），不画齿轮；`Link` 用两个斜向交叠的圆角环 + 连接杆。
 
 **Acceptance：**
-- [ ] 6 种全部进 enum、`paint_icon`、`ALL`
-- [ ] 每种在 12/16/24/32px 画得出、不越界、颜色不串
-- [ ] `Settings` / `Calendar` / `Trash` 在 12px 下仍可辨语义
+- [x] 6 种全部进 enum、`paint_icon`、`ALL`
+- [x] 每种在 12/16/24/32px 画得出、不越界、颜色不串
+- [x] `Settings` / `Calendar` / `Trash` 在 12px 下仍可辨语义（几何复核；最终观感随 showcase 验收）
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-08；`object_group_is_in_all_and_paints` + 遍历式几何/颜色测试）
 **Verification：** `cargo test --lib icon`
 **Dependencies：** T4（与 T5 可并行概念上，但同文件，串行执行）
 **Files：** `src/widget/base/icon.rs`

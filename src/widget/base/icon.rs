@@ -41,13 +41,25 @@ pub enum IconKind {
     ArrowDown,
     /// 向下折角（展开 / 下拉）。
     ChevronDown,
+    /// 文件夹。
+    Folder,
+    /// 文件。
+    File,
+    /// 设置（滑杆）。
+    Settings,
+    /// 日历。
+    Calendar,
+    /// 删除（垃圾桶）。
+    Trash,
+    /// 链接（链条）。
+    Link,
 }
 
 impl IconKind {
     /// 全部图标种类（测试、图标选择器、showcase 共用）。
     ///
     /// 新增变体时必须同步加入本表，否则遍历式测试会漏掉它。
-    pub const ALL: [IconKind; 15] = [
+    pub const ALL: [IconKind; 21] = [
         IconKind::Copy,
         IconKind::Retry,
         IconKind::More,
@@ -63,6 +75,12 @@ impl IconKind {
         IconKind::ArrowUp,
         IconKind::ArrowDown,
         IconKind::ChevronDown,
+        IconKind::Folder,
+        IconKind::File,
+        IconKind::Settings,
+        IconKind::Calendar,
+        IconKind::Trash,
+        IconKind::Link,
     ];
 }
 
@@ -547,6 +565,146 @@ pub fn paint_icon(rects: &mut RectBatch, kind: IconKind, area: Rect, color: Colo
             push_diagonal(rects, Point::new(cx - s * 0.22, cy - s * 0.10), mid, t, color);
             push_diagonal(rects, mid, Point::new(cx + s * 0.22, cy - s * 0.10), t, color);
         }
+        IconKind::Folder => {
+            let t = stroke_width(s);
+            let body_w = s * 0.62;
+            let body_h = s * 0.44;
+            let body_x = cx - body_w * 0.5;
+            let body_y = cy - s * 0.14;
+            // 标签页（实心）+ 主体（描边）。
+            rects.push_rect(
+                Rect::from_xywh(body_x, body_y - s * 0.11, s * 0.30, s * 0.16),
+                color,
+                s * 0.04,
+            );
+            rects.push_rounded_border(
+                Rect::from_xywh(body_x, body_y, body_w, body_h),
+                color,
+                s * 0.06,
+                t,
+            );
+        }
+        IconKind::File => {
+            let t = stroke_width(s);
+            let w = s * 0.44;
+            let h = s * 0.58;
+            let x = cx - w * 0.5;
+            let y = cy - h * 0.5;
+            rects.push_rounded_border(Rect::from_xywh(x, y, w, h), color, s * 0.05, t);
+            // 右上折角。
+            let fold = s * 0.14;
+            push_diagonal(
+                rects,
+                Point::new(x + w - fold, y),
+                Point::new(x + w, y + fold),
+                t,
+                color,
+            );
+            // 两条内容线。
+            let line = s * 0.24;
+            for dy in [s * 0.02, s * 0.14] {
+                rects.push_rect(
+                    Rect::from_xywh(cx - line * 0.5, cy + dy, line, t),
+                    color,
+                    t * 0.5,
+                );
+            }
+        }
+        IconKind::Settings => {
+            let t = stroke_width(s);
+            let w = s * 0.62;
+            let x = cx - w * 0.5;
+            let knob = s * 0.13;
+            for (y, kx) in [
+                (cy - s * 0.18, -0.14f32),
+                (cy, 0.10),
+                (cy + s * 0.18, -0.03),
+            ] {
+                rects.push_rect(Rect::from_xywh(x, y - t * 0.5, w, t), color, t * 0.5);
+                rects.push_rect(
+                    Rect::from_xywh(cx + kx * s - knob * 0.5, y - knob * 0.5, knob, knob),
+                    color,
+                    knob * 0.5,
+                );
+            }
+        }
+        IconKind::Calendar => {
+            let t = stroke_width(s);
+            let w = s * 0.60;
+            let h = s * 0.54;
+            let x = cx - w * 0.5;
+            let y = cy - h * 0.5;
+            rects.push_rounded_border(Rect::from_xywh(x, y, w, h), color, s * 0.06, t);
+            // 顶部横条。
+            let header_h = s * 0.11;
+            rects.push_rect(
+                Rect::from_xywh(x + t, y + t, w - t * 2.0, header_h),
+                color,
+                s * 0.03,
+            );
+            // 两个挂环。
+            let ring = s * 0.07;
+            for rx in [-0.14f32, 0.14] {
+                rects.push_rect(
+                    Rect::from_xywh(
+                        cx + rx * s - ring * 0.5,
+                        y - ring * 0.7,
+                        ring,
+                        ring * 1.6,
+                    ),
+                    color,
+                    ring * 0.5,
+                );
+            }
+        }
+        IconKind::Trash => {
+            let t = stroke_width(s);
+            // 盖沿 + 提手。
+            let lid_w = s * 0.56;
+            rects.push_rect(
+                Rect::from_xywh(cx - lid_w * 0.5, cy - s * 0.22, lid_w, t),
+                color,
+                t * 0.5,
+            );
+            let handle_w = s * 0.20;
+            rects.push_rect(
+                Rect::from_xywh(cx - handle_w * 0.5, cy - s * 0.29, handle_w, t),
+                color,
+                t * 0.5,
+            );
+            // 桶身。
+            let body_w = s * 0.42;
+            let body_h = s * 0.40;
+            rects.push_rounded_border(
+                Rect::from_xywh(cx - body_w * 0.5, cy - s * 0.14, body_w, body_h),
+                color,
+                s * 0.05,
+                t,
+            );
+            // 两条竖槽。
+            for dx in [-0.09f32, 0.09] {
+                rects.push_rect(
+                    Rect::from_xywh(cx + dx * s - t * 0.5, cy - s * 0.06, t, s * 0.22),
+                    color,
+                    t * 0.5,
+                );
+            }
+        }
+        IconKind::Link => {
+            let t = stroke_width(s);
+            let ring = s * 0.30;
+            let offset = s * 0.13;
+            for sign in [-1.0f32, 1.0] {
+                let rx = cx + sign * offset;
+                let ry = cy - sign * offset;
+                rects.push_rounded_border(
+                    Rect::from_xywh(rx - ring * 0.5, ry - ring * 0.5, ring, ring),
+                    color,
+                    ring * 0.5,
+                    t,
+                );
+            }
+        }
     }
 }
 
@@ -704,6 +862,27 @@ mod tests {
     fn zero_size_paints_nothing() {
         let rects = paint_at(IconKind::Check, 0.0, Color::BLACK);
         assert!(rects.is_empty(), "0 尺寸不应产出图元");
+    }
+
+    #[test]
+    fn object_group_is_in_all_and_paints() {
+        let kinds = [
+            IconKind::Folder,
+            IconKind::File,
+            IconKind::Settings,
+            IconKind::Calendar,
+            IconKind::Trash,
+            IconKind::Link,
+        ];
+        for kind in kinds {
+            assert!(IconKind::ALL.contains(&kind), "{kind:?} 未进 IconKind::ALL");
+            for size in SIZES {
+                assert!(
+                    !paint_at(kind, size, Color::BLACK).is_empty(),
+                    "{kind:?} @ {size}px 未绘制任何图元"
+                );
+            }
+        }
     }
 
     #[test]
