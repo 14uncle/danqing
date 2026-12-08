@@ -10,11 +10,11 @@ Source spec: `docs/specs/SPEC-interaction-states-2026-12-08.md` · Plan: `tasks/
 **Description：** `src/theme.rs` 仍有另一会话的未提交 `surface_code` 改动（Markdown 代码块底色）。先由用户提交或 stash；随后跑三件套记录基线，不改代码。
 
 **Acceptance：**
-- [ ] `src/theme.rs` 不再处于未提交状态（或用户明确授权处理方式）
-- [ ] `cargo test --lib --tests` 基线结果记录
-- [ ] `cargo clippy -- -D warnings` 基线结果记录
+- [x] 用户在途 Markdown/Tabs 改动已提交（`9d6670b` / `a70f76d` / `7aa70a4`），工作区无源码脏改动
+- [x] `cargo test --lib --tests` 基线：889 lib + 各集成套件全绿
+- [x] `cargo clippy -- -D warnings` 基线：初红（`render_blocks` 8 参），用 `Widths` 收拢后零警告
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-08；基线三件套绿，`render_blocks` 参数降到 7）
 **Verification：** 上述命令原样执行
 **Dependencies：** 无
 **Files：** 无（只读）

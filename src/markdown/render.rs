@@ -239,8 +239,10 @@ pub fn render_markdown_capped(
         0.0,
         0,
         metrics,
-        text_width.min(max_width),
-        max_width,
+        Widths {
+            text: text_width.min(max_width),
+            table: max_width,
+        },
         &mut ctx,
         &mut blocks,
     );
@@ -272,16 +274,24 @@ impl Ctx<'_> {
     }
 }
 
+/// 排版宽度的两档预算：正文/代码 vs 表格。
+#[derive(Clone, Copy)]
+struct Widths {
+    /// 正文 / 标题 / 列表 / 代码的换行预算。
+    text: f32,
+    /// 表格宽度（铺满面板）。
+    table: f32,
+}
+
 /// 递归排版块序列；`indent` 为继承缩进（引用/嵌套列表）。
 ///
-/// `text_width` 是正文/代码的换行预算；`table_width` 只给表格（铺满面板）。
+/// `widths.text` 是正文/代码的换行预算；`widths.table` 只给表格（铺满面板）。
 fn render_blocks(
     blocks: &[Block],
     indent: f32,
     list_level: usize,
     metrics: Metrics,
-    text_width: f32,
-    table_width: f32,
+    widths: Widths,
     ctx: &mut Ctx,
     out: &mut Vec<RenderBlock>,
 ) {
@@ -298,7 +308,7 @@ fn render_blocks(
                     class: TokenClass::Plain,
                 };
                 let idx = ctx.style(base);
-                let lines = wrap(inlines, base, idx, indent, text_width, ctx);
+                let lines = wrap(inlines, base, idx, indent, widths.text, ctx);
                 out.push(RenderBlock::new(
                     BlockKind::Heading(*level),
                     indent,
@@ -309,7 +319,7 @@ fn render_blocks(
             }
             Block::Paragraph(inlines) => {
                 let idx = ctx.style(TextStyle::BODY);
-                let lines = wrap(inlines, TextStyle::BODY, idx, indent, text_width, ctx);
+                let lines = wrap(inlines, TextStyle::BODY, idx, indent, widths.text, ctx);
                 out.push(RenderBlock::new(
                     BlockKind::Paragraph,
                     indent,
@@ -333,8 +343,7 @@ fn render_blocks(
                     indent + QUOTE_INDENT * metrics.text_size,
                     list_level,
                     metrics,
-                    text_width,
-                    table_width,
+                    widths,
                     ctx,
                     out,
                 );
@@ -379,7 +388,7 @@ fn render_blocks(
                                 TextStyle::BODY,
                                 body,
                                 item_indent,
-                                text_width - marker_w,
+                                widths.text - marker_w,
                                 ctx,
                             );
                             let head = if first { marker.clone() } else { String::new() };
@@ -425,8 +434,7 @@ fn render_blocks(
                                 item_indent + ITEM_INDENT * metrics.text_size,
                                 list_level + 1,
                                 metrics,
-                                text_width,
-                                table_width,
+                                widths,
                                 ctx,
                                 out,
                             );
@@ -476,7 +484,7 @@ fn render_blocks(
                         _ => runs.push((idx, text)),
                     }
                 }
-                let lines = wrap_runs(&runs, indent, text_width - 2.0 * CODE_TEXT_PAD_X, ctx);
+                let lines = wrap_runs(&runs, indent, widths.text - 2.0 * CODE_TEXT_PAD_X, ctx);
                 out.push(
                     RenderBlock::new(
                         BlockKind::Code,
@@ -501,7 +509,7 @@ fn render_blocks(
                     rows,
                     indent,
                     metrics,
-                    table_width,
+                    widths.table,
                     ctx,
                 ));
             }

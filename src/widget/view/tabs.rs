@@ -1409,10 +1409,7 @@ mod tests {
             .hover_highlight();
         tabs.sync(&State { active: 0 });
         let mut texts = TextBatch::default();
-        let size = tabs.layout(
-            Constraints::loose(Size::new(208.0, 300.0)),
-            &mut texts,
-        );
+        let size = tabs.layout(Constraints::loose(Size::new(208.0, 300.0)), &mut texts);
         assert_eq!(size.width, 208.0, "行宽应铺满父约束");
         assert!(
             tabs.hit_rects.iter().all(|r| r.size.width == 208.0),

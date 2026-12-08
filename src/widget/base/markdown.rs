@@ -313,10 +313,7 @@ impl Markdown {
         self.rows = rows;
         self.link_ranges = links;
         // 代码块容器宽 = 正文预算（表格之外的块都不该被拉到面板满宽）。
-        let code_w = self
-            .prose_width
-            .map(|p| p.min(width))
-            .unwrap_or(width);
+        let code_w = self.prose_width.map(|p| p.min(width)).unwrap_or(width);
         self.code_blocks = code_geometry(&rendered, code_w);
         self.cached = Some((width, rendered));
     }
@@ -502,11 +499,13 @@ impl Widget for Markdown {
                 text_size: f32::from(self.base_px),
                 line_height: texts.line_height(f32::from(self.base_px)),
             };
-            let rendered =
-                render_markdown_capped(&doc, metrics, f32::INFINITY, f32::INFINITY, &mut |ch,
-                                                                                     style| {
-                    texts.measure(ch.encode_utf8(&mut [0u8; 4]), self.px_of(style))
-                });
+            let rendered = render_markdown_capped(
+                &doc,
+                metrics,
+                f32::INFINITY,
+                f32::INFINITY,
+                &mut |ch, style| texts.measure(ch.encode_utf8(&mut [0u8; 4]), self.px_of(style)),
+            );
             self.rebuild_caches(rendered, f32::INFINITY, texts);
         }
         let (_, rendered) = self.cached.as_ref().expect("布局缓存刚写入");
@@ -1374,7 +1373,12 @@ mod tests {
         let mut msgs = MsgQueue::new();
         let (x0, y, starts, widths) = {
             let row = &md.rows[0];
-            (row.x0, row.top + row.height * 0.5, row.starts.clone(), row.widths.clone())
+            (
+                row.x0,
+                row.top + row.height * 0.5,
+                row.starts.clone(),
+                row.widths.clone(),
+            )
         };
         // 第 1 个字符「链」属于链接。
         let link_x = x0 + starts[0] + widths[0] * 0.5;
@@ -1416,20 +1420,13 @@ mod tests {
             .iter()
             .map(|l| l.width)
             .fold(0.0f32, f32::max);
-        assert!(
-            p_w <= 300.5,
-            "正文行宽应受 prose_width 约束，实得 {p_w}"
-        );
+        assert!(p_w <= 300.5, "正文行宽应受 prose_width 约束，实得 {p_w}");
         let table = rendered
             .blocks
             .iter()
             .find(|b| b.kind == BlockKind::Table)
             .expect("应有表格");
-        let t_w = table
-            .lines
-            .iter()
-            .map(|l| l.width)
-            .fold(0.0f32, f32::max);
+        let t_w = table.lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
         assert!(
             t_w > 400.0,
             "表格应按可用宽铺满（≈600），实得 {t_w}（仍被正文宽钳住？）"
