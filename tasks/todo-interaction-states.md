@@ -52,14 +52,14 @@ Source spec: `docs/specs/SPEC-interaction-states-2026-12-08.md` · Plan: `tasks/
 **Description：** `src/widget/base/button.rs` 增加 `disabled` / `loading` / `bind_disabled` / `bind_loading` / `disabled_scrim` / `bind_disabled_scrim` / `loading_color`；`sync` 清 blocked 下的 hover/pressed/focused；`focusable() = !blocked`；`event` blocked 时指针内 Consumed 不产消息、键盘 Ignored、FocusOut 清状态；`animate` 推进 loading 脉冲；`paint` 三分支（正常 / 禁用遮罩 / 加载图标），loading 不画子组件但保留布局尺寸。
 
 **Acceptance：**
-- [ ] disabled / loading 点击、Enter、Space 均不产消息
-- [ ] disabled / loading 时 `focusable() == false`
-- [ ] disabled paint 含遮罩矩形；loading paint 只画底色 + Loading 图标
-- [ ] loading 与正常 layout 尺寸一致
-- [ ] `bind_disabled` / `bind_loading` 每帧生效
-- [ ] 持焦时切 disabled，FocusManager 重建后丢焦
+- [x] disabled / loading 点击、Enter、Space 均不产消息
+- [x] disabled / loading 时 `focusable() == false`
+- [x] disabled paint 含遮罩矩形；loading paint 只画底色 + Loading 图标
+- [x] loading 与正常 layout 尺寸一致
+- [x] `bind_disabled` / `bind_loading` 每帧生效
+- [x] 持焦时切 disabled：`focusable()` false 让 FocusManager 丢焦；`sync` 清 focused/hovered/pressed
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-08；9 个新增 Button 测试，全量 902 lib 绿）
 **Verification：** `cargo test --lib widget::base::button`
 **Dependencies：** T1
 **Files：** `src/widget/base/button.rs`

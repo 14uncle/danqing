@@ -8,6 +8,7 @@ use std::any::Any;
 use crate::event::{Event, Key, NamedKey};
 use crate::render::{RectBatch, TextBatch};
 use crate::widget::{EventResult, Node, Widget};
+use crate::widget::state;
 use crate::{Color, Constraints, Edges, LightTheme, Point, Rect, Size, Theme};
 
 /// 消息工厂：点击时产出一条应用消息。
@@ -15,6 +16,9 @@ type MsgFactory = Box<dyn Fn() -> Box<dyn Any>>;
 
 /// 颜色绑定闭包：从类型擦除的应用状态产出按钮背景色。
 type ColorBinding = Box<dyn Fn(&dyn Any) -> Color>;
+
+/// 布尔状态绑定闭包（disabled / loading）。
+type BoolBinding = Box<dyn Fn(&dyn Any) -> bool>;
 
 /// 按钮组件。
 ///
@@ -44,6 +48,21 @@ pub struct Button {
     control_height: f32,
     /// 垂直内边距 (由 control_height 和子组件高度动态计算，保证精确对齐)。
     vertical_pad: f32,
+    /// 禁用态：拦截输入、跳过焦点、整体压淡。
+    disabled: bool,
+    disabled_binding: Option<BoolBinding>,
+    /// 加载态：拦截输入、跳过焦点、显示脉冲 Loading 图标。
+    loading: bool,
+    loading_binding: Option<BoolBinding>,
+    /// 禁用整体遮罩色（themed 取页面背景 @0.55）。
+    disabled_scrim: Color,
+    disabled_scrim_binding: Option<ColorBinding>,
+    /// 加载图标颜色（默认白；ghost 按钮可覆盖）。
+    loading_color: Color,
+    /// 加载图标边长（themed 取 theme.icon_size()）。
+    loading_icon_size: f32,
+    /// 当前加载脉冲 alpha（animate 推进）。
+    loading_alpha: f32,
 }
 
 impl Button {
@@ -73,6 +92,15 @@ impl Button {
             area: Rect::default(),
             control_height: theme.control_height(),
             vertical_pad: 0.0,
+            disabled: false,
+            disabled_binding: None,
+            loading: false,
+            loading_binding: None,
+            disabled_scrim: state::disabled_scrim(theme),
+            disabled_scrim_binding: None,
+            loading_color: Color::WHITE,
+            loading_icon_size: theme.icon_size(),
+            loading_alpha: 1.0,
         }
     }
 
@@ -155,9 +183,93 @@ impl Button {
         self
     }
 
+    /// 设置禁用态（拦截输入、跳过焦点、整体压淡）。
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// 绑定禁用态：每帧从应用状态读取。
+    pub fn bind_disabled<S: 'static>(mut self, f: impl Fn(&S) -> bool + 'static) -> Self {
+        self.disabled_binding = Some(Box::new(move |state: &dyn Any| {
+            f(state
+                .downcast_ref::<S>()
+                .expect("Button 禁用绑定的状态类型不匹配"))
+        }));
+        self
+    }
+
+    /// 设置加载态（拦截输入、跳过焦点、显示脉冲 Loading 图标）。
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+
+    /// 绑定加载态：每帧从应用状态读取。
+    pub fn bind_loading<S: 'static>(mut self, f: impl Fn(&S) -> bool + 'static) -> Self {
+        self.loading_binding = Some(Box::new(move |state: &dyn Any| {
+            f(state
+                .downcast_ref::<S>()
+                .expect("Button 加载绑定的状态类型不匹配"))
+        }));
+        self
+    }
+
+    /// 设置禁用整体遮罩色（默认取主题页面背景 @0.55）。
+    pub fn disabled_scrim(mut self, color: Color) -> Self {
+        self.disabled_scrim = color;
+        self
+    }
+
+    /// 绑定禁用遮罩色：每帧从应用状态读取（主题切换产品用）。
+    pub fn bind_disabled_scrim<S: 'static>(
+        mut self,
+        f: impl Fn(&S) -> Color + 'static,
+    ) -> Self {
+        self.disabled_scrim_binding = Some(Box::new(move |state: &dyn Any| {
+            f(state
+                .downcast_ref::<S>()
+                .expect("Button 禁用遮罩绑定的状态类型不匹配"))
+        }));
+        self
+    }
+
+    /// 设置加载图标颜色（默认白；ghost 按钮可覆盖）。
+    pub fn loading_color(mut self, color: Color) -> Self {
+        self.loading_color = color;
+        self
+    }
+
+    /// 当前是否禁用（测试与调试用）。
+    pub fn is_disabled(&self) -> bool {
+        self.disabled
+    }
+
+    /// 当前是否加载中（测试与调试用）。
+    pub fn is_loading(&self) -> bool {
+        self.loading
+    }
+
     /// 当前是否获得焦点。
     pub fn is_focused(&self) -> bool {
         self.focused
+    }
+
+    /// 当前是否被 blocked（禁用或加载）：拦截输入、跳过焦点。
+    fn blocked(&self) -> bool {
+        self.disabled || self.loading
+    }
+
+    /// 绘制子组件（正常 / 禁用共用）。
+    fn paint_child(&self, area: Rect, rects: &mut RectBatch, texts: &mut TextBatch) {
+        let inner = Rect::new(
+            Point::new(
+                area.origin.x + self.padding.left,
+                area.origin.y + self.vertical_pad,
+            ),
+            self.child_size,
+        );
+        self.child.paint(inner, rects, texts);
     }
 
     /// 按交互状态调制后的实际绘制颜色。
@@ -196,11 +308,27 @@ impl Widget for Button {
         if let Some(binding) = &self.focus_binding {
             self.focus_color = binding(state);
         }
+        if let Some(binding) = &self.disabled_binding {
+            self.disabled = binding(state);
+        }
+        if let Some(binding) = &self.loading_binding {
+            self.loading = binding(state);
+        }
+        if let Some(binding) = &self.disabled_scrim_binding {
+            self.disabled_scrim = binding(state);
+        }
+        if self.blocked() {
+            self.hovered = false;
+            self.pressed = false;
+            self.focused = false;
+        }
         self.child.sync(state);
     }
 
     fn animate(&mut self, ctx: &crate::app::AnimationCtx) {
-        let _ = ctx;
+        if self.loading && !self.disabled {
+            self.loading_alpha = state::loading_alpha(ctx.elapsed);
+        }
         self.child.animate(ctx);
     }
 
@@ -231,6 +359,27 @@ impl Widget for Button {
 
     fn paint(&self, area: Rect, rects: &mut RectBatch, texts: &mut TextBatch) {
         rects.push_rect(area, self.effective_color(), self.radius);
+
+        if self.disabled {
+            // 禁用：内容照画，再盖一层页面背景半透明遮罩，整体压淡。
+            self.paint_child(area, rects, texts);
+            rects.push_rect(area, self.disabled_scrim, self.radius);
+            return;
+        }
+
+        if self.loading {
+            // 加载：不画子组件（布局尺寸已由 layout 保住），居中画脉冲图标。
+            state::paint_loading(
+                rects,
+                texts,
+                area,
+                self.loading_icon_size,
+                self.loading_color,
+                self.loading_alpha,
+            );
+            return;
+        }
+
         if self.focused {
             // 焦点环：内缩 3px 的白色圆角虚线边框 (线宽 1px),跟随按钮圆角。
             let inset = 3.0;
@@ -244,18 +393,41 @@ impl Widget for Button {
             // 虚线参数：划线 4px、空隙 2px。
             rects.push_dashed_border(focus_rect, self.focus_color, self.radius, 4.0, 2.0, 1.0);
         }
-        let inner = Rect::new(
-            Point::new(
-                area.origin.x + self.padding.left,
-                area.origin.y + self.vertical_pad,
-            ),
-            self.child_size,
-        );
-        self.child.paint(inner, rects, texts);
+        self.paint_child(area, rects, texts);
     }
 
     fn event(&mut self, event: &Event, area: Rect, msgs: &mut Vec<Box<dyn Any>>) -> EventResult {
         self.area = area;
+        if self.blocked() {
+            return match event {
+                Event::CursorMoved(position) => {
+                    self.hovered = false;
+                    if area.contains(*position) {
+                        EventResult::Consumed
+                    } else {
+                        EventResult::Ignored
+                    }
+                }
+                Event::CursorLeft => {
+                    self.hovered = false;
+                    self.pressed = false;
+                    EventResult::Ignored
+                }
+                Event::MouseInput { position, .. } => {
+                    if area.contains(*position) {
+                        EventResult::Consumed
+                    } else {
+                        EventResult::Ignored
+                    }
+                }
+                Event::FocusIn | Event::FocusOut => {
+                    self.focused = false;
+                    self.pressed = false;
+                    EventResult::Consumed
+                }
+                _ => EventResult::Ignored,
+            };
+        }
         match event {
             Event::FocusIn => {
                 self.focused = true;
@@ -318,7 +490,7 @@ impl Widget for Button {
     }
 
     fn focusable(&self) -> bool {
-        true
+        !self.blocked()
     }
 
     /// 重置焦点视觉: 清除焦点环与按压态 (面板隐藏时被容器调用)。
@@ -385,7 +557,8 @@ impl Button {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::widget::Text;
+    use crate::event::MouseButton;
+    use crate::widget::{MsgQueue, Text};
 
     #[test]
     fn button_new_uses_light_theme_defaults() {
@@ -495,5 +668,165 @@ mod tests {
         assert_eq!(button.focus_color_value(), focus_selected);
         button.sync(&(Nav { selected: false }) as &dyn Any);
         assert_eq!(button.focus_color_value(), focus_idle);
+    }
+
+    // ---- 禁用 / 加载 ----
+
+    fn button_area() -> Rect {
+        Rect::from_xywh(0.0, 0.0, 120.0, 36.0)
+    }
+
+    fn click_button(button: &mut Button, area: Rect, msgs: &mut MsgQueue) {
+        let point = Point::new(10.0, 10.0);
+        button.event(
+            &Event::MouseInput {
+                button: MouseButton::Left,
+                pressed: true,
+                position: point,
+            },
+            area,
+            msgs,
+        );
+        button.event(
+            &Event::MouseInput {
+                button: MouseButton::Left,
+                pressed: false,
+                position: point,
+            },
+            area,
+            msgs,
+        );
+    }
+
+    fn press_enter(button: &mut Button, area: Rect, msgs: &mut MsgQueue) {
+        button.event(
+            &Event::Key {
+                key: Key::Named(NamedKey::Enter),
+                pressed: true,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            },
+            area,
+            msgs,
+        );
+    }
+
+    #[test]
+    fn disabled_blocks_click_and_key() {
+        let mut button = Button::new(Text::new("OK"))
+            .on_click(|| "clicked")
+            .disabled(true);
+        let area = button_area();
+        let mut msgs = MsgQueue::new();
+        click_button(&mut button, area, &mut msgs);
+        press_enter(&mut button, area, &mut msgs);
+        assert!(msgs.is_empty(), "禁用按钮不得产消息");
+    }
+
+    #[test]
+    fn loading_blocks_click_and_key() {
+        let mut button = Button::new(Text::new("OK"))
+            .on_click(|| "clicked")
+            .loading(true);
+        let area = button_area();
+        let mut msgs = MsgQueue::new();
+        click_button(&mut button, area, &mut msgs);
+        press_enter(&mut button, area, &mut msgs);
+        assert!(msgs.is_empty(), "加载按钮不得产消息");
+    }
+
+    #[test]
+    fn disabled_and_loading_are_not_focusable() {
+        assert!(!Button::new(Text::new("OK")).disabled(true).focusable());
+        assert!(!Button::new(Text::new("OK")).loading(true).focusable());
+        assert!(Button::new(Text::new("OK")).focusable());
+    }
+
+    #[test]
+    fn disabled_paints_background_and_scrim() {
+        let button = Button::new(Text::new("OK")).disabled(true);
+        let area = button_area();
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        button.paint(area, &mut rects, &mut texts);
+
+        let geometry = rects.instance_rects();
+        let colors = rects.instance_colors();
+        assert_eq!(geometry.len(), 2, "底色 + 遮罩");
+        assert_eq!(geometry[1], area);
+        assert!(
+            (colors[1][3] - state::DISABLED_SCRIM_ALPHA).abs() < 1e-5,
+            "遮罩 alpha 应为 {}",
+            state::DISABLED_SCRIM_ALPHA
+        );
+    }
+
+    #[test]
+    fn loading_paints_loading_icon_and_hides_child() {
+        let button = Button::new(Text::new("OK")).loading(true);
+        let area = button_area();
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        button.paint(area, &mut rects, &mut texts);
+
+        assert_eq!(rects.instance_rects().len(), 1, "只画底色");
+        assert_eq!(texts.len(), 1, "只画加载图标，不画子组件文本");
+        let icon = texts.instance_rects()[0];
+        assert!((icon.size.width - button.loading_icon_size).abs() < 0.01);
+    }
+
+    #[test]
+    fn loading_keeps_layout_size() {
+        let mut normal = Button::new(Text::new("保存"));
+        let mut loading = Button::new(Text::new("保存")).loading(true);
+        let mut texts = TextBatch::new();
+        let constraints = Constraints::loose(Size::new(400.0, 100.0));
+        let normal_size = normal.layout(constraints, &mut texts);
+        let loading_size = loading.layout(constraints, &mut texts);
+        assert_eq!(normal_size, loading_size, "loading 不得改变布局尺寸");
+    }
+
+    #[test]
+    fn bind_disabled_follows_state() {
+        struct State {
+            off: bool,
+        }
+        let mut button = Button::new(Text::new("OK")).bind_disabled(|s: &State| s.off);
+        button.sync(&State { off: true });
+        assert!(button.is_disabled());
+        button.sync(&State { off: false });
+        assert!(!button.is_disabled());
+    }
+
+    #[test]
+    fn bind_loading_follows_state() {
+        struct State {
+            busy: bool,
+        }
+        let mut button = Button::new(Text::new("OK")).bind_loading(|s: &State| s.busy);
+        button.sync(&State { busy: true });
+        assert!(button.is_loading());
+        button.sync(&State { busy: false });
+        assert!(!button.is_loading());
+    }
+
+    #[test]
+    fn blocked_state_clears_focus_and_hover() {
+        struct State {
+            off: bool,
+        }
+        let mut button = Button::new(Text::new("OK")).bind_disabled(|s: &State| s.off);
+        let area = button_area();
+        let mut msgs = MsgQueue::new();
+        button.event(&Event::FocusIn, area, &mut msgs);
+        button.event(&Event::CursorMoved(Point::new(10.0, 10.0)), area, &mut msgs);
+        assert!(button.is_focused());
+        assert!(button.hovered);
+
+        button.sync(&State { off: true });
+        assert!(!button.is_focused());
+        assert!(!button.hovered);
+        assert!(!button.pressed);
     }
 }
