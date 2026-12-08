@@ -20,7 +20,7 @@ use danqing::widget::{
 };
 use danqing::{
     App, AsyncJob, BackgroundConfig, Color, Crossfade, Easing, Event, GlobalHotkey, Key,
-    LightTheme, NamedKey, Point, Pulse, Rect, ScaleMode, Size, Theme, Tween, WindowAction,
+    LightTheme, NamedKey, Point, Pulse, Rect, ScaleMode, Shadow, Size, Theme, Tween, WindowAction,
     WindowEventSender,
 };
 /// 键盘移动方块的区域尺寸。
@@ -1072,6 +1072,76 @@ impl Widget for LayerDemo {
     }
 }
 
+/// 阴影三档演示 (以用代测, SPEC-surface): 三块浮卡剖面, 各铺 shadow_sm/md/lg。
+struct ShadowDemo {
+    shadows: [(Shadow, &'static str); 3],
+    text: Color,
+    panel: Color,
+}
+
+impl ShadowDemo {
+    fn new(t: &LightTheme) -> Self {
+        Self {
+            shadows: [
+                (t.shadow_sm(), "shadow_sm"),
+                (t.shadow_md(), "shadow_md"),
+                (t.shadow_lg(), "shadow_lg"),
+            ],
+            text: t.text_primary(),
+            panel: Color::rgba(1.0, 1.0, 1.0, 0.92),
+        }
+    }
+}
+
+impl Widget for ShadowDemo {
+    fn sync(&mut self, _state: &dyn std::any::Any) {}
+
+    fn layout(
+        &mut self,
+        constraints: danqing::Constraints,
+        _texts: &mut danqing::TextBatch,
+    ) -> Size {
+        Size::new(constraints.max().width, 140.0)
+    }
+
+    fn paint(&self, area: Rect, rects: &mut danqing::RectBatch, texts: &mut danqing::TextBatch) {
+        const PX: u16 = 14;
+        let card_w = 180.0;
+        let card_h = 72.0;
+        let gap = 56.0;
+        let total = card_w * 3.0 + gap * 2.0;
+        let x0 = area.origin.x + ((area.size.width - total) / 2.0).max(8.0);
+        for (i, (shadow, label)) in self.shadows.iter().enumerate() {
+            let x = x0 + i as f32 * (card_w + gap);
+            let y = area.origin.y + 28.0;
+            let card = Rect::from_xywh(x, y, card_w, card_h);
+            // 阴影先画、浮卡后画: 同层靠顺序遮叠, 只剩外缘晕。
+            rects.push_soft_shadow(card, 10.0, shadow.offset, shadow.blur_radius, shadow.color);
+            rects.push_rect(card, self.panel, 10.0);
+            let lw = texts.measure(label, PX);
+            texts.push_text(
+                label,
+                x + (card_w - lw) / 2.0,
+                y + (card_h - texts.line_height(f32::from(PX))) / 2.0 + texts.ascent(f32::from(PX)),
+                PX,
+                self.text,
+            );
+        }
+    }
+
+    fn event(&mut self, _event: &Event, _area: Rect, _msgs: &mut MsgQueue) -> EventResult {
+        EventResult::Ignored
+    }
+
+    fn children(&self) -> &[Node] {
+        &[]
+    }
+
+    fn children_mut(&mut self) -> &mut [Node] {
+        &mut []
+    }
+}
+
 /// 页面包装：Scrollable + Padding + 页标题 + 内容。
 fn page(t: &LightTheme, heading: &str, content: impl Widget + 'static) -> impl Widget + 'static {
     Scrollable::themed(
@@ -1202,6 +1272,11 @@ fn page_base(t: &LightTheme) -> impl Widget + 'static {
                 t,
                 "按钮 icon+文字（Button::icon）",
                 icon_text_button_card(t),
+            ))
+            .child(card(
+                t,
+                "阴影 surface（shadow_sm / md / lg）",
+                ShadowDemo::new(t),
             ))
             .child(card(t, "按钮与计数", counter_row(t)))
             .child(card(
