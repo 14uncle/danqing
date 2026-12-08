@@ -53,13 +53,21 @@ pub enum IconKind {
     Trash,
     /// 链接（链条）。
     Link,
+    /// 警告。
+    Warning,
+    /// 信息。
+    Info,
+    /// 对话 / 陪谈。
+    Chat,
+    /// 列表 / 台账。
+    List,
 }
 
 impl IconKind {
     /// 全部图标种类（测试、图标选择器、showcase 共用）。
     ///
     /// 新增变体时必须同步加入本表，否则遍历式测试会漏掉它。
-    pub const ALL: [IconKind; 21] = [
+    pub const ALL: [IconKind; 25] = [
         IconKind::Copy,
         IconKind::Retry,
         IconKind::More,
@@ -81,6 +89,10 @@ impl IconKind {
         IconKind::Calendar,
         IconKind::Trash,
         IconKind::Link,
+        IconKind::Warning,
+        IconKind::Info,
+        IconKind::Chat,
+        IconKind::List,
     ];
 }
 
@@ -705,6 +717,84 @@ pub fn paint_icon(rects: &mut RectBatch, kind: IconKind, area: Rect, color: Colo
                 );
             }
         }
+        IconKind::Warning => {
+            let t = stroke_width(s);
+            let top = Point::new(cx, cy - s * 0.30);
+            let bl = Point::new(cx - s * 0.32, cy + s * 0.26);
+            let br = Point::new(cx + s * 0.32, cy + s * 0.26);
+            push_diagonal(rects, top, bl, t, color);
+            push_diagonal(rects, bl, br, t, color);
+            push_diagonal(rects, br, top, t, color);
+            // 感叹号。
+            rects.push_rect(
+                Rect::from_xywh(cx - t * 0.5, cy - s * 0.10, t, s * 0.20),
+                color,
+                t * 0.5,
+            );
+            let dot = t * 1.1;
+            rects.push_rect(
+                Rect::from_xywh(cx - dot * 0.5, cy + s * 0.16, dot, dot),
+                color,
+                dot * 0.5,
+            );
+        }
+        IconKind::Info => {
+            let t = stroke_width(s);
+            let ring = s * 0.62;
+            rects.push_rounded_border(
+                Rect::from_xywh(cx - ring * 0.5, cy - ring * 0.5, ring, ring),
+                color,
+                ring * 0.5,
+                t,
+            );
+            // i：上方点 + 下方竖杆。
+            let dot = t * 1.1;
+            rects.push_rect(
+                Rect::from_xywh(cx - dot * 0.5, cy - s * 0.17, dot, dot),
+                color,
+                dot * 0.5,
+            );
+            rects.push_rect(
+                Rect::from_xywh(cx - t * 0.5, cy - s * 0.04, t, s * 0.22),
+                color,
+                t * 0.5,
+            );
+        }
+        IconKind::Chat => {
+            let t = stroke_width(s);
+            let w = s * 0.60;
+            let h = s * 0.44;
+            let x = cx - w * 0.5;
+            let y = cy - s * 0.26;
+            rects.push_rounded_border(
+                Rect::from_xywh(x, y, w, h),
+                color,
+                s * 0.12,
+                t,
+            );
+            // 左下尾巴（三角形描边，底边与气泡底边重合）。
+            let a = Point::new(cx - s * 0.22, y + h);
+            let b = Point::new(cx - s * 0.30, cy + s * 0.32);
+            let c = Point::new(cx - s * 0.06, y + h);
+            push_diagonal(rects, a, b, t, color);
+            push_diagonal(rects, b, c, t, color);
+        }
+        IconKind::List => {
+            let t = stroke_width(s);
+            let dot = t * 1.1;
+            for y in [cy - s * 0.18, cy, cy + s * 0.18] {
+                rects.push_rect(
+                    Rect::from_xywh(cx - s * 0.26 - dot * 0.5, y - dot * 0.5, dot, dot),
+                    color,
+                    dot * 0.5,
+                );
+                rects.push_rect(
+                    Rect::from_xywh(cx - s * 0.14, y - t * 0.5, s * 0.40, t),
+                    color,
+                    t * 0.5,
+                );
+            }
+        }
     }
 }
 
@@ -862,6 +952,25 @@ mod tests {
     fn zero_size_paints_nothing() {
         let rects = paint_at(IconKind::Check, 0.0, Color::BLACK);
         assert!(rects.is_empty(), "0 尺寸不应产出图元");
+    }
+
+    #[test]
+    fn status_communication_group_is_in_all_and_paints() {
+        let kinds = [
+            IconKind::Warning,
+            IconKind::Info,
+            IconKind::Chat,
+            IconKind::List,
+        ];
+        for kind in kinds {
+            assert!(IconKind::ALL.contains(&kind), "{kind:?} 未进 IconKind::ALL");
+            for size in SIZES {
+                assert!(
+                    !paint_at(kind, size, Color::BLACK).is_empty(),
+                    "{kind:?} @ {size}px 未绘制任何图元"
+                );
+            }
+        }
     }
 
     #[test]

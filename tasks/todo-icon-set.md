@@ -146,11 +146,11 @@ Source spec: `docs/specs/SPEC-icon-set.md` · Plan: `tasks/plan-icon-set.md`
 **Description：** 新增 `Warning`、`Info`、`Chat`、`List`：enum + `paint_icon` + `ALL`。
 
 **Acceptance：**
-- [ ] 4 种全部进 enum、`paint_icon`、`ALL`
-- [ ] 每种在 12/16/24/32px 画得出、不越界、颜色不串
-- [ ] `Warning` 三角描边闭合、感叹号不触边
+- [x] 4 种全部进 enum、`paint_icon`、`ALL`
+- [x] 每种在 12/16/24/32px 画得出、不越界、颜色不串
+- [x] `Warning` 三角描边闭合、感叹号不触边
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-08；`status_communication_group_is_in_all_and_paints` + 遍历式几何/颜色测试）
 **Verification：** `cargo test --lib icon`
 **Dependencies：** T4
 **Files：** `src/widget/base/icon.rs`
