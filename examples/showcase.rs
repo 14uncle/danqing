@@ -553,7 +553,7 @@ fn counter_row(t: &LightTheme) -> impl Widget + 'static {
                 t,
                 Text::new("点击 +1")
                     .font_size(t.font_size_body())
-                    .color(Color::WHITE),
+                    .color(t.on_accent()),
             )
             .on_click(|| Msg::Increment),
         )
@@ -1129,14 +1129,20 @@ fn icon_gallery_card(t: &LightTheme) -> impl Widget + 'static {
 
 /// 交互状态：正常 / 禁用 / 加载 的 Button 与 IconButton，禁用页签的 Tabs。
 fn interaction_states_card(t: &LightTheme) -> impl Widget + 'static {
+    // accent 底按钮的文字取 on_accent（白优先、过不了 AA 退页面墨）。
+    let label = |text: &'static str| {
+        Text::new(text)
+            .font_size(t.font_size_body())
+            .color(t.on_accent())
+    };
     Column::new()
         .gap(t.spacing_md())
         .child(
             Row::new()
                 .gap(t.spacing_sm())
-                .child(Button::themed(t, Text::new("正常")))
-                .child(Button::themed(t, Text::new("禁用")).disabled(true))
-                .child(Button::themed(t, Text::new("加载")).loading(true)),
+                .child(Button::themed(t, label("正常")))
+                .child(Button::themed(t, label("禁用")).disabled(true))
+                .child(Button::themed(t, label("加载")).loading(true)),
         )
         .child(
             Row::new()
@@ -1219,7 +1225,7 @@ impl ImageDemo {
                     &t,
                     Text::new("打开图片")
                         .font_size(t.font_size_body())
-                        .color(Color::WHITE),
+                        .color(t.on_accent()),
                 )
                 .on_click(|| Msg::OpenImage),
             )
@@ -1358,7 +1364,7 @@ fn audio_card(t: &LightTheme) -> impl Widget + 'static {
         t,
         Text::new("播放测试音 (440Hz × 2s)")
             .font_size(t.font_size_body())
-            .color(Color::WHITE),
+            .color(t.on_accent()),
     )
     .on_click(|| Msg::PlayTestTone)
 }
@@ -1369,7 +1375,7 @@ fn anim_card(t: &LightTheme) -> impl Widget + 'static {
     let label = |text: &'static str| {
         Text::new(text)
             .font_size(t.font_size_body())
-            .color(Color::WHITE)
+            .color(t.on_accent())
     };
     let readout = |f: fn(&Showcase) -> String| {
         Text::bind(move |s: &Showcase| f(s))
@@ -1418,7 +1424,7 @@ fn job_card(t: &LightTheme) -> impl Widget + 'static {
     let label = |text: &'static str| {
         Text::new(text)
             .font_size(t.font_size_body())
-            .color(Color::WHITE)
+            .color(t.on_accent())
     };
     Column::new()
         .gap(t.spacing_sm())
@@ -1446,7 +1452,7 @@ fn drag_drop_card(t: &LightTheme) -> impl Widget + 'static {
     let label = |text: &'static str| {
         Text::new(text)
             .font_size(t.font_size_body())
-            .color(Color::WHITE)
+            .color(t.on_accent())
     };
     Column::new()
         .gap(t.spacing_sm())
@@ -1492,7 +1498,7 @@ fn overlay_card(t: &LightTheme) -> impl Widget + 'static {
                 t,
                 Text::new("打开模态浮层")
                     .font_size(t.font_size_body())
-                    .color(Color::WHITE),
+                    .color(t.on_accent()),
             )
             .id("overlay-demo-open")
             .on_click(|| Msg::OverlayDemoOpen),
@@ -1604,7 +1610,7 @@ fn tod_card(t: &LightTheme) -> impl Widget + 'static {
             t,
             Text::new(label)
                 .font_size(t.font_size_body())
-                .color(Color::WHITE),
+                .color(t.on_accent()),
         )
         .on_click(move || Msg::SetTod(hour))
     };
@@ -1631,7 +1637,7 @@ fn tod_card(t: &LightTheme) -> impl Widget + 'static {
                 t,
                 Text::new("萤火虫")
                     .font_size(t.font_size_body())
-                    .color(Color::WHITE),
+                    .color(t.on_accent()),
             )
             .on_click(|| Msg::DemoFirefly),
         )
@@ -1640,7 +1646,7 @@ fn tod_card(t: &LightTheme) -> impl Widget + 'static {
                 t,
                 Text::new("闪电")
                     .font_size(t.font_size_body())
-                    .color(Color::WHITE),
+                    .color(t.on_accent()),
             )
             .on_click(|| Msg::DemoFlash),
         )
@@ -1865,7 +1871,7 @@ fn accent_wash(t: &LightTheme, alpha: f32) -> Color {
     Color::rgba(a.r, a.g, a.b, alpha)
 }
 
-/// 侧边栏：分类导航;未选中项 ghost (透明底 + 深色字),选中项实心 accent + 白字 + 左缘竖条。
+/// 侧边栏：分类导航;未选中项 ghost (透明底 + 深色字),选中项实心 accent + on_accent 前景 + 左缘竖条。
 fn sidebar(t: &LightTheme) -> impl Widget + 'static {
     let mut col = Column::new().gap(t.spacing_sm()).cross_stretch();
     for (i, name) in CATEGORIES.iter().enumerate() {
@@ -1874,6 +1880,7 @@ fn sidebar(t: &LightTheme) -> impl Widget + 'static {
         let strong = accent_strong(t);
         let hover_bg = accent_wash(t, 0.12);
         let idle_text = t.text_primary();
+        let on_accent_text = t.on_accent();
         let marker = t.surface();
         col = col.child(NavItem::new(
             i,
@@ -1884,7 +1891,7 @@ fn sidebar(t: &LightTheme) -> impl Widget + 'static {
                     .font_size(t.font_size_body())
                     .bind_color(move |s: &Showcase| {
                         if s.selected == i {
-                            Color::WHITE
+                            on_accent_text
                         } else {
                             idle_text
                         }
