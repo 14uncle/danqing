@@ -133,13 +133,33 @@ Source spec: `docs/specs/SPEC-interaction-states-2026-12-08.md` · Plan: `tasks/
 **Description：** `cargo fmt --check` + `cargo clippy -- -D warnings` + `cargo test --lib --tests`；执行 review 与 code-simplify；把 spec 成功判据 8 条逐条对应；spec 标 `implemented`，todo 收口。
 
 **Acceptance：**
-- [ ] 三件套全绿
-- [ ] review 无未决 Critical / Required
-- [ ] spec 判据 8 条逐条有归属
-- [ ] spec / todo 回填
-- [ ] 用户人工验收（showcase 四种状态）
+- [x] 三件套全绿（`cargo fmt --check` / `cargo clippy -- -D warnings` / `cargo test --lib --tests`：914 lib + 各集成套件全过）
+- [x] review 无未决 Critical / Required（清理：`paint_loading` 删掉未用的 `rects` 参数）
+- [x] spec 判据 8 条逐条有归属（下表）
+- [x] spec / todo 回填
+- [ ] 用户人工验收（showcase 四种状态；截图 `target/tmp/showcase-interaction.png`）
 
-**状态：** 未开始
+**状态：** ✅ 机器侧完成（2026-12-08），待用户视觉确认
+
+**成功判据 → 归属：**
+
+| # | 判据 | 归属 |
+|---|---|---|
+| 1 | Button / IconButton 的 disabled/loading + `bind_*` | `button` 9 测 + `icon_button` 7 测 |
+| 2 | blocked 不产消息、不进焦点链 | `disabled_blocks_click_and_key` / `loading_blocks_click_and_key` / `*_are_not_focusable` |
+| 3 | loading 布局稳定 + 脉冲图标；disabled 压淡 | `loading_keeps_layout_size` / `loading_paints_loading_icon` / `disabled_paints_background_and_scrim` + 截图 |
+| 4 | Tabs 禁用页签 | `disabled_tab_click_does_not_change_active` / `disabled_tab_does_not_enter_hover` / `disabled_tab_paints_muted_label` / `bind_disabled_mask_follows_state` |
+| 5 | hover/pressed/focus 抑制 | blocked 分支清状态 + `blocked_state_clears_focus_and_hover` |
+| 6 | 共享 `state.rs` 复用 | Button / IconButton / Tabs 同一套 `disabled_color` / `loading_alpha` / `paint_loading` |
+| 7 | showcase 四种状态 | `examples/showcase.rs` + 实机截图 |
+| 8 | 三件套全绿 | 本次 T6 收口命令 |
+
+**Review 备注（FYI）：**
+- `Button` 禁用遮罩在 `themed` 时取 `theme.background()`；运行时切主题的产品需 `.bind_disabled_scrim`。
+- `Button` loading 图标默认白；ghost 按钮用 `.loading_color` 覆盖。
+- Adaptive 模式下降帧时脉冲可能变慢；v1 接受，未加 animation-request。
+- `Tabs` 禁用 mask 上限 64；超出忽略。
+- 无未决 Critical / Required。
 **Verification：** 上述命令 + review
 **Dependencies：** T5
 **Files：** `docs/specs/SPEC-interaction-states-2026-12-08.md`、`tasks/todo-interaction-states.md`

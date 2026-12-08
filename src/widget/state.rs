@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use crate::render::{RectBatch, TextBatch};
+use crate::render::TextBatch;
 use crate::widget::base::{IconKind, MASK_SIZE};
 use crate::{Color, Rect, Theme};
 
@@ -37,14 +37,7 @@ pub(crate) fn loading_alpha(elapsed: Duration) -> f32 {
 }
 
 /// 在矩形中心绘制脉冲 Loading 图标。
-pub(crate) fn paint_loading(
-    _rects: &mut RectBatch,
-    texts: &mut TextBatch,
-    area: Rect,
-    px: f32,
-    color: Color,
-    alpha: f32,
-) {
+pub(crate) fn paint_loading(texts: &mut TextBatch, area: Rect, px: f32, color: Color, alpha: f32) {
     let side = px.min(area.size.width).min(area.size.height).max(0.0);
     if side <= 0.0 {
         return;
@@ -108,14 +101,7 @@ mod tests {
     fn paint_loading_pushes_one_centered_icon_instance() {
         let mut texts = TextBatch::new();
         let area = Rect::from_xywh(0.0, 0.0, 40.0, 40.0);
-        paint_loading(
-            &mut RectBatch::new(),
-            &mut texts,
-            area,
-            16.0,
-            Color::WHITE,
-            0.5,
-        );
+        paint_loading(&mut texts, area, 16.0, Color::WHITE, 0.5);
         assert_eq!(texts.len(), 1);
         assert_eq!(
             texts.instance_rects()[0],

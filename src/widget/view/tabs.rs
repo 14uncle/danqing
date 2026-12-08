@@ -1359,10 +1359,7 @@ mod tests {
 
     #[test]
     fn disabled_tab_paints_muted_label() {
-        let mut tabs = Tabs::default()
-            .tab("a")
-            .tab("b")
-            .disabled_tab(1);
+        let mut tabs = Tabs::default().tab("a").tab("b").disabled_tab(1);
         let (_, _, texts) = paint_tabs(&mut tabs);
         let colors = texts.instance_colors();
         assert_eq!(colors.len(), 2, "纯页签条应只有两个标签实例");

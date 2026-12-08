@@ -11,8 +11,8 @@ use std::any::Any;
 use super::icon::{IconKind, MASK_SIZE};
 use crate::event::{Event, Key, NamedKey};
 use crate::render::{RectBatch, TextBatch};
-use crate::widget::{EventResult, Widget};
 use crate::widget::state;
+use crate::widget::{EventResult, Widget};
 use crate::{Color, Constraints, Point, Rect, Size, Theme};
 
 /// 颜色绑定闭包：从类型擦除的应用状态产出颜色。
@@ -372,14 +372,7 @@ impl Widget for IconButton {
                 state::disabled_color(self.icon_color),
             );
         } else if self.loading {
-            state::paint_loading(
-                rects,
-                texts,
-                area,
-                icon_side,
-                self.icon_color,
-                self.loading_alpha,
-            );
+            state::paint_loading(texts, area, icon_side, self.icon_color, self.loading_alpha);
         } else {
             let scale = if self.pressed { 0.7 } else { 1.0 };
             let icon_color = Color::rgba(

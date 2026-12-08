@@ -1,6 +1,6 @@
 # Spec: 交互状态（禁用 / 加载）— V1
 
-Status: **approved**（2026-12-08 用户「go」；Q1–Q4 按推荐值定案：脉冲 `IconKind::Loading` / Button 背景遮罩 @0.55 / Tabs `u64` mask / Button loading 颜色默认白可覆盖；批准后走 plan → build）
+Status: **implemented**（2026-12-08 用户「go」批准；T1–T6 已落地：Button/IconButton disabled+loading、Tabs 禁用页签、共享 `state.rs`；待用户最终视觉确认）
 所属能力地图：`docs/specs/capability-map.md` → module `interaction-states`
 依据：能力地图批准（2026-12-08）+ 用户选择本模块；农场「交互反馈硬规则」——可交互元素必须有可见反馈，disabled / loading 是当前缺口。
 纪律：本 spec 只覆盖 `interaction-states` 模块；不扩到表单控件 / 未建控件。
@@ -54,7 +54,6 @@ pub(crate) fn loading_alpha(elapsed: Duration) -> f32;
 
 /// 在矩形中心绘制脉冲 Loading 图标（复用 IconKind::Loading 掩码）。
 pub(crate) fn paint_loading(
-    rects: &mut RectBatch,
     texts: &mut TextBatch,
     area: Rect,
     px: f32,
@@ -159,7 +158,7 @@ fn paint(&self, area: Rect, rects: &mut RectBatch, texts: &mut TextBatch) {
     }
     if self.loading {
         state::paint_loading(
-            rects, texts, area, self.loading_icon_size,
+            texts, area, self.loading_icon_size,
             self.loading_color, self.loading_alpha,
         );
         return;
