@@ -14,6 +14,6 @@ pub use highlight::{TokenClass, TokenSpan, highlight};
 pub use html::markdown_to_html;
 pub use parse::{Align, Block, Document, Inline, ListItem, parse_markdown};
 pub use render::{
-    BlockKind, CODE_TEXT_PAD_X, Metrics, RenderBlock, RenderDoc, RenderLine, RenderSpan, TextStyle,
-    render_markdown,
+    BlockKind, CODE_HEADER_H, CODE_PAD_Y, CODE_TEXT_PAD_X, Metrics, RenderBlock, RenderDoc,
+    RenderLine, RenderSpan, TextStyle, render_markdown,
 };

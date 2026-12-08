@@ -411,7 +411,7 @@ mod tests {
         msg.message = WM_KEYDOWN;
         assert!(!is_rearm_timer(&msg, 7), "非 WM_TIMER 不得命中");
         msg.message = WM_TIMER;
-        msg.hwnd = 1 as *mut core::ffi::c_void;
+        msg.hwnd = std::ptr::dangling_mut::<core::ffi::c_void>();
         assert!(!is_rearm_timer(&msg, 7), "窗口定时器不得误判为线程定时器");
     }
 

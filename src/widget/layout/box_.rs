@@ -232,13 +232,33 @@ impl Widget for Box {
         // 填充与描边共用同一份像素对齐几何: 轮廓精确重合 (贴合),
         // 且细描边落在完整像素行上满强度渲染; 子组件随表面对齐。
         let surface = area.snap_to_pixels();
-        rects.push_rect(surface, self.effective_color(), self.radius);
+        match self.border_color {
+            // 边框 = 外环填充 + 内填充（2026-12-08 条 1）：旧实现沿圆弧摆
+            // 小方点，1px 线在圆角处留缝、露出底色；双圆角填充让内外轮廓
+            // 共用同一 SDF，四个角完全贴合。
+            Some(border) => {
+                let bold = self.border_width.clamp(0.0, surface.size.width * 0.5);
+                let bold = bold.min(surface.size.height * 0.5);
+                rects.push_rect(surface, border, self.radius);
+                let inner_w = (surface.size.width - bold * 2.0).max(0.0);
+                let inner_h = (surface.size.height - bold * 2.0).max(0.0);
+                if inner_w > 0.0 && inner_h > 0.0 {
+                    rects.push_rect(
+                        Rect::from_xywh(
+                            surface.origin.x + bold,
+                            surface.origin.y + bold,
+                            inner_w,
+                            inner_h,
+                        ),
+                        self.effective_color(),
+                        (self.radius - bold).max(0.0),
+                    );
+                }
+            }
+            None => rects.push_rect(surface, self.effective_color(), self.radius),
+        }
         if let Some(child) = &self.child {
             child.paint(surface, rects, texts);
-        }
-        // 边框内缩在填充轮廓之内 (外缘与填充边缘重合),最后画避免被子组件盖住。
-        if let Some(border) = self.border_color {
-            rects.push_rounded_border(surface, border, self.radius, self.border_width);
         }
     }
 
@@ -438,6 +458,8 @@ mod tests {
         // 填充与描边必须共用同一份像素对齐几何: 分数坐标下两者轮廓精确重合
         // (描边不外露填充底色——卡片边框不贴合回归), 且描边落在完整像素行上
         // (输入框底边发虚回归)。
+        // 2026-12-08 条 1: 描边改为「外环填充 + 内填充」双圆角填充, 四个圆角
+        // 与卡面共用 SDF, 角上不再漏底色; 实例数固定为 2。
         let theme = LightTheme;
         let box_ = Box::themed(&theme);
         let area = Rect::from_xywh(208.3, 127.553, 400.0, 65.9);
@@ -446,10 +468,16 @@ mod tests {
         let mut texts = TextBatch::new();
         box_.paint(area, &mut rects, &mut texts);
         let instances = rects.instance_rects();
-        assert!(instances.len() > 4, "填充 + 四边描边: {instances:?}");
-        // 第一个实例是填充, 必须与对齐矩形完全一致。
-        assert_eq!(instances[0], snapped, "填充应绘制在对齐后的矩形上");
-        // 所有实例 (填充 + 描边) 不得越出对齐矩形, 且四边均有实例贴边。
+        assert_eq!(instances.len(), 2, "外环填充 + 内填充: {instances:?}");
+        // 外环与对齐矩形完全一致; 内填充按边框粗细内缩。
+        assert_eq!(instances[0], snapped, "外环应绘制在对齐后的矩形上");
+        let w = box_.border_width;
+        let inner = instances[1];
+        assert!((inner.origin.x - (snapped.origin.x + w)).abs() < 1e-4);
+        assert!((inner.origin.y - (snapped.origin.y + w)).abs() < 1e-4);
+        assert!((inner.size.width - (snapped.size.width - 2.0 * w)).abs() < 1e-4);
+        assert!((inner.size.height - (snapped.size.height - 2.0 * w)).abs() < 1e-4);
+        // 所有实例不得越出对齐矩形。
         let eps = 1e-4;
         let (sx0, sy0) = (snapped.origin.x, snapped.origin.y);
         let (sx1, sy1) = (sx0 + snapped.size.width, sy0 + snapped.size.height);
@@ -462,14 +490,5 @@ mod tests {
                 "实例不得越出对齐矩形: {r:?}"
             );
         }
-        let touches = |pred: &dyn Fn(&Rect) -> bool| instances.iter().any(pred);
-        assert!(touches(&|r: &Rect| (r.origin.y - sy0).abs() < eps));
-        assert!(touches(&|r: &Rect| (r.origin.y + r.size.height - sy1)
-            .abs()
-            < eps));
-        assert!(touches(&|r: &Rect| (r.origin.x - sx0).abs() < eps));
-        assert!(touches(
-            &|r: &Rect| (r.origin.x + r.size.width - sx1).abs() < eps
-        ));
     }
 }

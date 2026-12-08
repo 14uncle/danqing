@@ -28,6 +28,7 @@ use winit::{
 };
 
 use crate::app::{AnimationCtx, App};
+use crate::clipboard::ClipSource;
 use crate::event::{CursorIcon, Event, ImeEvent, Key, NamedKey, WindowAction};
 use crate::render::{Context, ImageBatch, RectBatch, TextBatch};
 use crate::widget::{
@@ -546,7 +547,7 @@ impl<A: App> Handler<'_, A> {
                     &mut self.msgs,
                 ) == crate::widget::EventResult::Consumed;
                 if consumed {
-                    if let Some(text) = self.get_clipboard() {
+                    if let Some(text) = self.get_clipboard().filter(|t| !t.is_empty()) {
                         event_at_path(
                             &mut self.tree,
                             &path,
@@ -554,6 +555,22 @@ impl<A: App> Handler<'_, A> {
                             self.root_area,
                             &mut self.msgs,
                         );
+                        return;
+                    }
+                    // 2026-12-08：剪贴板无文本 → 文件列表优先（资源管理器
+                    // 复制文件），其次图片；经 App 钩子交给产品决定落盘/挂载。
+                    if let Ok(mut src) = crate::clipboard::SystemClipSource::new() {
+                        if let Some(paths) = src.files()
+                            && let Some(msg) = self.app.clipboard_files(paths)
+                        {
+                            self.msgs.push(Box::new(msg));
+                            return;
+                        }
+                        if let Some(image) = src.image()
+                            && let Some(msg) = self.app.clipboard_image(image)
+                        {
+                            self.msgs.push(Box::new(msg));
+                        }
                     }
                 }
             }

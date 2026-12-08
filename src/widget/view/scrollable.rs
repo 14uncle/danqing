@@ -8,7 +8,7 @@
 
 use std::cell::Cell;
 
-use crate::event::Event;
+use crate::event::{Event, MouseButton};
 use crate::render::{RectBatch, TextBatch};
 use crate::widget::{EventResult, MsgQueue, Node, Widget};
 use crate::{Color, Constraints, LightTheme, Point, Rect, Size, Theme};
@@ -51,6 +51,10 @@ type ThemeBinding = Box<dyn Fn(&dyn std::any::Any) -> ScrollableColors>;
 struct ScrollableColors {
     track_color: Color,
     thumb_color: Color,
+    outline_bg: Color,
+    outline_hover_bg: Color,
+    outline_text: Color,
+    outline_accent: Color,
 }
 
 impl ScrollableColors {
@@ -59,6 +63,10 @@ impl ScrollableColors {
         Self {
             track_color: theme.divider(),
             thumb_color: theme.text_secondary(),
+            outline_bg: theme.surface(),
+            outline_hover_bg: theme.surface_variant(),
+            outline_text: theme.text_secondary(),
+            outline_accent: theme.accent(),
         }
     }
 }
@@ -99,6 +107,25 @@ pub struct Scrollable {
     /// 滚动条 hover 态（交互反馈硬规则：可悬停元素必须有可见反馈）——
     /// 悬停在滚动条条带内时滑块加深、轨道加宽。
     scrollbar_hover: Cell<bool>,
+    /// 滑块拖动中（按下滑块/轨道后跟随指针，2026-12-08 条 4）。
+    dragging_thumb: bool,
+    /// 拖动轴：true = 垂直，false = 水平。
+    drag_vertical: bool,
+    /// 按下点相对滑块起点的偏移（拖动跟随，避免滑块跳到指针下）。
+    drag_grab: f32,
+    /// 右侧大纲开关（条 9，产品侧 `.outline()` 打开）。
+    outline: bool,
+    /// 大纲条目字号。
+    outline_px: u16,
+    /// 大纲面板圆角。
+    outline_radius: f32,
+    /// 大纲面板底色 / 悬停条底色 / 文字色 / 当前条目强调色。
+    outline_bg: Color,
+    outline_hover_bg: Color,
+    outline_text: Color,
+    outline_accent: Color,
+    /// 悬停的大纲条目下标。
+    outline_hover: Cell<Option<usize>>,
 }
 
 impl Scrollable {
@@ -130,6 +157,17 @@ impl Scrollable {
             follow_pending: false,
             follow_pinned: true,
             scrollbar_hover: Cell::new(false),
+            dragging_thumb: false,
+            drag_vertical: true,
+            drag_grab: 0.0,
+            outline: false,
+            outline_px: theme.font_size_small(),
+            outline_radius: theme.radius_md(),
+            outline_bg: colors.outline_bg,
+            outline_hover_bg: colors.outline_hover_bg,
+            outline_text: colors.outline_text,
+            outline_accent: colors.outline_accent,
+            outline_hover: Cell::new(None),
         }
     }
 
@@ -165,6 +203,16 @@ impl Scrollable {
                 .downcast_ref::<S>()
                 .expect("Scrollable 跟随底部绑定的状态类型不匹配"))
         }));
+        self
+    }
+
+    /// 开启右侧大纲导航（2026-12-08 条 9）。
+    ///
+    /// 子组件经 [`Widget::anchors`] 给出条目（如 Markdown 标题）；内容有
+    /// ≥2 个锚点且超出视口时，右缘浮动绘制条目列表：常态次级色、悬停与
+    /// 当前条目 accent 高亮，点击滚动定位。特性落在框架，产品只开关本方法。
+    pub fn outline(mut self) -> Self {
+        self.outline = true;
         self
     }
 
@@ -253,18 +301,6 @@ impl Scrollable {
         )
     }
 
-    fn child_constraints(&self) -> Constraints {
-        match self.axis {
-            ScrollAxis::Vertical => {
-                Constraints::loose(Size::new(self.viewport_size.width, MAX_CONTENT_SIZE))
-            }
-            ScrollAxis::Horizontal => {
-                Constraints::loose(Size::new(MAX_CONTENT_SIZE, self.viewport_size.height))
-            }
-            ScrollAxis::Both => Constraints::loose(Size::new(MAX_CONTENT_SIZE, MAX_CONTENT_SIZE)),
-        }
-    }
-
     fn handle_wheel(&mut self, delta: (f32, f32)) {
         match self.axis {
             ScrollAxis::Vertical => {
@@ -316,6 +352,225 @@ impl Scrollable {
         let w = self.track_width;
         self.v_track(area, w).is_some_and(|r| r.contains(p))
             || self.h_track(area, w).is_some_and(|r| r.contains(p))
+    }
+
+    /// 垂直滑块矩形（绘制 / hover / 拖动 / 点击共用同一几何）。
+    fn v_thumb_rect(&self, area: Rect) -> Option<Rect> {
+        let track = self.v_track(area, self.track_width)?;
+        let ratio = self.viewport_size.height / self.child_size.height;
+        let h = (self.viewport_size.height * ratio).max(self.track_width);
+        let travel = (self.viewport_size.height - h).max(0.0);
+        let max_off = self.max_offset().y;
+        let top = if max_off > 0.0 {
+            (self.scroll_offset.y / max_off).clamp(0.0, 1.0) * travel
+        } else {
+            0.0
+        };
+        Some(Rect::from_xywh(
+            track.origin.x,
+            area.origin.y + top,
+            track.size.width,
+            h,
+        ))
+    }
+
+    /// 水平滑块矩形。
+    fn h_thumb_rect(&self, area: Rect) -> Option<Rect> {
+        let track = self.h_track(area, self.track_width)?;
+        let ratio = self.viewport_size.width / self.child_size.width;
+        let w = (self.viewport_size.width * ratio).max(self.track_width);
+        let travel = (self.viewport_size.width - w).max(0.0);
+        let max_off = self.max_offset().x;
+        let left = if max_off > 0.0 {
+            (self.scroll_offset.x / max_off).clamp(0.0, 1.0) * travel
+        } else {
+            0.0
+        };
+        Some(Rect::from_xywh(
+            area.origin.x + left,
+            track.origin.y,
+            w,
+            track.size.height,
+        ))
+    }
+
+    /// 大纲面板几何：(面板矩形, 显示条目数)。未开启 / 锚点不足 / 内容
+    /// 未超视口 / 视口过窄 → None。
+    fn outline_geometry(&self, area: Rect) -> Option<(Rect, usize)> {
+        if !self.outline {
+            return None;
+        }
+        if self.child_size.height <= self.viewport_size.height + 1.0 {
+            return None;
+        }
+        let n = self.child.anchors().len();
+        if n < 2 {
+            return None;
+        }
+        let row_h = self.outline_row_h();
+        let panel_w = (area.size.width * 0.30).clamp(150.0, 260.0);
+        if area.size.width < panel_w + 160.0 {
+            return None;
+        }
+        let max_rows = (((area.size.height - 24.0) / row_h).floor() as usize).max(1);
+        let rows = n.min(max_rows);
+        let panel_h = rows as f32 * row_h + 20.0;
+        let x = area.origin.x + area.size.width - self.track_width - 14.0 - panel_w;
+        let y = area.origin.y + 12.0 + ((area.size.height - 24.0 - panel_h) * 0.5).max(0.0);
+        Some((Rect::from_xywh(x, y, panel_w, panel_h), rows))
+    }
+
+    fn outline_row_h(&self) -> f32 {
+        f32::from(self.outline_px) + 12.0
+    }
+
+    /// 大纲条目命中（面板内第几条）。
+    fn outline_entry_at(&self, area: Rect, p: Point) -> Option<usize> {
+        let (panel, rows) = self.outline_geometry(area)?;
+        if !panel.contains(p) {
+            return None;
+        }
+        let idx = ((p.y - panel.origin.y - 10.0) / self.outline_row_h()).floor();
+        if idx < 0.0 {
+            return None;
+        }
+        let idx = idx as usize;
+        (idx < rows).then_some(idx)
+    }
+
+    /// 指针按下：滚动条（含轨道点击）与大纲优先于子件。
+    fn begin_pointer(&mut self, area: Rect, p: Point) -> Option<EventResult> {
+        if !area.contains(p) {
+            return None;
+        }
+        if let Some(track) = self.v_track(area, self.track_width)
+            && track.contains(p)
+        {
+            let thumb = self.v_thumb_rect(area).unwrap_or(track);
+            self.drag_vertical = true;
+            self.dragging_thumb = true;
+            if thumb.contains(p) {
+                self.drag_grab = p.y - thumb.origin.y;
+            } else {
+                // 轨道点击：滑块中心跳到指针，随后可继续拖。
+                self.drag_grab = thumb.size.height * 0.5;
+                self.drag_to(area, p);
+            }
+            return Some(EventResult::Consumed);
+        }
+        if let Some(track) = self.h_track(area, self.track_width)
+            && track.contains(p)
+        {
+            let thumb = self.h_thumb_rect(area).unwrap_or(track);
+            self.drag_vertical = false;
+            self.dragging_thumb = true;
+            if thumb.contains(p) {
+                self.drag_grab = p.x - thumb.origin.x;
+            } else {
+                self.drag_grab = thumb.size.width * 0.5;
+                self.drag_to(area, p);
+            }
+            return Some(EventResult::Consumed);
+        }
+        if let Some(idx) = self.outline_entry_at(area, p) {
+            let anchors = self.child.anchors();
+            if let Some((_, y)) = anchors.get(idx) {
+                self.scroll_offset.y = y.clamp(0.0, self.max_offset().y);
+                self.follow_pinned = false;
+                self.clamp_offset();
+            }
+            return Some(EventResult::Consumed);
+        }
+        None
+    }
+
+    /// 拖动滑块：指针位置 → 滚动偏移（贴底即重新钉上）。
+    fn drag_to(&mut self, area: Rect, p: Point) {
+        if self.drag_vertical {
+            if self.v_track(area, self.track_width).is_none() {
+                return;
+            }
+            let ratio = self.viewport_size.height / self.child_size.height;
+            let thumb_h = (self.viewport_size.height * ratio).max(self.track_width);
+            let travel = (self.viewport_size.height - thumb_h).max(0.0);
+            if travel <= 0.0 {
+                return;
+            }
+            let top = (p.y - area.origin.y - self.drag_grab).clamp(0.0, travel);
+            self.scroll_offset.y = (top / travel) * self.max_offset().y;
+        } else {
+            if self.h_track(area, self.track_width).is_none() {
+                return;
+            }
+            let ratio = self.viewport_size.width / self.child_size.width;
+            let thumb_w = (self.viewport_size.width * ratio).max(self.track_width);
+            let travel = (self.viewport_size.width - thumb_w).max(0.0);
+            if travel <= 0.0 {
+                return;
+            }
+            let left = (p.x - area.origin.x - self.drag_grab).clamp(0.0, travel);
+            self.scroll_offset.x = (left / travel) * self.max_offset().x;
+        }
+        self.clamp_offset();
+        self.follow_pinned = self.scroll_offset.y >= self.max_offset().y - 0.5;
+    }
+
+    /// 大纲面板绘制（覆盖在内容与滚动条之上，右侧浮动）。
+    fn draw_outline(&self, area: Rect, rects: &mut RectBatch, texts: &mut TextBatch) {
+        let Some((panel, rows)) = self.outline_geometry(area) else {
+            return;
+        };
+        let anchors = self.child.anchors();
+        rects.push_rect(panel, self.outline_bg, self.outline_radius);
+        texts.push_clip(panel);
+        let row_h = self.outline_row_h();
+        let hover = self.outline_hover.get();
+        let current = anchors
+            .iter()
+            .rposition(|(_, y)| *y <= self.scroll_offset.y + 1.0);
+        let px = self.outline_px;
+        let ascent = texts.ascent(f32::from(px));
+        for (i, anchor) in anchors.iter().enumerate().take(rows) {
+            let top = panel.origin.y + 10.0 + i as f32 * row_h;
+            if hover == Some(i) {
+                rects.push_rect(
+                    Rect::from_xywh(
+                        panel.origin.x + 4.0,
+                        top,
+                        (panel.size.width - 8.0).max(0.0),
+                        row_h,
+                    ),
+                    self.outline_hover_bg,
+                    4.0,
+                );
+            }
+            if current == Some(i) {
+                // 当前条目左侧 accent 竖条（滚动位置反馈）。
+                rects.push_rect(
+                    Rect::from_xywh(panel.origin.x + 6.0, top + 4.0, 2.0, (row_h - 8.0).max(1.0)),
+                    self.outline_accent,
+                    1.0,
+                );
+            }
+            let color = if hover == Some(i) || current == Some(i) {
+                self.outline_accent
+            } else {
+                self.outline_text
+            };
+            let mut label = anchor.0.clone();
+            let max_w = (panel.size.width - 26.0).max(1.0);
+            while !label.is_empty() && texts.measure(&label, px) > max_w {
+                label.pop();
+            }
+            texts.push_text(
+                &label,
+                panel.origin.x + 14.0,
+                top + (row_h - f32::from(px)) * 0.5 + ascent,
+                px,
+                color,
+            );
+        }
+        texts.pop_clip();
     }
 
     /// 滑块绘制色：hover 加深 0.72×（可见反馈）。
@@ -396,6 +651,10 @@ impl Widget for Scrollable {
             let c = binding(state);
             self.track_color = c.track_color;
             self.thumb_color = c.thumb_color;
+            self.outline_bg = c.outline_bg;
+            self.outline_hover_bg = c.outline_hover_bg;
+            self.outline_text = c.outline_text;
+            self.outline_accent = c.outline_accent;
         }
         self.child.sync(state);
         if let Some(binding) = &self.follow_binding {
@@ -423,7 +682,25 @@ impl Widget for Scrollable {
 
     fn layout(&mut self, constraints: Constraints, texts: &mut TextBatch) -> Size {
         self.viewport_size = constraints.max();
-        self.child_size = self.child.layout(self.child_constraints(), texts);
+        // 大纲开启且有锚点时，正文列让出右侧面板宽度（内容不再被面板压住；
+        // 锚点来自上一帧排版缓存，首帧全宽、次帧收窄后稳定）。
+        let mut content_w = self.viewport_size.width;
+        if self.outline && self.child.anchors().len() >= 2 {
+            let panel_w = (self.viewport_size.width * 0.30).clamp(150.0, 260.0);
+            if self.viewport_size.width >= panel_w + 160.0 {
+                content_w = (self.viewport_size.width - panel_w - self.track_width - 14.0).max(1.0);
+            }
+        }
+        self.child_size = self.child.layout(
+            match self.axis {
+                ScrollAxis::Vertical => Constraints::loose(Size::new(content_w, MAX_CONTENT_SIZE)),
+                ScrollAxis::Horizontal => {
+                    Constraints::loose(Size::new(MAX_CONTENT_SIZE, self.viewport_size.height))
+                }
+                ScrollAxis::Both => Constraints::loose(Size::new(content_w, MAX_CONTENT_SIZE)),
+            },
+            texts,
+        );
         // 跟随底部：内容高度已定, 此刻吸附才是真正的最底部 (sync 时尺寸还旧)。
         // 只有钉着才吸——用户上滚后新内容到达不得拽回（2026-12-07 条 16）。
         if self.follow_pending {
@@ -451,6 +728,8 @@ impl Widget for Scrollable {
 
         // 绘制滚动条(在裁剪区外,不需要再裁剪)。
         self.draw_scrollbar(area, rects);
+        // 右侧大纲（条 9）。
+        self.draw_outline(area, rects, texts);
     }
 
     fn paint_image(&self, area: Rect, images: &mut crate::render::ImageBatch) {
@@ -475,16 +754,43 @@ impl Widget for Scrollable {
                 // 否则从视口内移到视口外（如消息区 → 输入框）子件的 hover
                 // 永不解除，编辑钮/图标钮常亮（2026-12-08 review）。
                 self.scrollbar_hover.set(self.scrollbar_hit(area, *p));
+                self.outline_hover.set(self.outline_entry_at(area, *p));
+                // 拖动滑块（条 4）：拖动中指针事件优先，不再下传给子件
+                //（否则会误启动文本拖选）。
+                if self.dragging_thumb {
+                    self.drag_to(area, *p);
+                    return EventResult::Consumed;
+                }
                 let _ = self.child.event(event, child_area, msgs);
                 return EventResult::Ignored;
             }
             Event::CursorLeft => {
                 self.scrollbar_hover.set(false);
+                self.outline_hover.set(None);
+                self.dragging_thumb = false;
                 self.child.event(event, child_area, msgs);
                 return EventResult::Ignored;
             }
             Event::MouseWheel { delta, .. } if inside => {
                 self.handle_wheel(*delta);
+                return EventResult::Consumed;
+            }
+            // 滚动条按下（含轨道点击）/ 大纲条目点击：先于子件处理。
+            Event::MouseInput {
+                button: MouseButton::Left,
+                pressed: true,
+                position,
+            } => {
+                if let Some(result) = self.begin_pointer(area, *position) {
+                    return result;
+                }
+            }
+            Event::MouseInput {
+                button: MouseButton::Left,
+                pressed: false,
+                ..
+            } if self.dragging_thumb => {
+                self.dragging_thumb = false;
                 return EventResult::Consumed;
             }
             _ => {}
@@ -929,5 +1235,152 @@ mod tests {
             "屏幕按下点必须落在该矩形内 (area={area:?}, pos={pos:?})"
         );
         assert!(self_hit.get(), "子组件的自命中判定必须成立");
+    }
+
+    /// 大纲测试子件：固定锚点 + 内容高度。
+    struct AnchorProbe {
+        anchors: Vec<(String, f32)>,
+        height: f32,
+    }
+
+    impl Widget for AnchorProbe {
+        fn sync(&mut self, _: &dyn std::any::Any) {}
+
+        fn layout(&mut self, c: Constraints, _: &mut TextBatch) -> Size {
+            c.constrain(Size::new(50.0, self.height))
+        }
+
+        fn paint(&self, _: Rect, _: &mut RectBatch, _: &mut TextBatch) {}
+
+        fn event(&mut self, _: &Event, _: Rect, _: &mut MsgQueue) -> EventResult {
+            EventResult::Ignored
+        }
+
+        fn children(&self) -> &[Node] {
+            &[]
+        }
+
+        fn children_mut(&mut self) -> &mut [Node] {
+            &mut []
+        }
+
+        fn anchors(&self) -> Vec<(String, f32)> {
+            self.anchors.clone()
+        }
+    }
+
+    /// 2026-12-08 条 4：按下滑块并拖动 → 偏移跟随；抬起后移动不再滚动。
+    #[test]
+    fn thumb_drag_scrolls_and_release_stops() {
+        let mut scroll = Scrollable::new(UiBox::new(Color::BLACK).size(50.0, 1000.0));
+        let area = Rect::from_xywh(0.0, 0.0, 200.0, 100.0);
+        let mut texts = TextBatch::new();
+        scroll.layout(Constraints::tight(Size::new(200.0, 100.0)), &mut texts);
+        let thumb = scroll.v_thumb_rect(area).expect("内容超高应有滑块");
+        let start = Point::new(
+            thumb.origin.x + thumb.size.width * 0.5,
+            thumb.origin.y + thumb.size.height * 0.5,
+        );
+        let mut msgs = MsgQueue::new();
+        assert_eq!(
+            scroll.event(
+                &Event::MouseInput {
+                    button: MouseButton::Left,
+                    pressed: true,
+                    position: start,
+                },
+                area,
+                &mut msgs
+            ),
+            EventResult::Consumed
+        );
+        let moved = Point::new(start.x, start.y + 30.0);
+        scroll.event(&Event::CursorMoved(moved), area, &mut msgs);
+        let after_drag = scroll.scroll_offset.y;
+        assert!(after_drag > 0.0, "拖动应滚动内容");
+        scroll.event(
+            &Event::MouseInput {
+                button: MouseButton::Left,
+                pressed: false,
+                position: moved,
+            },
+            area,
+            &mut msgs,
+        );
+        let before = scroll.scroll_offset.y;
+        scroll.event(
+            &Event::CursorMoved(Point::new(moved.x, moved.y + 20.0)),
+            area,
+            &mut msgs,
+        );
+        assert_eq!(scroll.scroll_offset.y, before, "抬起后指针移动不得再滚动");
+    }
+
+    /// 2026-12-08 条 9：大纲面板绘制并可点击定位到锚点。
+    #[test]
+    fn outline_click_scrolls_to_anchor() {
+        let mut scroll = Scrollable::new(AnchorProbe {
+            anchors: vec![
+                ("甲".into(), 0.0),
+                ("乙".into(), 400.0),
+                ("丙".into(), 800.0),
+            ],
+            height: 1000.0,
+        })
+        .outline();
+        let area = Rect::from_xywh(0.0, 0.0, 400.0, 200.0);
+        let mut texts = TextBatch::new();
+        scroll.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
+        let (panel, rows) = scroll.outline_geometry(area).expect("应有大纲面板");
+        assert_eq!(rows, 3);
+        let row_h = scroll.outline_row_h();
+        let p = Point::new(panel.origin.x + 20.0, panel.origin.y + 10.0 + row_h * 2.5);
+        let mut msgs = MsgQueue::new();
+        assert_eq!(
+            scroll.event(
+                &Event::MouseInput {
+                    button: MouseButton::Left,
+                    pressed: true,
+                    position: p,
+                },
+                area,
+                &mut msgs
+            ),
+            EventResult::Consumed
+        );
+        assert!(
+            (scroll.scroll_offset.y - 800.0).abs() < 1.0,
+            "点击第三条应滚到锚点 y=800（实际 {}）",
+            scroll.scroll_offset.y
+        );
+    }
+
+    /// 大纲只在「内容超视口且锚点 ≥2」时出现。
+    #[test]
+    fn outline_hidden_without_scroll_or_anchors() {
+        // 内容不足一屏。
+        let mut short = Scrollable::new(AnchorProbe {
+            anchors: vec![("甲".into(), 0.0), ("乙".into(), 40.0)],
+            height: 100.0,
+        })
+        .outline();
+        let mut texts = TextBatch::new();
+        short.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
+        assert!(
+            short
+                .outline_geometry(Rect::from_xywh(0.0, 0.0, 400.0, 200.0))
+                .is_none()
+        );
+        // 锚点不足。
+        let mut one = Scrollable::new(AnchorProbe {
+            anchors: vec![("甲".into(), 0.0)],
+            height: 1000.0,
+        })
+        .outline();
+        one.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
+        assert!(
+            one.outline_geometry(Rect::from_xywh(0.0, 0.0, 400.0, 200.0))
+                .is_none()
+        );
     }
 }

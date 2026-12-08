@@ -14,10 +14,10 @@
 use std::any::Any;
 use std::cell::Cell;
 
-use crate::event::{Event, MouseButton};
+use crate::event::{CursorIcon, Event, MouseButton};
 use crate::markdown::{
-    BlockKind, CODE_TEXT_PAD_X, Metrics, RenderBlock, RenderDoc, RenderSpan, TextStyle, TokenClass,
-    parse_markdown, render_markdown,
+    BlockKind, CODE_HEADER_H, CODE_TEXT_PAD_X, Metrics, RenderBlock, RenderDoc, TextStyle,
+    TokenClass, parse_markdown, render_markdown,
 };
 use crate::render::{RectBatch, TextBatch};
 use crate::text::selection::{self, TextSelection};
@@ -30,8 +30,20 @@ type ContentBinding = Box<dyn Fn(&dyn Any) -> String>;
 /// 代码块复制消息工厂（点击时携带代码原文产出一条应用消息）。
 type CopyCodeFactory = Box<dyn Fn(String) -> Box<dyn Any>>;
 
-/// 行模型：(顶部 y, 行高, 行宽, 渲染文本)，供命中测试与选区提取。
-type Row = (f32, f32, f32, String);
+/// 行模型（命中/选区/复制共用）：顶部 y、行高、行左缘（含列表缩进与代码内边距）、
+/// 渲染文本、每个字符的起点 x 与宽（精确字符定位，2026-12-08 条 8——
+/// 旧「按行宽比例」近似在混排/缩进行上会偏移半个字符）。
+struct Row {
+    top: f32,
+    height: f32,
+    /// 文本首字符左缘（相对组件原点）。
+    x0: f32,
+    text: String,
+    /// 每个字符起点 x（相对 x0）。
+    starts: Vec<f32>,
+    /// 每个字符宽。
+    widths: Vec<f32>,
+}
 
 /// markdown 显示组件。
 ///
@@ -64,6 +76,10 @@ pub struct Markdown {
     code_blocks: Vec<(Rect, String)>,
     /// 悬停位置（复制按钮 hover 反馈；paint 为 &self，走 Cell）。
     hover_pos: Cell<Option<Point>>,
+    /// 悬停是否落在可选文本上（指针变 I 型，2026-12-08 条 8）。
+    hover_text: Cell<bool>,
+    /// 最近一次绘制/事件矩形（`hit_area` 用：点击聚焦与光标查询）。
+    area: Cell<Rect>,
     /// 代码块复制回调（None = 不画按钮）。
     on_copy_code: Option<CopyCodeFactory>,
 }
@@ -95,6 +111,8 @@ impl Markdown {
             last_press: None,
             code_blocks: Vec::new(),
             hover_pos: Cell::new(None),
+            hover_text: Cell::new(false),
+            area: Cell::new(Rect::default()),
             on_copy_code: None,
         }
     }
@@ -128,7 +146,7 @@ impl Markdown {
     pub fn rendered_text(&self) -> String {
         self.rows
             .iter()
-            .map(|r| r.3.as_str())
+            .map(|r| r.text.as_str())
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -142,40 +160,109 @@ impl Markdown {
         Some(selection::copy_text(sel, &|row| {
             self.rows
                 .get(row as usize)
-                .map(|r| r.3.clone())
+                .map(|r| r.text.clone())
                 .unwrap_or_default()
         }))
     }
 
-    /// 命中测试：点 → (行, 行内字节偏移)。行/列均就近夹取。
-    fn hit_test(&self, area: Rect, pos: Point) -> (u64, usize) {
+    /// 命中测试：点 → (行, 行内字节偏移)。**只命中真实文字**：
+    /// 行间隙、短行右侧空白、空行一律 `None`（2026-12-08 条 8——空白处
+    /// 双击曾按最近行选词）。字符定位走 layout 期缓存的逐字符 x，混排/
+    /// 缩进行不再按比例近似。
+    fn hit_test(&self, area: Rect, pos: Point) -> Option<(u64, usize)> {
+        let y = pos.y - area.origin.y;
+        let x = pos.x - area.origin.x;
+        for (i, row) in self.rows.iter().enumerate() {
+            if y < row.top || y >= row.top + row.height {
+                continue;
+            }
+            if row.starts.is_empty() {
+                return None;
+            }
+            let tx = x - row.x0;
+            let first = row.starts[0];
+            let last = row.starts[row.starts.len() - 1] + row.widths[row.widths.len() - 1];
+            // 行首左侧 / 行尾右侧留 2px 容差（点击贴边视为行内）。
+            if tx < first - 2.0 || tx > last + 2.0 {
+                return None;
+            }
+            // 取「指针所在字符」（按字符起点分区），而非最近边界——否则
+            // 点在字右半会选到下一个字（条 8 双击偏字）。
+            let mut own = 0;
+            for (k, start) in row.starts.iter().enumerate() {
+                if tx >= *start {
+                    own = k;
+                } else {
+                    break;
+                }
+            }
+            let byte = row
+                .text
+                .char_indices()
+                .nth(own)
+                .map(|(b, _)| b)
+                .unwrap_or(row.text.len());
+            return Some((i as u64, byte));
+        }
+        None
+    }
+
+    /// 命中位置是否落在可选文字上（产品层悬停指针用）。
+    pub fn hit_text(&self, area: Rect, pos: Point) -> bool {
+        self.hit_test(area, pos).is_some()
+    }
+
+    /// 清除本件选区（产品层开始新一次选择前调用：多行各持一个 Markdown，
+    /// 旧选区不清会让 Ctrl+C 取到最早那个）。
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+        self.dragging = false;
+    }
+
+    /// 拖选专用命中：**宽松夹取**——行间/行外拖动回钳到最近行的行首/行尾。
+    /// 按下仍走严格 [`Self::hit_test`]（空白双击不选词），拖动才允许越界。
+    fn drag_hit(&self, area: Rect, pos: Point) -> Option<(u64, usize)> {
         if self.rows.is_empty() {
-            return (0, 0);
+            return None;
         }
         let y = pos.y - area.origin.y;
         let x = pos.x - area.origin.x;
-        let mut row_i = 0usize;
-        for (i, (top, height, _, _)) in self.rows.iter().enumerate() {
-            if y >= *top {
-                row_i = i;
+        let mut best = 0usize;
+        let mut best_d = f32::MAX;
+        for (i, row) in self.rows.iter().enumerate() {
+            let d = (y - (row.top + row.height * 0.5)).abs();
+            if d < best_d {
+                best_d = d;
+                best = i;
             }
-            if y < *top + *height {
+        }
+        let row = &self.rows[best];
+        if row.starts.is_empty() {
+            return Some((best as u64, 0));
+        }
+        let tx = x - row.x0;
+        let last_x = row.starts[row.starts.len() - 1] + row.widths[row.widths.len() - 1];
+        if tx <= row.starts[0] {
+            return Some((best as u64, 0));
+        }
+        if tx >= last_x {
+            return Some((best as u64, row.text.len()));
+        }
+        let mut own = 0;
+        for (k, start) in row.starts.iter().enumerate() {
+            if tx >= *start {
+                own = k;
+            } else {
                 break;
             }
         }
-        let (_, _, width, text) = &self.rows[row_i];
-        let chars = text.chars().count();
-        let col_char = if *width <= 0.0 || x <= 0.0 {
-            0
-        } else {
-            (((x / *width) * chars as f32).round() as usize).min(chars)
-        };
-        let byte_off = text
+        let byte = row
+            .text
             .char_indices()
-            .nth(col_char)
+            .nth(own)
             .map(|(b, _)| b)
-            .unwrap_or(text.len());
-        (row_i as u64, byte_off)
+            .unwrap_or(row.text.len());
+        Some((best as u64, byte))
     }
 
     /// 样式 → 字号（px）：字号倍率 × 基准字号，取整到 u16。
@@ -184,7 +271,8 @@ impl Markdown {
         px as u16
     }
 
-    /// 表格网格线（2026-12-07 条 6）：表头下线加重，行间/列间细线浅色。
+    /// 表格分隔线（2026-12-08 条 3，参考元宝）：只画横向——表头下线加重，
+    /// 正文行间细线浅色；竖线不画（元宝表格无列线）。
     fn paint_table_grid(&self, rects: &mut RectBatch, x0: f32, y: f32, block: &RenderBlock) {
         let light = Color::rgba(
             self.divider_color.r,
@@ -192,31 +280,26 @@ impl Markdown {
             self.divider_color.b,
             self.divider_color.a * 0.55,
         );
-        let n = block.lines.len();
-        let table_h = n as f32 * block.line_height;
+        let lh = block.line_height;
         let table_w = block.lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
-        if n >= 1 {
-            // 表头下线。
+        for (ri, &start) in block.table_rows.iter().enumerate() {
+            if ri == 0 {
+                continue; // 表格顶缘不画线。
+            }
+            let (color, thick) = if ri == 1 {
+                (self.divider_color, 1.5) // 表头下线。
+            } else {
+                (light, 1.0)
+            };
             rects.push_rect(
-                Rect::from_xywh(x0, y + block.line_height, table_w, 1.5),
-                self.divider_color,
+                Rect::from_xywh(x0, y + start as f32 * lh, table_w, thick),
+                color,
                 0.0,
             );
-        }
-        for li in 1..n.saturating_sub(1) {
-            // 行间线（表头下线之外，末行之下不加）。
-            rects.push_rect(
-                Rect::from_xywh(x0, y + (li as f32 + 1.0) * block.line_height, table_w, 1.0),
-                light,
-                0.0,
-            );
-        }
-        for sx in &block.table_cols {
-            rects.push_rect(Rect::from_xywh(x0 + *sx, y, 1.0, table_h), light, 0.0);
         }
     }
 
-    /// 代码块复制按钮（2026-12-07 条 19）：常显淡色、hover 提亮 + accent。
+    /// 代码块复制按钮（条 19/条 5）：标题栏右端的裸图标，hover 出浅底 + accent。
     fn paint_copy_buttons(&self, rects: &mut RectBatch, area: Rect) {
         if self.on_copy_code.is_none() {
             return;
@@ -228,10 +311,12 @@ impl Markdown {
             ));
             let hover = self.hover_pos.get().is_some_and(|p| btn.contains(p));
             let sec = self.secondary_color;
-            let bg = Color::rgba(sec.r, sec.g, sec.b, if hover { 0.32 } else { 0.16 });
-            rects.push_rect(btn, bg, 4.0);
+            if hover {
+                let bg = Color::rgba(sec.r, sec.g, sec.b, 0.22);
+                rects.push_rect(btn, bg, 4.0);
+            }
             let icon_color = if hover { self.accent_color } else { sec };
-            let icon_side = 10.0;
+            let icon_side = 13.0;
             paint_icon(
                 rects,
                 IconKind::Copy,
@@ -272,16 +357,19 @@ fn block_tops(rendered: &RenderDoc) -> Vec<f32> {
     for block in &rendered.blocks {
         y += block.gap_before;
         tops.push(y);
+        y += block.extra_before;
         y += if block.lines.is_empty() {
             block.line_height * 0.5
         } else {
             block.lines.len() as f32 * block.line_height
         };
+        y += block.extra_after;
     }
     tops
 }
 
-/// 代码块几何（条 19）：(块内相对矩形, 代码原文)；走位取 [`block_tops`]。
+/// 代码块几何（条 19）：(块内相对容器矩形, 代码原文)；走位取 [`block_tops`]。
+/// 容器含标题栏与上下内边距（条 5）。
 fn code_geometry(rendered: &RenderDoc, width: f32) -> Vec<(Rect, String)> {
     rendered
         .blocks
@@ -289,7 +377,9 @@ fn code_geometry(rendered: &RenderDoc, width: f32) -> Vec<(Rect, String)> {
         .zip(block_tops(rendered))
         .filter(|(block, _)| block.kind == BlockKind::Code)
         .map(|(block, top)| {
-            let h = block.lines.len() as f32 * block.line_height;
+            let h = block.extra_before
+                + block.lines.len() as f32 * block.line_height
+                + block.extra_after;
             (
                 Rect::from_xywh(block.indent, top, (width - block.indent).max(0.0), h),
                 // 未折行原文（copy 取真码，不取折行拼接）。
@@ -299,13 +389,15 @@ fn code_geometry(rendered: &RenderDoc, width: f32) -> Vec<(Rect, String)> {
         .collect()
 }
 
-/// 代码块复制按钮矩形（块内相对；右下角内嵌；窄块夹取不出界）。
+/// 代码块复制按钮矩形（块内相对；**标题栏右端**，元宝形制，条 5）；
+/// 窄块夹取不出界。
 fn code_btn_rect(block: Rect) -> Rect {
-    let w = 26.0f32.min(block.size.width);
-    let h = 16.0f32.min(block.size.height);
+    let w = 24.0f32.min(block.size.width);
+    let h = 20.0f32.min(block.size.height);
+    let inset = 8.0f32.min((block.size.width - w).max(0.0));
     Rect::from_xywh(
-        block.origin.x + (block.size.width - w).max(0.0),
-        block.origin.y + (block.size.height - h).max(0.0),
+        block.origin.x + block.size.width - inset - w,
+        block.origin.y + 5.0f32.min((block.size.height - h).max(0.0)),
         w,
         h,
     )
@@ -338,7 +430,11 @@ impl Widget for Markdown {
                 self.cached = Some((width, rendered));
             }
             let (w, rendered) = self.cached.as_ref().expect("布局缓存刚写入");
-            self.rows = build_rows(rendered);
+            let base_px = self.base_px;
+            self.rows = build_rows(rendered, &mut |ch, style| {
+                let px = (style.size * f32::from(base_px)).round().max(1.0) as u16;
+                texts.measure(&ch.to_string(), px)
+            });
             self.code_blocks = code_geometry(rendered, *w);
             let height = total_height(rendered);
             return constraints.constrain(Size::new(*w, height));
@@ -361,12 +457,17 @@ impl Widget for Markdown {
         // ∞ 分支同样写缓存：cached 与 rows 永远出自同一份产物（paint 不空白、不越界）。
         self.cached = Some((f32::INFINITY, rendered));
         let (_, rendered) = self.cached.as_ref().expect("布局缓存刚写入");
-        self.rows = build_rows(rendered);
+        let base_px = self.base_px;
+        self.rows = build_rows(rendered, &mut |ch, style| {
+            let px = (style.size * f32::from(base_px)).round().max(1.0) as u16;
+            texts.measure(&ch.to_string(), px)
+        });
         self.code_blocks = code_geometry(rendered, w);
         constraints.constrain(Size::new(w, h))
     }
 
     fn paint(&self, area: Rect, rects: &mut RectBatch, texts: &mut TextBatch) {
+        self.area.set(area);
         let Some((_, rendered)) = &self.cached else {
             return;
         };
@@ -376,17 +477,16 @@ impl Widget for Markdown {
         let tops = block_tops(rendered);
         let mut row_i = 0u64;
         for (block, &top) in rendered.blocks.iter().zip(&tops) {
-            let mut y = area.origin.y + top;
+            let block_y = area.origin.y + top;
             let x0 = area.origin.x + block.indent;
             if block.lines.is_empty() {
                 // 分割线：左锚满余宽 1px 线。
-                let thickness = 1.0;
                 rects.push_rect(
                     Rect::from_xywh(
                         x0,
-                        y + block.line_height * 0.5,
+                        block_y + block.line_height * 0.5,
                         (area.size.width - block.indent).max(0.0),
-                        thickness,
+                        1.0,
                     ),
                     self.divider_color,
                     0.0,
@@ -395,41 +495,56 @@ impl Widget for Markdown {
             }
             let in_code = block.kind == BlockKind::Code;
             if in_code {
-                // 代码块轻底色 + 内边距（2026-12-07 条 8：平贴灰条太糙、连续块
-                // 糊成一片）：上下 6px 呼吸，左右由 CODE_TEXT_PAD_X 给出。
-                const CODE_PAD_Y: f32 = 6.0;
+                // 代码块容器：标题栏 + 上下内边距 + 圆角（2026-12-08 条 5，
+                // 元宝同款「标题栏 + 语言标签 + 右上复制」）。
+                let h = block.extra_before
+                    + block.lines.len() as f32 * block.line_height
+                    + block.extra_after;
                 rects.push_rect(
-                    Rect::from_xywh(
-                        x0,
-                        y - CODE_PAD_Y,
-                        (area.size.width - block.indent).max(0.0),
-                        block.lines.len() as f32 * block.line_height + CODE_PAD_Y * 2.0,
-                    ),
+                    Rect::from_xywh(x0, block_y, (area.size.width - block.indent).max(0.0), h),
                     self.code_bg,
                     self.code_radius,
                 );
+                let lang = if block.code_lang.is_empty() {
+                    "代码"
+                } else {
+                    block.code_lang.as_str()
+                };
+                let label_px = self.base_px.saturating_sub(2).max(10);
+                texts.push_text(
+                    lang,
+                    x0 + 12.0,
+                    block_y
+                        + (CODE_HEADER_H - f32::from(label_px)) * 0.5
+                        + texts.ascent(f32::from(label_px)),
+                    label_px,
+                    self.secondary_color,
+                );
             }
             if block.kind == BlockKind::Table {
-                self.paint_table_grid(rects, x0, y, block);
+                self.paint_table_grid(rects, x0, block_y, block);
             }
             // 代码行文字右移 CODE_TEXT_PAD_X（背景块左侧呼吸；右侧由
-            // 换行预算同收给出）。
+            // 换行预算同收给出）；首行额外下移到标题栏之下。
             let text_x0 = x0 + if in_code { CODE_TEXT_PAD_X } else { 0.0 };
+            let mut ty = block_y + block.extra_before;
             for line in &block.lines {
-                // 选区底色（Theme selection）：x 定位走绘制同款逐段宽度累计。
+                // 选区底色（Theme selection）：x 直接取行模型的逐字符位置
+                //（命中/绘制同一份几何，混排不再错位，条 8）。
                 if let Some(sel) = sel
                     && let Some(row) = self.rows.get(row_i as usize)
-                    && let Some((start, end)) = selection::row_slice(&sel, row_i, &row.3)
+                    && let Some((start, end)) = selection::row_slice(&sel, row_i, &row.text)
                     && end > start
                 {
-                    let x_start = x_at_byte(&line.spans, &rendered.styles, start, &mut |t, s| {
-                        texts.measure(t, self.px_of(s))
-                    });
-                    let x_end = x_at_byte(&line.spans, &rendered.styles, end, &mut |t, s| {
-                        texts.measure(t, self.px_of(s))
-                    });
+                    let x_start = row_x_of(row, start);
+                    let x_end = row_x_of(row, end);
                     rects.push_rect(
-                        Rect::from_xywh(text_x0 + x_start, y, x_end - x_start, block.line_height),
+                        Rect::from_xywh(
+                            area.origin.x + row.x0 + x_start,
+                            ty,
+                            x_end - x_start,
+                            block.line_height,
+                        ),
                         self.selection_color,
                         0.0,
                     );
@@ -439,7 +554,13 @@ impl Widget for Markdown {
                     .first()
                     .map(|s| self.px_of(rendered.styles[s.style]))
                     .unwrap_or(self.base_px);
-                let baseline = y + texts.ascent(f32::from(line_px));
+                let ascent = texts.ascent(f32::from(line_px));
+                // 表格行高大于字高：文字纵向居中（元宝表格的呼吸感）。
+                let baseline = if block.kind == BlockKind::Table {
+                    ty + (block.line_height - f32::from(line_px)) * 0.5 + ascent
+                } else {
+                    ty + ascent
+                };
                 let mut x = text_x0;
                 for span in &line.spans {
                     let style = rendered.styles[span.style];
@@ -448,8 +569,6 @@ impl Widget for Markdown {
                         // 矢量圆点（无序列表标记）：圆角方块 ≈ 字身 1/4 见方，
                         // 色随正文 token——不依赖字形（现役字体缺 •，● 亦嫌重）。
                         let side = (f32::from(px) * 0.25).max(2.0);
-                        // 圆点在标记 advance 内居中（advance = 1× 字号，见
-                        // 渲染侧 marker_w 口径）。
                         let cx = x + span.width * 0.5;
                         let cy = baseline - f32::from(px) * 0.35;
                         rects.push_rounded_rect(
@@ -461,7 +580,7 @@ impl Widget for Markdown {
                         continue;
                     }
                     if span.text.is_empty() {
-                        // 占位 padding（列表续行悬挂对齐）。
+                        // 占位 padding（列表续行悬挂对齐 / 表格单元格内边距）。
                         x += span.width;
                         continue;
                     }
@@ -480,11 +599,11 @@ impl Widget for Markdown {
                     }
                     x += span.width;
                 }
-                y += block.line_height;
+                ty += block.line_height;
                 row_i += 1;
             }
         }
-        // 代码块复制按钮（2026-12-07 条 19）。
+        // 代码块复制按钮（条 19/条 5：标题栏右端）。
         self.paint_copy_buttons(rects, area);
     }
 
@@ -493,7 +612,40 @@ impl Widget for Markdown {
         Markdown::selected_text(self)
     }
 
+    fn hit_area(&self) -> Option<Rect> {
+        let area = self.area.get();
+        (area.size.width > 0.0 && area.size.height > 0.0).then_some(area)
+    }
+
+    fn cursor_icon(&self) -> Option<CursorIcon> {
+        // 悬停在可选文字上 → I 型（条 8）。
+        self.hover_text.get().then_some(CursorIcon::Text)
+    }
+
+    /// 标题锚点（大纲导航）：(标题文字, 块顶 y)，供 `Scrollable::outline` 定位。
+    fn anchors(&self) -> Vec<(String, f32)> {
+        let Some((_, rendered)) = &self.cached else {
+            return Vec::new();
+        };
+        rendered
+            .blocks
+            .iter()
+            .zip(block_tops(rendered))
+            .filter(|(block, _)| matches!(block.kind, BlockKind::Heading(_)))
+            .map(|(block, top)| {
+                let text: String = block
+                    .lines
+                    .iter()
+                    .flat_map(|l| l.spans.iter().map(|s| s.text.as_str()))
+                    .collect();
+                (text, top)
+            })
+            .filter(|(text, _)| !text.trim().is_empty())
+            .collect()
+    }
+
     fn event(&mut self, event: &Event, area: Rect, msgs: &mut MsgQueue) -> EventResult {
+        self.area.set(area);
         match event {
             Event::MouseInput {
                 button: MouseButton::Left,
@@ -517,33 +669,51 @@ impl Widget for Markdown {
                     }
                 }
                 // 双击选词（2026-12-07 条 18）：300ms / 4px 内二次按下按分词取段。
+                // 只对**真实文字**生效（2026-12-08 条 8：空白/行间隙双击不选词）。
                 let double = self.last_press.is_some_and(|(at, p)| {
                     at.elapsed() < std::time::Duration::from_millis(300)
                         && (p.x - pos.x).abs() < 4.0
                         && (p.y - pos.y).abs() < 4.0
                 });
                 self.last_press = Some((std::time::Instant::now(), pos));
-                let (row, col) = self.hit_test(area, pos);
+                let hit = self.hit_test(area, pos);
                 if double {
-                    let line = self
-                        .rows
-                        .get(row as usize)
-                        .map(|r| r.3.clone())
-                        .unwrap_or_default();
-                    let (start, end) = selection::token_at(&line, col);
-                    self.selection = Some(TextSelection::new((row, start), (row, end)));
+                    if let Some((row, col)) = hit {
+                        let line = self
+                            .rows
+                            .get(row as usize)
+                            .map(|r| r.text.clone())
+                            .unwrap_or_default();
+                        let (start, end) = selection::token_at(&line, col);
+                        self.selection = Some(TextSelection::new((row, start), (row, end)));
+                    } else {
+                        self.selection = None;
+                    }
                     self.dragging = false;
                     return EventResult::Consumed;
                 }
-                self.selection = Some(TextSelection::new((row, col), (row, col)));
-                self.dragging = true;
+                match hit {
+                    Some((row, col)) => {
+                        self.selection = Some(TextSelection::new((row, col), (row, col)));
+                        self.dragging = true;
+                    }
+                    None => {
+                        // 点空白 = 取消选择（浏览器同款）。
+                        self.selection = None;
+                        self.dragging = false;
+                    }
+                }
                 EventResult::Consumed
             }
             Event::CursorMoved(position) => {
                 self.hover_pos.set(Some(*position));
+                // 指针形状（条 8）：落在可选文字上才转 I 型。
+                self.hover_text
+                    .set(self.hit_test(area, *position).is_some());
                 if self.dragging {
-                    let (row, col) = self.hit_test(area, *position);
-                    if let Some(sel) = &mut self.selection {
+                    if let Some((row, col)) = self.drag_hit(area, *position)
+                        && let Some(sel) = &mut self.selection
+                    {
                         sel.caret = (row, col);
                     }
                     EventResult::Consumed
@@ -577,6 +747,7 @@ impl Widget for Markdown {
                 // 按钮永久粘在 hover 提亮态；拖拽若未收到抬起事件，下次
                 // CursorMoved 会继续拉选）。
                 self.hover_pos.set(None);
+                self.hover_text.set(false);
                 self.dragging = false;
                 EventResult::Ignored
             }
@@ -585,60 +756,92 @@ impl Widget for Markdown {
     }
 }
 
-/// 字节偏移 → 行内 x 坐标：按绘制同款逐段宽度累计，段内前缀用该段样式测量
-/// （标题等大字号段不再被单一基准字号测偏）。
-fn x_at_byte(
-    spans: &[RenderSpan],
-    styles: &[TextStyle],
-    byte_off: usize,
-    measure: &mut dyn FnMut(&str, TextStyle) -> f32,
-) -> f32 {
-    let mut x = 0.0;
-    let mut at = 0usize;
-    for span in spans {
-        let len = span.text.len();
-        if byte_off <= at {
-            return x;
-        }
-        if byte_off < at + len {
-            let (prefix, _) = span.text.split_at(byte_off - at);
-            return x + measure(prefix, styles[span.style]);
-        }
-        x += span.width;
-        at += len;
-    }
-    x
-}
-
-/// 行模型：与 `paint` 同一走法摊平（跳过无行块），记录每行 (顶部, 行高, 宽, 文本)。
-fn build_rows(doc: &RenderDoc) -> Vec<Row> {
+/// 行模型：与 `paint` 同一走法摊平（跳过无行块），记录每行顶部、行高、
+/// 文本左缘与**逐字符** x 起点/宽（命中与选区精确到字符）。
+fn build_rows(doc: &RenderDoc, measure: &mut dyn FnMut(char, TextStyle) -> f32) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut y = 0.0;
     for block in &doc.blocks {
         y += block.gap_before;
+        y += block.extra_before;
         if block.lines.is_empty() {
             y += block.line_height * 0.5;
+            y += block.extra_after;
             continue;
         }
+        let x0 = block.indent
+            + if block.kind == BlockKind::Code {
+                CODE_TEXT_PAD_X
+            } else {
+                0.0
+            };
         for line in &block.lines {
-            let text: String = line.spans.iter().map(|s| s.text.as_str()).collect();
-            rows.push((y, block.line_height, line.width, text));
+            let mut text = String::new();
+            let mut starts = Vec::new();
+            let mut widths = Vec::new();
+            let mut x = 0.0f32;
+            for span in &line.spans {
+                // 圆点/占位段只推进 x（标记不属于可选文本）。
+                if span.bullet || span.text.is_empty() {
+                    x += span.width;
+                    continue;
+                }
+                let style = doc.styles[span.style];
+                for ch in span.text.chars() {
+                    starts.push(x);
+                    let w = measure(ch, style);
+                    widths.push(w);
+                    x += w;
+                    text.push(ch);
+                }
+            }
+            rows.push(Row {
+                top: y,
+                height: block.line_height,
+                x0,
+                text,
+                starts,
+                widths,
+            });
             y += block.line_height;
         }
+        y += block.extra_after;
     }
     rows
 }
 
+/// 字节偏移 → 行内 x（字符起点；行尾取末字符右缘）。
+fn row_x_of(row: &Row, byte: usize) -> f32 {
+    if row.starts.is_empty() {
+        return 0.0;
+    }
+    let mut chars_before = 0usize;
+    for (i, (b, _)) in row.text.char_indices().enumerate() {
+        if b < byte {
+            chars_before = i + 1;
+        } else {
+            break;
+        }
+    }
+    if chars_before < row.starts.len() {
+        row.starts[chars_before]
+    } else {
+        row.starts[row.starts.len() - 1] + row.widths[row.widths.len() - 1]
+    }
+}
+
 /// 块高度：块前间距 + 行占位（无行块给半行，分割线用）。
 fn total_height(doc: &RenderDoc) -> f32 {
-    // 走位取 [`block_tops`]（单一真源）：末块顶 + 末块高。
+    // 走位取 [`block_tops`]（单一真源）：末块顶 + 额外边距 + 行占位。
     match doc.blocks.last().zip(block_tops(doc).last()) {
         Some((last, top)) => {
-            top + if last.lines.is_empty() {
-                last.line_height * 0.5
-            } else {
-                last.lines.len() as f32 * last.line_height
-            }
+            top + last.extra_before
+                + if last.lines.is_empty() {
+                    last.line_height * 0.5
+                } else {
+                    last.lines.len() as f32 * last.line_height
+                }
+                + last.extra_after
         }
         None => 0.0,
     }
@@ -688,10 +891,12 @@ mod tests {
         let mut texts = TextBatch::new();
         let area = Rect::from_xywh(0.0, 0.0, 400.0, 40.0);
         md.layout(Constraints::tight(Size::new(400.0, 40.0)), &mut texts);
+        // 行内点击（首段上方有 gap_before；空白点击不再选词，条 8）。
+        let y = md.rows[0].top + md.rows[0].height * 0.5;
         let press = Event::MouseInput {
             button: MouseButton::Left,
             pressed: true,
-            position: Point::new(2.0, 5.0),
+            position: Point::new(2.0, y),
         };
         // 单击建空选区；300ms 内二次按下 = 双击取词。
         md.event(&press, area, &mut Vec::new());
@@ -803,8 +1008,9 @@ mod tests {
             texts.measure(&ch.to_string(), md.px_of(style))
         });
         let tops = block_tops(&rendered);
-        // 文档两块：[段落, 代码块]。
-        let delta = tops[1] - tops[0];
+        // 文档两块：[段落, 代码块]；代码块首行再下移标题栏 + 上内边距
+        //（RenderBlock.extra_before，条 5）。
+        let delta = tops[1] + rendered.blocks[1].extra_before - tops[0];
         let ys: Vec<f32> = paint_texts
             .instance_rects()
             .iter()
@@ -828,10 +1034,10 @@ mod tests {
         assert!(btn.origin.y + btn.size.height <= block.origin.y + block.size.height + 0.01);
     }
 
-    /// review（2026-12-08）：表格网格线 paint 锁——2 行 × 3 列 = 表头下线 1
-    /// + 行间线 0（末行不加）+ 列线 2 = 3 个图元。
+    /// 2026-12-08 条 3：表格只画横向分隔线（元宝形制）——表头 + 1 个正文行
+    /// = 表头下线 1，正文末行之下不画。
     #[test]
-    fn table_grid_paint_emits_header_rule_and_column_lines() {
+    fn table_grid_paint_emits_header_rule_only() {
         let mut md = Markdown::new("| 甲 | 乙 | 丙 |\n| --- | --- | --- |\n| 1 | 2 | 3 |");
         let mut texts = TextBatch::new();
         let size = md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut texts);
@@ -841,7 +1047,7 @@ mod tests {
             &mut rects,
             &mut texts,
         );
-        assert_eq!(rects.len(), 3, "表头下线 1 + 列线 2");
+        assert_eq!(rects.len(), 1, "表头下线 1（横向分隔线, 不画列线）");
     }
 
     /// review（2026-12-08）：离窗清 hover——按钮不得永久粘在 hover 提亮态。
@@ -915,35 +1121,19 @@ mod tests {
     }
 
     #[test]
-    fn x_at_byte_walks_span_widths_like_paint() {
-        // 段宽按样式累计（粗体段 2× 宽），偏移落在段内按该段样式测前缀。
-        let styles = vec![
-            TextStyle {
-                bold: true,
-                ..TextStyle::BODY
-            },
-            TextStyle::BODY,
-        ];
-        let spans = vec![
-            RenderSpan {
-                text: "aa".into(),
-                style: 0,
-                width: 40.0,
-                bullet: false,
-            },
-            RenderSpan {
-                text: "bb".into(),
-                style: 1,
-                width: 20.0,
-                bullet: false,
-            },
-        ];
-        let mut measure =
-            |t: &str, s: TextStyle| t.chars().count() as f32 * if s.bold { 20.0 } else { 10.0 };
-        assert_eq!(x_at_byte(&spans, &styles, 0, &mut measure), 0.0);
-        assert_eq!(x_at_byte(&spans, &styles, 2, &mut measure), 40.0);
-        assert_eq!(x_at_byte(&spans, &styles, 3, &mut measure), 50.0);
-        assert_eq!(x_at_byte(&spans, &styles, 4, &mut measure), 60.0);
+    fn row_x_of_maps_char_boundaries() {
+        // 行内字节偏移 → x（选区高亮 / 命中同一份逐字符几何，条 8）。
+        let row = Row {
+            top: 0.0,
+            height: 16.0,
+            x0: 8.0,
+            text: "a中".into(),
+            starts: vec![0.0, 10.0],
+            widths: vec![10.0, 20.0],
+        };
+        assert_eq!(row_x_of(&row, 0), 0.0);
+        assert_eq!(row_x_of(&row, 1), 10.0);
+        assert_eq!(row_x_of(&row, 4), 30.0, "行尾取末字符右缘");
     }
 
     #[test]
@@ -987,35 +1177,72 @@ mod tests {
         let size = md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut texts);
         let area = Rect::from_xywh(0.0, 0.0, size.width, size.height);
         let mut msgs: MsgQueue = Vec::new();
-        // 整行拖选（按下超出左缘、拖过右缘）→ 选中渲染文本而非源码。
+        // 整行拖选（按下在行内、拖过右缘按宽松命中回钳到行尾）→
+        // 选中渲染文本而非源码。
+        let y = md.rows[0].top + md.rows[0].height * 0.5;
         assert!(matches!(
             md.event(
                 &Event::MouseInput {
                     button: MouseButton::Left,
                     pressed: true,
-                    position: Point::new(-50.0, 2.0),
+                    position: Point::new(1.0, y),
                 },
                 area,
                 &mut msgs
             ),
             EventResult::Consumed
         ));
-        md.event(
-            &Event::CursorMoved(Point::new(9999.0, 2.0)),
-            area,
-            &mut msgs,
-        );
+        md.event(&Event::CursorMoved(Point::new(9999.0, y)), area, &mut msgs);
         md.event(
             &Event::MouseInput {
                 button: MouseButton::Left,
                 pressed: false,
-                position: Point::new(9999.0, 2.0),
+                position: Point::new(9999.0, y),
             },
             area,
             &mut msgs,
         );
         assert_eq!(md.selected_text().as_deref(), Some("粗和链"));
         assert_eq!(md.rendered_text(), "粗和链");
+    }
+
+    /// 2026-12-08 条 8：空白（段落 gap / 短行右侧）双击不选词。
+    #[test]
+    fn double_click_on_blank_selects_nothing() {
+        let mut md = Markdown::new("hello world");
+        let mut texts = TextBatch::new();
+        let size = md.layout(Constraints::loose(Size::new(400.0, 200.0)), &mut texts);
+        let area = Rect::from_xywh(0.0, 0.0, size.width, size.height);
+        let mut msgs = MsgQueue::new();
+        let press = |p| Event::MouseInput {
+            button: MouseButton::Left,
+            pressed: true,
+            position: p,
+        };
+        // 段落上方间隙。
+        md.event(&press(Point::new(2.0, 0.0)), area, &mut msgs);
+        md.event(&press(Point::new(2.0, 0.0)), area, &mut msgs);
+        assert!(md.selected_text().is_none(), "gap 双击不得选词");
+        // 行尾右侧空白。
+        let y = md.rows[0].top + md.rows[0].height * 0.5;
+        md.event(&press(Point::new(390.0, y)), area, &mut msgs);
+        md.event(&press(Point::new(390.0, y)), area, &mut msgs);
+        assert!(md.selected_text().is_none(), "行尾右侧空白双击不得选词");
+    }
+
+    /// 2026-12-08 条 8：悬停文字 → I 型光标；空白 → 不表态。
+    #[test]
+    fn hover_text_reports_text_cursor() {
+        let mut md = Markdown::new("hello world");
+        let mut texts = TextBatch::new();
+        let size = md.layout(Constraints::loose(Size::new(400.0, 200.0)), &mut texts);
+        let area = Rect::from_xywh(0.0, 0.0, size.width, size.height);
+        let mut msgs = MsgQueue::new();
+        let y = md.rows[0].top + md.rows[0].height * 0.5;
+        md.event(&Event::CursorMoved(Point::new(2.0, y)), area, &mut msgs);
+        assert_eq!(md.cursor_icon(), Some(CursorIcon::Text));
+        md.event(&Event::CursorMoved(Point::new(2.0, 0.0)), area, &mut msgs);
+        assert_eq!(md.cursor_icon(), None);
     }
 
     #[test]
@@ -1025,15 +1252,16 @@ mod tests {
         let size = md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut texts);
         let area = Rect::from_xywh(0.0, 0.0, size.width, size.height);
         let mut msgs: MsgQueue = Vec::new();
+        let y = md.rows[0].top + md.rows[0].height * 0.5;
         let press = Event::MouseInput {
             button: MouseButton::Left,
             pressed: true,
-            position: Point::new(1.0, 2.0),
+            position: Point::new(1.0, y),
         };
         let release = Event::MouseInput {
             button: MouseButton::Left,
             pressed: false,
-            position: Point::new(1.0, 2.0),
+            position: Point::new(1.0, y),
         };
         md.event(&press, area, &mut msgs);
         md.event(&release, area, &mut msgs);

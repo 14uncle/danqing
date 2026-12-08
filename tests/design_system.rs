@@ -95,7 +95,14 @@ fn box_paints_with_theme_surface() {
     );
 
     assert!(rects.len() >= 2);
-    assert!(arr_eq(rects.instance_colors()[0], rgba_of(t.surface())));
+    // 2026-12-08 条 1: 边框改为「外环填充 + 内填充」——两个 token 都在,
+    // 不再假定绘制顺序 (外环先画)。
+    assert!(
+        rects
+            .instance_colors()
+            .iter()
+            .any(|c| arr_eq(*c, rgba_of(t.surface())))
+    );
     // border 是**非白** token: 这条才真正抓得到「画错颜色」(见 rgba_of 的说明)。
     assert!(
         rects
@@ -193,7 +200,12 @@ fn scrollable_child_paints_with_theme_surface() {
     );
 
     assert!(!rects.is_empty());
-    assert!(arr_eq(rects.instance_colors()[0], rgba_of(t.surface())));
+    assert!(
+        rects
+            .instance_colors()
+            .iter()
+            .any(|c| arr_eq(*c, rgba_of(t.surface())))
+    );
     // 子盒子画了 border (非白 token) —— 这条才抓得到颜色回归。
     assert!(
         rects

@@ -48,6 +48,21 @@ pub trait App: Any {
     /// 未被组件树消费的鼠标事件也会到达这里。
     fn event(&mut self, _event: &Event) {}
 
+    /// 剪贴板图片粘贴（Ctrl+V，剪贴板无文本但有图片时回调）。
+    ///
+    /// 返回 `Some(msg)` 由窗口层入队（产品自行决定落盘/挂载）；默认 `None`
+    /// = 不关心，行为与从前逐字节相同。数据为 RGBA 原始字节。
+    fn clipboard_image(&mut self, _image: crate::clipboard::ClipImage) -> Option<Self::Msg> {
+        None
+    }
+
+    /// 剪贴板文件列表粘贴（Ctrl+V，剪贴板无文本但有文件路径时回调）。
+    ///
+    /// 资源管理器复制文件后粘贴走此钩子；默认 `None`。
+    fn clipboard_files(&mut self, _paths: Vec<String>) -> Option<Self::Msg> {
+        None
+    }
+
     /// 无焦点应用是否请求 IME (中文输入法合成)。焦点组件经
     /// [`crate::widget::Widget::wants_ime`] 声明; 本钩子补上「无焦点直收键盘/IME」
     /// 场景 (如日志查看器自建搜索框)。每帧查询。默认 false —— 无焦点即关 IME,

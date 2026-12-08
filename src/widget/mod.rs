@@ -189,6 +189,14 @@ pub trait Widget {
         None
     }
 
+    /// 内容锚点（大纲导航，2026-12-08 条 9）：(显示文字, 内容坐标系 y)。
+    ///
+    /// 容器经 [`crate::widget::Scrollable::outline`] 读取子件的锚点，绘制右侧
+    /// 大纲并按点击滚动定位——特性下沉在框架，产品只开关 `.outline()`。
+    fn anchors(&self) -> Vec<(String, f32)> {
+        Vec::new()
+    }
+
     /// 弹出层命中区域 (相对于窗口逻辑坐标)。
     ///
     /// 组件展开弹出内容 (如 Dropdown 选项列表) 时返回弹出区域;
