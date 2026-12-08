@@ -14,9 +14,10 @@
 )]
 
 use danqing::widget::{
-    self, Box as UiBox, Button, Checkbox, CloseButton, Column, DragArea, Dropdown, EventResult,
-    Icon, IconButton, IconInput, IconKind, MsgQueue, MultiPanel, Node, Overlay, Padding, ReachArea,
-    Row, Scrollable, Stack, Switch, Tabs, Text, TextArea, TextInput, TitleBar, Widget,
+    self, Box as UiBox, Button, Checkbox, CloseButton, Column, ContextMenu, DragArea, Dropdown,
+    EventResult, Icon, IconButton, IconInput, IconKind, MenuItem, MsgQueue, MultiPanel, Node,
+    Overlay, Padding, ReachArea, Row, Scrollable, Stack, Switch, Tabs, Text, TextArea, TextInput,
+    TitleBar, Widget,
 };
 use danqing::{
     App, AsyncJob, BackgroundConfig, Color, Crossfade, Easing, Event, GlobalHotkey, Key,
@@ -93,6 +94,8 @@ struct Showcase {
     last_elapsed: std::time::Duration,
     /// 伸手仲裁演示: 最近一次手势协议消息 ("未按" / "已按住" / "已撤防")。
     reach_state: String,
+    /// 右键菜单演示: 最近触发的动作名。
+    menu_action: String,
     /// 动画原语演示: 补间 (目标由按钮翻转)。
     anim_tween: Tween,
     /// 动画原语演示: 补间目标 (0/1 交替)。
@@ -194,6 +197,8 @@ enum Msg {
     OverlayDemoClose,
     /// 伸手仲裁演示: 撤防 (转拖拽/早抬起)。
     ReachCancel,
+    /// 右键菜单演示: 条目触发 (记录动作名)。
+    MenuAction(&'static str),
 }
 
 impl App for Showcase {
@@ -319,6 +324,7 @@ impl App for Showcase {
                 // 关闭后焦点回「打开」按钮 (App::focus_request 协议演示)。
                 self.focus_back = Some("overlay-demo-open");
             }
+            Msg::MenuAction(name) => self.menu_action = name.into(),
         }
     }
 
@@ -1254,6 +1260,49 @@ fn icon_text_button_card(t: &LightTheme) -> impl Widget + 'static {
         )
 }
 
+/// 右键菜单演示（ContextMenu）：注册区内右键弹出，icon+文字+快捷键+禁用+分隔线。
+fn context_menu_card(t: &LightTheme) -> impl Widget + 'static {
+    let hint = Text::new("在此区域右键 → 弹出上下文菜单（↑↓/Enter/Esc 可键盘导航）")
+        .font_size(t.font_size_body())
+        .color(t.text_secondary());
+    let status = Text::bind(|s: &Showcase| format!("最近动作：{}", s.menu_action))
+        .font_size(t.font_size_body())
+        .color(t.text_primary());
+    ContextMenu::new(
+        UiBox::themed(t)
+            .radius(t.radius_md())
+            .height(120.0)
+            .child(Padding::all(
+                t.spacing_md(),
+                Column::new().gap(t.spacing_sm()).child(hint).child(status),
+            )),
+    )
+    .item(
+        MenuItem::new("复制")
+            .icon(IconKind::Copy)
+            .shortcut("Ctrl+C")
+            .on_click(|| Msg::MenuAction("复制")),
+    )
+    .item(
+        MenuItem::new("粘贴")
+            .icon(IconKind::Paperclip)
+            .shortcut("Ctrl+V")
+            .disabled(true),
+    )
+    .separator()
+    .item(
+        MenuItem::new("删除")
+            .icon(IconKind::Trash)
+            .shortcut("Del")
+            .disabled(true),
+    )
+    .item(
+        MenuItem::new("设置")
+            .icon(IconKind::Settings)
+            .on_click(|| Msg::MenuAction("设置")),
+    )
+}
+
 /// 基础页：按钮与文本。
 fn page_base(t: &LightTheme) -> impl Widget + 'static {
     page(
@@ -1277,6 +1326,11 @@ fn page_base(t: &LightTheme) -> impl Widget + 'static {
                 t,
                 "阴影 surface（shadow_sm / md / lg）",
                 ShadowDemo::new(t),
+            ))
+            .child(card(
+                t,
+                "右键菜单（ContextMenu，注册区右键）",
+                context_menu_card(t),
             ))
             .child(card(t, "按钮与计数", counter_row(t)))
             .child(card(
@@ -2129,6 +2183,7 @@ fn main() -> anyhow::Result<()> {
         },
         last_elapsed: std::time::Duration::ZERO,
         reach_state: "未按".into(),
+        menu_action: "无".into(),
         anim_tween: Tween::new(std::time::Duration::from_millis(800), Easing::EaseInOut),
         anim_tween_target: 0.0,
         anim_tween_value: 0.0,
