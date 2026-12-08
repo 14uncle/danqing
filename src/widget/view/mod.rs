@@ -3,11 +3,13 @@
 
 //! 视图组件: 滚动视口与可见性切换。
 
+mod context_menu;
 mod multi_panel;
 mod overlay;
 mod scrollable;
 mod tabs;
 
+pub use context_menu::{ContextMenu, MenuItem};
 pub use multi_panel::MultiPanel;
 pub use overlay::Overlay;
 pub use scrollable::{ScrollAxis, Scrollable};

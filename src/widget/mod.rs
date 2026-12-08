@@ -25,7 +25,7 @@ pub(crate) use focus::cursor_at;
 pub use form::{Checkbox, CheckboxColors, Dropdown, IconInput, Switch, TextArea, TextInput};
 pub use layout::{Box, Center, Column, CrossAlign, DragArea, Padding, ReachArea, Row, Stack};
 pub use title_bar::{EmbedAlign, LogoKind, TitleBar, TitleBarStyle};
-pub use view::{MultiPanel, Overlay, ScrollAxis, Scrollable, Tabs};
+pub use view::{ContextMenu, MenuItem, MultiPanel, Overlay, ScrollAxis, Scrollable, Tabs};
 
 use std::any::Any;
 
@@ -348,6 +348,47 @@ fn dispatch_popup_in(
     None
 }
 
+/// 弹层优先键盘分发。
+///
+/// 与 [`dispatch_popup_event`] 的鼠标按下同语义「**命中即拥有**」: 一旦某节点
+/// 有弹层展开, `Key { pressed: true }` 即送达它, 它返回 `Ignored` 也**不**回落
+/// 焦点路由 —— 菜单条目是 paint-only 虚拟行、不在焦点链上, 键盘导航只能经此
+/// 通道到达弹层持有者 (右键菜单、Dropdown 列表)。
+///
+/// 只处理 `Event::Key { pressed: true }`; **无弹层展开时返回 `None`**,
+/// 既有焦点路由零变化。多弹层并存时送达 z 序最上 (子节点倒序、自身最后,
+/// 与 [`dispatch_popup_in`] 同序); 模态屏障收束同 [`popup_scope`]。
+pub(crate) fn dispatch_popup_key(
+    root: &mut Node,
+    event: &Event,
+    msgs: &mut MsgQueue,
+) -> Option<EventResult> {
+    if !matches!(event, Event::Key { pressed: true, .. }) {
+        return None;
+    }
+    let path = popup_scope(root);
+    let scope = match &path {
+        Some(path) => at_path_mut(root, path),
+        None => root,
+    };
+    dispatch_popup_key_in(scope, event, msgs)
+}
+
+/// [`dispatch_popup_key`] 的递归体: 子节点倒序优先, 自身最后。
+fn dispatch_popup_key_in(
+    node: &mut Node,
+    event: &Event,
+    msgs: &mut MsgQueue,
+) -> Option<EventResult> {
+    for child in node.children_mut().iter_mut().rev() {
+        if let Some(result) = dispatch_popup_key_in(child, event, msgs) {
+            return Some(result);
+        }
+    }
+    let area = node.popup_area()?;
+    Some(node.event(event, area, msgs))
+}
+
 /// 弹层外点收起。
 ///
 /// 找到第一个「弹层展开且 `p` 落在其弹层区域与 [`Widget::hit_area`] 之外」的
@@ -509,6 +550,8 @@ mod tests {
         paints: Rc<Cell<usize>>,
         /// `on_popup_dismiss` 调用次数。
         dismissals: Rc<Cell<usize>>,
+        /// 收到的键盘事件次数。
+        keys: Rc<Cell<usize>>,
     }
 
     /// 弹层探针: 声明弹层区域与 hit_area, 记录触达情况。
@@ -526,6 +569,7 @@ mod tests {
                 seen: Rc::new(RefCell::new(Vec::new())),
                 paints: Rc::new(Cell::new(0)),
                 dismissals: Rc::new(Cell::new(0)),
+                keys: Rc::new(Cell::new(0)),
             };
             let probe = Self {
                 popup,
@@ -554,6 +598,9 @@ mod tests {
         fn event(&mut self, event: &Event, _area: Rect, _msgs: &mut MsgQueue) -> EventResult {
             if let Some(p) = event.position() {
                 self.handles.seen.borrow_mut().push(p);
+            }
+            if matches!(event, Event::Key { .. }) {
+                self.handles.keys.set(self.handles.keys.get() + 1);
             }
             if self.consume {
                 EventResult::Consumed
@@ -940,5 +987,56 @@ mod tests {
             "命中即拥有: 应是 Some(Ignored) 而非 None"
         );
         assert_eq!(h.seen.borrow().len(), 1, "事件确实送达了持有者");
+    }
+
+    /// 按下任意主键的合成事件。
+    fn key_down() -> Event {
+        Event::Key {
+            key: Key::Named(NamedKey::ArrowDown),
+            pressed: true,
+            shift: false,
+            ctrl: false,
+            alt: false,
+        }
+    }
+
+    #[test]
+    fn dispatch_popup_key_delivers_to_popup_owner() {
+        // 弹层展开期间 Key 直达持有者（菜单键盘导航的唯一通路）。
+        let (owner, h) = Probe::new(Some(popup_rect()), control_rect());
+        let mut root = node(owner);
+        let mut msgs = MsgQueue::new();
+
+        assert_eq!(
+            dispatch_popup_key(&mut root, &key_down(), &mut msgs),
+            Some(EventResult::Consumed)
+        );
+        assert_eq!(h.keys.get(), 1, "Key 送达弹层持有者");
+    }
+
+    #[test]
+    fn dispatch_popup_key_ignored_is_swallowed() {
+        // 与鼠标弹层同语义「命中即拥有」: Ignored 不回落焦点路由。
+        let (owner, h) = Probe::ignoring(Some(popup_rect()), control_rect());
+        let mut root = node(owner);
+        let mut msgs = MsgQueue::new();
+
+        assert_eq!(
+            dispatch_popup_key(&mut root, &key_down(), &mut msgs),
+            Some(EventResult::Ignored),
+            "Ignored 也应是 Some —— 不回落"
+        );
+        assert_eq!(h.keys.get(), 1);
+    }
+
+    #[test]
+    fn dispatch_popup_key_none_without_popup() {
+        // 无弹层展开: 返回 None，既有键盘/焦点路由零变化。
+        let (owner, h) = Probe::new(None, control_rect());
+        let mut root = node(owner);
+        let mut msgs = MsgQueue::new();
+
+        assert_eq!(dispatch_popup_key(&mut root, &key_down(), &mut msgs), None);
+        assert_eq!(h.keys.get(), 0, "无弹层时 Key 不得投递");
     }
 }

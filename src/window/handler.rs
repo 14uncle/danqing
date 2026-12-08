@@ -450,6 +450,13 @@ impl<A: App> Handler<'_, A> {
             }
         }
 
+        // 弹层优先键盘: 展开的弹层 (右键菜单 / Dropdown) 持有键盘导航 ——
+        // 菜单条目是 paint-only 虚拟行、不在焦点链上。命中即拥有 (Ignored 不回落);
+        // 无弹层展开时返回 None，既有焦点路由零变化。
+        if crate::widget::dispatch_popup_key(&mut self.tree, event, &mut self.msgs).is_some() {
+            return;
+        }
+
         let Some(path) = self.focus.current().map(|p| p.to_vec()) else {
             // 无焦点时回退到应用层
             self.app.event(event);
