@@ -15,9 +15,9 @@
 
 use danqing::widget::{
     self, Box as UiBox, Button, Checkbox, CloseButton, Column, ContextMenu, DragArea, Dropdown,
-    EventResult, Icon, IconButton, IconInput, IconKind, MenuItem, MsgQueue, MultiPanel, Node,
-    Overlay, Padding, ReachArea, Row, Scrollable, Stack, Switch, Tabs, Text, TextArea, TextInput,
-    TitleBar, Widget,
+    EmptyState, EventResult, Icon, IconButton, IconInput, IconKind, MenuItem, MsgQueue, MultiPanel,
+    Node, Overlay, Padding, ReachArea, Row, Scrollable, Stack, Switch, Tabs, Text, TextArea,
+    TextInput, TitleBar, Widget,
 };
 use danqing::{
     App, AsyncJob, BackgroundConfig, Color, Crossfade, Easing, Event, GlobalHotkey, Key,
@@ -96,6 +96,8 @@ struct Showcase {
     reach_state: String,
     /// 右键菜单演示: 最近触发的动作名。
     menu_action: String,
+    /// 空状态演示: 动作按钮是否已触发。
+    empty_action_fired: bool,
     /// 动画原语演示: 补间 (目标由按钮翻转)。
     anim_tween: Tween,
     /// 动画原语演示: 补间目标 (0/1 交替)。
@@ -199,6 +201,8 @@ enum Msg {
     ReachCancel,
     /// 右键菜单演示: 条目触发 (记录动作名)。
     MenuAction(&'static str),
+    /// 空状态演示: 动作按钮触发。
+    EmptyAction,
 }
 
 impl App for Showcase {
@@ -325,6 +329,7 @@ impl App for Showcase {
                 self.focus_back = Some("overlay-demo-open");
             }
             Msg::MenuAction(name) => self.menu_action = name.into(),
+            Msg::EmptyAction => self.empty_action_fired = true,
         }
     }
 
@@ -1303,6 +1308,40 @@ fn context_menu_card(t: &LightTheme) -> impl Widget + 'static {
     )
 }
 
+/// 空状态演示（EmptyState）：只读空态 + 带动作按钮空态（按钮回显）。
+fn empty_state_card(t: &LightTheme) -> impl Widget + 'static {
+    let readonly = EmptyState::themed(t, "没有结果")
+        .icon(IconKind::Search)
+        .description("换个关键词试试");
+    let with_action = EmptyState::themed(t, "台账是空的")
+        .icon(IconKind::Folder)
+        .description("点下面的按钮记第一笔")
+        .action(
+            Button::themed(
+                t,
+                Text::new("记一笔")
+                    .font_size(t.font_size_body())
+                    .color(t.on_accent()),
+            )
+            .on_click(|| Msg::EmptyAction),
+        )
+        .action_elevated();
+    let echo = Text::bind(|s: &Showcase| {
+        if s.empty_action_fired {
+            "动作已触发：记一笔".to_string()
+        } else {
+            "动作未触发".to_string()
+        }
+    })
+    .font_size(t.font_size_small())
+    .color(t.text_secondary());
+    Column::new()
+        .gap(t.spacing_sm())
+        .child(UiBox::themed(t).height(170.0).child(readonly))
+        .child(UiBox::themed(t).height(170.0).child(with_action))
+        .child(echo)
+}
+
 /// 基础页：按钮与文本。
 fn page_base(t: &LightTheme) -> impl Widget + 'static {
     page(
@@ -1332,6 +1371,7 @@ fn page_base(t: &LightTheme) -> impl Widget + 'static {
                 "右键菜单（ContextMenu，注册区右键）",
                 context_menu_card(t),
             ))
+            .child(card(t, "空状态（EmptyState）", empty_state_card(t)))
             .child(card(t, "按钮与计数", counter_row(t)))
             .child(card(
                 t,
@@ -2184,6 +2224,7 @@ fn main() -> anyhow::Result<()> {
         last_elapsed: std::time::Duration::ZERO,
         reach_state: "未按".into(),
         menu_action: "无".into(),
+        empty_action_fired: false,
         anim_tween: Tween::new(std::time::Duration::from_millis(800), Easing::EaseInOut),
         anim_tween_target: 0.0,
         anim_tween_value: 0.0,
