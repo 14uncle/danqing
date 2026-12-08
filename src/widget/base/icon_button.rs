@@ -472,15 +472,7 @@ mod tests {
 
     #[test]
     fn paint_draws_something_for_every_kind() {
-        for kind in [
-            IconKind::Copy,
-            IconKind::Retry,
-            IconKind::More,
-            IconKind::Send,
-            IconKind::Stop,
-            IconKind::Edit,
-            IconKind::Check,
-        ] {
+        for kind in IconKind::ALL {
             let button = IconButton::new(kind).color(Color::BLACK);
             let mut rects = RectBatch::new();
             let mut texts = TextBatch::new();

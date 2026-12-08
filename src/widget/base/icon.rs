@@ -27,6 +27,21 @@ pub enum IconKind {
     Check,
 }
 
+impl IconKind {
+    /// 全部图标种类（测试、图标选择器、showcase 共用）。
+    ///
+    /// 新增变体时必须同步加入本表，否则遍历式测试会漏掉它。
+    pub const ALL: [IconKind; 7] = [
+        IconKind::Copy,
+        IconKind::Retry,
+        IconKind::More,
+        IconKind::Send,
+        IconKind::Stop,
+        IconKind::Edit,
+        IconKind::Check,
+    ];
+}
+
 /// 颜色绑定闭包：从类型擦除的应用状态产出颜色。
 type ColorBinding = Box<dyn Fn(&dyn Any) -> Color>;
 /// 图标种类绑定闭包。
@@ -402,5 +417,62 @@ mod tests {
         let size = root.layout(Constraints::loose(Size::new(400.0, 100.0)), &mut texts);
         assert!(size.width >= 16.0 + 8.0, "宽度应含图标与间距, 实际 {size:?}");
         assert!(size.height >= 16.0, "高度应至少容纳图标, 实际 {size:?}");
+    }
+
+    /// 图标测试尺寸档：小、默认、中、大。
+    const SIZES: [f32; 4] = [12.0, 16.0, 24.0, 32.0];
+
+    fn paint_at(kind: IconKind, size: f32, color: Color) -> RectBatch {
+        let mut rects = RectBatch::new();
+        paint_icon(&mut rects, kind, Rect::from_xywh(0.0, 0.0, size, size), color);
+        rects
+    }
+
+    #[test]
+    fn all_kinds_are_unique() {
+        for (i, a) in IconKind::ALL.iter().enumerate() {
+            for b in &IconKind::ALL[i + 1..] {
+                assert_ne!(a, b, "IconKind::ALL 存在重复项");
+            }
+        }
+    }
+
+    #[test]
+    fn every_kind_paints_within_bounds_at_every_size() {
+        for kind in IconKind::ALL {
+            for size in SIZES {
+                let rects = paint_at(kind, size, Color::BLACK);
+                assert!(!rects.is_empty(), "{kind:?} @ {size}px 未绘制任何图元");
+                for r in rects.instance_rects() {
+                    assert!(
+                        r.origin.x >= -0.75
+                            && r.origin.y >= -0.75
+                            && r.origin.x + r.size.width <= size + 0.75
+                            && r.origin.y + r.size.height <= size + 0.75,
+                        "{kind:?} @ {size}px 图元越界: {r:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_kind_paints_with_the_given_color() {
+        let color = Color::from_srgb8(10, 20, 30);
+        let l = crate::render::LinearRgba::from(color);
+        let expected = [l.r, l.g, l.b, l.a];
+        for kind in IconKind::ALL {
+            let rects = paint_at(kind, 24.0, color);
+            assert!(!rects.instance_colors().is_empty(), "{kind:?} 未绘制");
+            for c in rects.instance_colors() {
+                assert_eq!(c, expected, "{kind:?} 图元颜色与传入颜色不一致");
+            }
+        }
+    }
+
+    #[test]
+    fn zero_size_paints_nothing() {
+        let rects = paint_at(IconKind::Check, 0.0, Color::BLACK);
+        assert!(rects.is_empty(), "0 尺寸不应产出图元");
     }
 }

@@ -65,13 +65,13 @@ Source spec: `docs/specs/SPEC-icon-set.md` · Plan: `tasks/plan-icon-set.md`
 **Description：** 增加 `IconKind::ALL: [IconKind; N]`，先覆盖当前全部变体（7 种）；把 `icon_button.rs` 的「每种图标都画得出」测试改为遍历 `ALL`；在 `icon.rs` 测试模块建立可复用的「画出 / 不越界 / 颜色不串」断言 helper，供后续任务直接复用。本任务不新增图标。
 
 **Acceptance：**
-- [ ] `IconKind::ALL` 覆盖当前每个变体，无重复
-- [ ] 测试遍历 `ALL`：每种至少画出一个图元
-- [ ] 测试遍历 `ALL` × 尺寸 {12,16,24,32}：所有图元落在方形内（容差 0.75px）
-- [ ] 所有图元颜色等于传入颜色（线性空间比较）
-- [ ] `icon_button.rs` 不再手写 7 项清单
+- [x] `IconKind::ALL` 覆盖当前每个变体，无重复
+- [x] 测试遍历 `ALL`：每种至少画出一个图元
+- [x] 测试遍历 `ALL` × 尺寸 {12,16,24,32}：所有图元落在方形内（容差 0.75px）
+- [x] 所有图元颜色等于传入颜色（线性空间比较）
+- [x] `icon_button.rs` 不再手写 7 项清单
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-08；`all_kinds_are_unique` + 遍历式画得出/越界/颜色 + 0 尺寸四测）
 **Verification：** `cargo test --lib icon`
 **Dependencies：** T2
 **Files：** `src/widget/base/icon.rs`、`src/widget/base/icon_button.rs`
