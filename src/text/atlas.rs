@@ -65,6 +65,50 @@ pub enum AtlasError {
     },
 }
 
+/// 双线性缩放单通道 alpha 掩码。
+///
+/// `src` 为 `src_w × src_h` 行主序 alpha；尺寸非法/数据不足返回空 Vec。
+/// 用于把 64px IconPark 掩码缩到目标物理像素。
+pub fn resize_alpha(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec<u8> {
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return Vec::new();
+    }
+    let expected = (src_w as usize) * (src_h as usize);
+    if src.len() < expected {
+        return Vec::new();
+    }
+    if src_w == dst_w && src_h == dst_h {
+        return src[..expected].to_vec();
+    }
+
+    let mut out = vec![0u8; (dst_w as usize) * (dst_h as usize)];
+    let scale_x = src_w as f32 / dst_w as f32;
+    let scale_y = src_h as f32 / dst_h as f32;
+    for y in 0..dst_h {
+        let sy = (y as f32 + 0.5) * scale_y - 0.5;
+        let y0 = sy.floor().max(0.0) as u32;
+        let y1 = (y0 + 1).min(src_h - 1);
+        let fy = (sy - y0 as f32).clamp(0.0, 1.0);
+        for x in 0..dst_w {
+            let sx = (x as f32 + 0.5) * scale_x - 0.5;
+            let x0 = sx.floor().max(0.0) as u32;
+            let x1 = (x0 + 1).min(src_w - 1);
+            let fx = (sx - x0 as f32).clamp(0.0, 1.0);
+
+            let p00 = f32::from(src[(y0 * src_w + x0) as usize]);
+            let p10 = f32::from(src[(y0 * src_w + x1) as usize]);
+            let p01 = f32::from(src[(y1 * src_w + x0) as usize]);
+            let p11 = f32::from(src[(y1 * src_w + x1) as usize]);
+            let top = p00 + (p10 - p00) * fx;
+            let bottom = p01 + (p11 - p01) * fx;
+            out[(y * dst_w + x) as usize] = (top + (bottom - top) * fy)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
+}
+
 /// 字形图集 (u8 alpha 单通道位图 + bucket 分配器)。
 pub struct GlyphAtlas {
     packer: BucketedAtlasAllocator,
@@ -420,5 +464,33 @@ mod tests {
         let data = vec![255u8; 10];
         let result = atlas.get_or_insert_mask(1, 16, 16, 16, &data);
         assert!(matches!(result, Err(AtlasError::InvalidMask { .. })));
+    }
+
+    // ---- 掩码缩放 ----
+
+    #[test]
+    fn resize_alpha_scales_2x2_to_4x4() {
+        let src = [0u8, 255, 255, 0];
+        let out = resize_alpha(&src, 2, 2, 4, 4);
+        assert_eq!(out.len(), 16);
+        assert!(out.iter().any(|&p| p > 0), "缩放后必须有覆盖");
+    }
+
+    #[test]
+    fn resize_alpha_same_size_is_identity() {
+        let src = [1u8, 2, 3, 4, 5, 6, 7, 8, 9];
+        let out = resize_alpha(&src, 3, 3, 3, 3);
+        assert_eq!(out, src);
+    }
+
+    #[test]
+    fn resize_alpha_zero_size_is_empty() {
+        assert!(resize_alpha(&[1, 2, 3, 4], 2, 2, 0, 4).is_empty());
+        assert!(resize_alpha(&[1, 2, 3, 4], 2, 2, 4, 0).is_empty());
+    }
+
+    #[test]
+    fn resize_alpha_rejects_short_input() {
+        assert!(resize_alpha(&[1, 2, 3], 2, 2, 4, 4).is_empty());
     }
 }

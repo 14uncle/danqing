@@ -88,13 +88,13 @@ Source spec: `docs/specs/SPEC-iconpark-2026-12-08.md` · Plan: `tasks/plan-iconp
 **Description：** 在 `src/render/text.rs` 增加 `push_icon(id, src, src_px, rect, color)`：逻辑 rect × scale → 物理；从 64px 掩码双线性缩放到目标物理 px；入图集/命中缓存；push `GlyphInstance`（落点吸附物理像素格、UV、线性色、裁剪、层标记）。缩放函数放 `text/atlas.rs` 并单测。
 
 **Acceptance：**
-- [ ] 每次调用 push 一个图标实例，尺寸 = 逻辑尺寸 × scale
-- [ ] 颜色为线性空间且随实例色变化
-- [ ] UV 指向该图标在图集中的区域
-- [ ] `push_layer` 后图标属于当前层
-- [ ] 0/负尺寸 no-op；同 (id, px) 不重复插入图集
+- [x] 每次调用 push 一个图标实例，尺寸 = 逻辑尺寸 × scale
+- [x] 颜色为线性空间且随实例色变化
+- [x] UV 指向该图标在图集中的区域
+- [x] `push_layer` 后图标属于当前层
+- [x] 0/负尺寸 no-op；同 (id, px) 不重复插入图集
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-08；`resize_alpha` 4 测 + `push_icon` 5 测全绿）
 **Verification：** `cargo test --lib render::text`
 **Dependencies：** T0、T3
 **Files：** `src/render/text.rs`、`src/text/atlas.rs`

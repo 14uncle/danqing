@@ -279,6 +279,72 @@ impl TextBatch {
         }
     }
 
+    /// 按逻辑矩形绘制一个图标掩码（IconPark A8）。
+    ///
+    /// `src` 是 `src_px × src_px` 的 alpha 掩码；内部缩放到物理像素后入图集，
+    /// 以实例色 tint。落点吸附物理像素格，避免线性采样发虚。
+    pub fn push_icon(
+        &mut self,
+        id: u16,
+        src: &[u8],
+        src_px: u32,
+        rect: crate::Rect,
+        color: Color,
+    ) {
+        let phys = (rect.size.width.min(rect.size.height) * self.scale)
+            .round()
+            .max(0.0) as u32;
+        if phys == 0 {
+            return;
+        }
+
+        let resized = crate::text::resize_alpha(src, src_px, src_px, phys, phys);
+        let info = match self
+            .atlas
+            .get_or_insert_mask(id, phys as u16, phys, phys, &resized)
+        {
+            Ok(info) => info,
+            Err(err) => {
+                log::warn!("图标掩码入图集失败，跳过：id={id} ({phys}px)：{err}");
+                return;
+            }
+        };
+
+        let atlas_size = self.atlas.size() as f32;
+        let gx = (rect.origin.x * self.scale).round();
+        let gy = (rect.origin.y * self.scale).round();
+        let glyph_rect = crate::Rect::from_xywh(gx, gy, phys as f32, phys as f32);
+        let (clip_min, clip_max) = match self.current_clip() {
+            Some(clip) => match clip.intersect(&glyph_rect) {
+                Some(intersection) => (
+                    [intersection.origin.x, intersection.origin.y],
+                    [
+                        intersection.origin.x + intersection.size.width,
+                        intersection.origin.y + intersection.size.height,
+                    ],
+                ),
+                None => return,
+            },
+            None => (NO_CLIP_MIN, NO_CLIP_MAX),
+        };
+
+        self.instances.push(GlyphInstance {
+            dst_pos: [gx, gy],
+            dst_size: [phys as f32, phys as f32],
+            uv_min: [
+                info.uv_min.0 as f32 / atlas_size,
+                info.uv_min.1 as f32 / atlas_size,
+            ],
+            uv_max: [
+                info.uv_max.0 as f32 / atlas_size,
+                info.uv_max.1 as f32 / atlas_size,
+            ],
+            color: LinearRgba::from(color),
+            clip_min,
+            clip_max,
+        });
+    }
+
     /// 清空本帧实例与层标记 (字体与图集保留)。
     pub fn clear(&mut self) {
         self.instances.clear();
@@ -663,6 +729,93 @@ mod tests {
         let c = batch.instance_colors()[0];
         assert!((c.r - 0.21404).abs() < 1e-4, "r 实得 {} (未解码?)", c.r);
         assert_eq!(c.a, 1.0, "alpha 不参与色彩空间转换");
+    }
+
+    fn test_mask() -> Vec<u8> {
+        let mut mask = vec![0u8; 64 * 64];
+        for y in 16..48 {
+            for x in 16..48 {
+                mask[y * 64 + x] = 255;
+            }
+        }
+        mask
+    }
+
+    #[test]
+    fn push_icon_emits_physical_instance_and_linear_tint() {
+        let mut batch = TextBatch::new();
+        let mask = test_mask();
+        batch.push_icon(
+            7,
+            &mask,
+            64,
+            Rect::from_xywh(10.0, 20.0, 16.0, 16.0),
+            Color::rgb(0.5, 0.5, 0.5),
+        );
+        assert_eq!(batch.len(), 1);
+        let inst = &batch.instances[0];
+        assert_eq!(inst.dst_pos, [10.0, 20.0]);
+        assert_eq!(inst.dst_size, [16.0, 16.0]);
+        assert!(inst.uv_min[0] > 0.0 && inst.uv_max[0] <= 1.0);
+        assert!(
+            (inst.color.r - 0.21404).abs() < 1e-4,
+            "图标颜色应解码到线性空间, 实得 {}",
+            inst.color.r
+        );
+    }
+
+    #[test]
+    fn push_icon_scales_with_dpi() {
+        let mut batch = TextBatch::new();
+        batch.set_scale_factor(2.0);
+        let mask = test_mask();
+        batch.push_icon(
+            7,
+            &mask,
+            64,
+            Rect::from_xywh(10.0, 20.0, 16.0, 16.0),
+            Color::BLACK,
+        );
+        let inst = &batch.instances[0];
+        assert_eq!(inst.dst_pos, [20.0, 40.0]);
+        assert_eq!(inst.dst_size, [32.0, 32.0]);
+    }
+
+    #[test]
+    fn push_icon_caches_mask_by_id_and_px() {
+        let mut batch = TextBatch::new();
+        let mask = test_mask();
+        let rect = Rect::from_xywh(0.0, 0.0, 16.0, 16.0);
+        batch.push_icon(7, &mask, 64, rect, Color::BLACK);
+        batch.push_icon(7, &mask, 64, rect, Color::BLACK);
+        assert_eq!(batch.len(), 2, "两次调用应各产出一个实例");
+        assert_eq!(batch.atlas.mask_count(), 1, "同 id+px 只占一次图集");
+    }
+
+    #[test]
+    fn push_icon_zero_size_is_noop() {
+        let mut batch = TextBatch::new();
+        let mask = test_mask();
+        batch.push_icon(
+            7,
+            &mask,
+            64,
+            Rect::from_xywh(0.0, 0.0, 0.0, 0.0),
+            Color::BLACK,
+        );
+        assert!(batch.is_empty());
+    }
+
+    #[test]
+    fn push_icon_respects_layers() {
+        let mut batch = TextBatch::new();
+        let mask = test_mask();
+        let rect = Rect::from_xywh(0.0, 0.0, 16.0, 16.0);
+        batch.push_icon(7, &mask, 64, rect, Color::BLACK);
+        let first = batch.len();
+        batch.push_layer();
+        batch.push_icon(8, &mask, 64, rect, Color::BLACK);
+        assert_eq!(batch.layer_spans(), vec![0..first, first..batch.len()]);
     }
 
     #[test]
