@@ -1,0 +1,210 @@
+# TODO：矢量图标集与 Icon 组件（V1）
+
+Source spec: `docs/specs/SPEC-icon-set.md` · Plan: `tasks/plan-icon-set.md`
+能力地图：`docs/specs/capability-map.md` → module `icon-set`
+状态：**待用户批准**（批准前不编码）
+
+---
+
+### T0 基线验证
+
+**Description：** 在**当前工作区**（含未提交改动：`icon.rs` 线径微调、markdown/scrollable 等在途改动）跑一遍三件套，记录既有失败/警告，作为本线起点。不改任何代码。
+
+**Acceptance：**
+- [ ] `cargo test --lib --tests` 结果记录（通过/失败清单）
+- [ ] `cargo clippy -- -D warnings` 结果记录
+- [ ] 明确标注哪些失败/警告属于既有在途工作，非本线引入
+
+**状态：** 未开始
+**Verification：** 上述两条命令原样执行
+**Dependencies：** 无
+**Files：** 无（只读）
+**Scope：** XS
+
+---
+
+### T1 Theme::icon_size 默认 token
+
+**Description：** 在 `Theme` trait 增加 `fn icon_size(&self) -> f32 { 16.0 }`，带默认实现，现有 `LightTheme` / `DarkTheme` / 自定义主题零改动即可编译。位置靠近 `control_height`。
+
+**Acceptance：**
+- [ ] `Theme::icon_size()` 默认返回 16.0
+- [ ] `LightTheme` / `DarkTheme` 不写 override 也能取到 16.0
+- [ ] 现有自定义 Theme 实现未因新增方法而编译失败
+
+**状态：** 未开始
+**Verification：** `cargo test --lib` + `cargo clippy -- -D warnings`
+**Dependencies：** T0
+**Files：** `src/theme.rs`、`tests/design_system.rs`（如已有 token 断言）
+**Scope：** S
+
+---
+
+### T2 Icon 叶子组件
+
+**Description：** 在 `src/widget/base/icon.rs` 增加 `Icon` 组件：`new` / `themed` / `size` / `color` / `bind_color` / `bind_kind`；实现 `Widget` 的 `layout`（`constraints.constrain(Size::new(size,size))`）、`paint`（区域内居中 `paint_icon`）、`event`（Ignored）、`hit_area`（None）。经 `base/mod.rs`、`widget/mod.rs`、`lib.rs` 导出。**不新增文件**，与 `IconKind` 同文件。
+
+**Acceptance：**
+- [ ] loose 约束下 layout 精确返回 `size × size`
+- [ ] tight 约束下被夹取、不溢出
+- [ ] `themed` 取 `theme.icon_size()` 与 `theme.text_secondary()`
+- [ ] `bind_color` / `bind_kind` 在 `sync` 后生效
+- [ ] 能与 `Row` + `Text` 并排，尺寸与间距符合预期（单测覆盖）
+- [ ] `use danqing::{Icon, IconKind}` 可用（lib.rs re-export）
+
+**状态：** 未开始
+**Verification：** `cargo test --lib icon`
+**Dependencies：** T1
+**Files：** `src/widget/base/icon.rs`、`src/widget/base/mod.rs`、`src/widget/mod.rs`、`src/lib.rs`
+**Scope：** M
+
+---
+
+### T3 IconKind::ALL + 遍历式测试骨架
+
+**Description：** 增加 `IconKind::ALL: [IconKind; N]`，先覆盖当前全部变体（7 种）；把 `icon_button.rs` 的「每种图标都画得出」测试改为遍历 `ALL`；在 `icon.rs` 测试模块建立可复用的「画出 / 不越界 / 颜色不串」断言 helper，供后续任务直接复用。本任务不新增图标。
+
+**Acceptance：**
+- [ ] `IconKind::ALL` 覆盖当前每个变体，无重复
+- [ ] 测试遍历 `ALL`：每种至少画出一个图元
+- [ ] 测试遍历 `ALL` × 尺寸 {12,16,24,32}：所有图元落在方形内（容差 0.75px）
+- [ ] 所有图元颜色等于传入颜色（线性空间比较）
+- [ ] `icon_button.rs` 不再手写 7 项清单
+
+**状态：** 未开始
+**Verification：** `cargo test --lib icon`
+**Dependencies：** T2
+**Files：** `src/widget/base/icon.rs`、`src/widget/base/icon_button.rs`
+**Scope：** S
+
+---
+
+## Checkpoint A（地基）
+
+- [ ] `cargo test --lib` 全绿
+- [ ] `cargo clippy -- -D warnings` 零警告
+- [ ] `Row(Icon + Text)` 并排布局有单测
+- [ ] 用户确认任务拆分后进入 Phase 2
+
+---
+
+### T4 既有 7 种视觉复核与优化
+
+**Description：** 逐一复核 `Copy` / `Retry` / `More` / `Send` / `Stop` / `Edit` / `Check` 在 12/16/24/32px 下的观感；语义与 API 不变，几何按需优化（线径、比例、圆角、图形辨识度）。以本任务定下后续 18 种新图标的线径/圆角基线；记录改了哪些、为什么。
+
+**Acceptance：**
+- [ ] 7 种全部在 4 档尺寸下实看并记录结论（保留 / 调整）
+- [ ] 调整项语义不变，12px 仍可辨
+- [ ] 未调整项也确认与目标风格一致
+- [ ] 改动不破坏 `IconButton` / `Markdown` 既有用法（编译 + 测试绿）
+- [ ] 用户看 showcase 确认观感不低于当前版本
+
+**状态：** 未开始
+**Verification：** `cargo test --lib icon` + `cargo run --example danqing-showcase`（人工看）
+**Dependencies：** T3
+**Files：** `src/widget/base/icon.rs`
+**Scope：** M
+
+---
+
+### T5 箭头/动作组 8 种
+
+**Description：** 新增 `Search`、`Plus`、`Close`、`ArrowLeft`、`ArrowRight`、`ArrowUp`、`ArrowDown`、`ChevronDown`：enum 变体 + `paint_icon` 分支 + `ALL` 补齐。沿用 T4 定下的线径/圆角基线；图形外缘控制在 0.46s 内。
+
+**Acceptance：**
+- [ ] 8 种全部进 enum、`paint_icon`、`ALL`
+- [ ] 每种在 12/16/24/32px 画得出、不越界、颜色不串
+- [ ] `ArrowLeft/Right/Up/Down` 方向语义正确（俯视可辨）
+
+**状态：** 未开始
+**Verification：** `cargo test --lib icon`
+**Dependencies：** T4
+**Files：** `src/widget/base/icon.rs`
+**Scope：** M
+
+---
+
+### T6 对象组 6 种
+
+**Description：** 新增 `Folder`、`File`、`Settings`、`Calendar`、`Trash`、`Link`：enum + `paint_icon` + `ALL`。`Settings` 用滑杆范式（三条横线 + 错位旋钮），不画齿轮；`Link` 用两个斜向交叠的圆角环 + 连接杆。
+
+**Acceptance：**
+- [ ] 6 种全部进 enum、`paint_icon`、`ALL`
+- [ ] 每种在 12/16/24/32px 画得出、不越界、颜色不串
+- [ ] `Settings` / `Calendar` / `Trash` 在 12px 下仍可辨语义
+
+**状态：** 未开始
+**Verification：** `cargo test --lib icon`
+**Dependencies：** T4（与 T5 可并行概念上，但同文件，串行执行）
+**Files：** `src/widget/base/icon.rs`
+**Scope：** M
+
+---
+
+### T7 状态/通信组 4 种
+
+**Description：** 新增 `Warning`、`Info`、`Chat`、`List`：enum + `paint_icon` + `ALL`。
+
+**Acceptance：**
+- [ ] 4 种全部进 enum、`paint_icon`、`ALL`
+- [ ] 每种在 12/16/24/32px 画得出、不越界、颜色不串
+- [ ] `Warning` 三角描边闭合、感叹号不触边
+
+**状态：** 未开始
+**Verification：** `cargo test --lib icon`
+**Dependencies：** T4
+**Files：** `src/widget/base/icon.rs`
+**Scope：** S
+
+---
+
+## Checkpoint B（变体）
+
+- [ ] 25 种 × {12,16,24,32} 全部「画得出 + 不越界 + 颜色不串」
+- [ ] `IconKind::ALL` 无重复、无遗漏
+- [ ] 既有 7 种与新 18 种线径/圆角风格统一（showcase 实机确认）
+- [ ] `cargo test --lib` 全绿
+
+---
+
+### T8 showcase 图标集演示卡 + 计数锁
+
+**Description：** 在 `examples/showcase.rs` 新增「图标集」卡片：25 种按 16px 与 24px 两行铺开，附一个 `Row(Icon + Text)` 的按钮样例；在 `icon.rs` 加 `ALL.len() == 25` 的计数锁测试。
+
+**Acceptance：**
+- [ ] showcase 能显示 25 种图标，12/16/24px 观感可查
+- [ ] `ALL.len() == 25` 测试存在且通过
+- [ ] 演示卡不破坏既有 showcase 卡片
+
+**状态：** 未开始
+**Verification：** `cargo test --lib` + `cargo run --example danqing-showcase`（人工看）
+**Dependencies：** T5、T6、T7
+**Files：** `examples/showcase.rs`、`src/widget/base/icon.rs`
+**Scope：** S
+
+---
+
+### T9 三件套 + review 收口
+
+**Description：** 跑 `cargo fmt` + `cargo clippy -- -D warnings` + `cargo test --lib --tests`；按农场纪律执行 `/agent-skills:code-review-and-quality`，随后 code-simplify；把 spec 成功判据 8 条逐条对应到测试或人工项。
+
+**Acceptance：**
+- [ ] 三件套全绿
+- [ ] code-review 通过，无未处理的重要问题
+- [ ] spec 成功判据 8 条逐条有归属
+- [ ] 用户人工验收（showcase 观感，含既有 7 种复核结论）
+
+**状态：** 未开始
+**Verification：** 上述命令 + review
+**Dependencies：** T8
+**Files：** `tasks/todo-icon-set.md`（记录）
+**Scope：** S
+
+---
+
+## 风险备注
+
+1. 当前工作区有未提交改动，T0 基线可能不绿；先记录，不顺手修无关项。
+2. T4–T7 同改 `src/widget/base/icon.rs`，串行执行。
+3. 所有新图标必须同时进 `IconKind::ALL`，否则 T3 的遍历测试立刻红。
+4. 改既有 7 种观感会影响围炉等已用产品；语义/API 不变，showcase 与用户确认兜底。
