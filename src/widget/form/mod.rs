@@ -9,6 +9,7 @@
 mod checkbox;
 mod dropdown;
 mod icon_input;
+mod segmented;
 mod switch;
 mod text_area;
 mod text_editor;
@@ -17,6 +18,7 @@ mod text_input;
 pub use checkbox::{Checkbox, CheckboxColors};
 pub use dropdown::Dropdown;
 pub use icon_input::IconInput;
+pub use segmented::SegmentedControl;
 pub use switch::Switch;
 pub use text_area::TextArea;
 pub use text_input::TextInput;
