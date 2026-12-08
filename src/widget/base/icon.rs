@@ -404,16 +404,16 @@ pub fn paint_icon(rects: &mut RectBatch, kind: IconKind, area: Rect, color: Colo
             );
         }
         IconKind::Edit => {
-            // 铅笔（2026-12-08 条 2）：细笔身 + 左下加粗笔尖 + 笔尾横档，
-            // 三笔都取同一线径基线，小尺寸下轮廓清楚（旧版一根粗斜杆像一个斜杠）。
-            let thickness = (s * 0.08).max(1.4);
-            let tail = Point::new(cx + s * 0.30, cy - s * 0.26);
-            let head = Point::new(cx - s * 0.22, cy + s * 0.26);
+            // 铅笔（2026-12-08 视觉复核）：16px 下旧版仍像一根斜杠；加粗笔身、
+            // 加长笔尖、放大笔尾横档，让「笔」的轮廓在小尺寸立得住。
+            let thickness = (s * 0.10).max(1.5);
+            let tail = Point::new(cx + s * 0.28, cy - s * 0.28);
+            let head = Point::new(cx - s * 0.20, cy + s * 0.20);
             push_diagonal(rects, tail, head, thickness, color);
             // 笔尖：左下方向加粗短段。
             push_diagonal(
                 rects,
-                Point::new(cx - s * 0.34, cy + s * 0.38),
+                Point::new(cx - s * 0.34, cy + s * 0.34),
                 head,
                 thickness * 1.6,
                 color,
@@ -421,8 +421,8 @@ pub fn paint_icon(rects: &mut RectBatch, kind: IconKind, area: Rect, color: Colo
             // 笔尾横档：与笔身垂直的短横（橡皮头分界）。
             push_diagonal(
                 rects,
-                Point::new(tail.x - s * 0.07, tail.y - s * 0.07),
-                Point::new(tail.x + s * 0.07, tail.y + s * 0.07),
+                Point::new(tail.x - s * 0.09, tail.y - s * 0.09),
+                Point::new(tail.x + s * 0.09, tail.y + s * 0.09),
                 thickness,
                 color,
             );
@@ -904,6 +904,11 @@ mod tests {
         let mut rects = RectBatch::new();
         paint_icon(&mut rects, kind, Rect::from_xywh(0.0, 0.0, size, size), color);
         rects
+    }
+
+    #[test]
+    fn all_kinds_count_is_25() {
+        assert_eq!(IconKind::ALL.len(), 25, "图标集应为 25 种");
     }
 
     #[test]

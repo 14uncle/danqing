@@ -172,11 +172,11 @@ Source spec: `docs/specs/SPEC-icon-set.md` · Plan: `tasks/plan-icon-set.md`
 **Description：** 在 `examples/showcase.rs` 新增「图标集」卡片：25 种按 16px 与 24px 两行铺开，附一个 `Row(Icon + Text)` 的按钮样例；在 `icon.rs` 加 `ALL.len() == 25` 的计数锁测试。
 
 **Acceptance：**
-- [ ] showcase 能显示 25 种图标，12/16/24px 观感可查
-- [ ] `ALL.len() == 25` 测试存在且通过
-- [ ] 演示卡不破坏既有 showcase 卡片
+- [x] showcase 能显示 25 种图标，12/16/24px 观感可查（12/16 各一行，24 两行）
+- [x] `ALL.len() == 25` 测试存在且通过
+- [x] 演示卡不破坏既有 showcase 卡片（构建 + PrintWindow 实机截图确认）
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-08；屏幕复核发现 Edit 16px 退化成斜杠，已同步加粗笔身/笔尖/笔尾）
 **Verification：** `cargo test --lib` + `cargo run --example danqing-showcase`（人工看）
 **Dependencies：** T5、T6、T7
 **Files：** `examples/showcase.rs`、`src/widget/base/icon.rs`

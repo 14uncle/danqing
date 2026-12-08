@@ -15,8 +15,8 @@
 
 use danqing::widget::{
     self, Box as UiBox, Button, Checkbox, CloseButton, Column, DragArea, Dropdown, EventResult,
-    IconInput, MsgQueue, MultiPanel, Node, Overlay, Padding, ReachArea, Row, Scrollable, Stack,
-    Switch, Tabs, Text, TextArea, TextInput, TitleBar, Widget,
+    Icon, IconInput, IconKind, MsgQueue, MultiPanel, Node, Overlay, Padding, ReachArea, Row,
+    Scrollable, Stack, Switch, Tabs, Text, TextArea, TextInput, TitleBar, Widget,
 };
 use danqing::{
     App, AsyncJob, BackgroundConfig, Color, Crossfade, Easing, Event, GlobalHotkey, Key,
@@ -1092,6 +1092,41 @@ fn page(t: &LightTheme, heading: &str, content: impl Widget + 'static) -> impl W
     )
 }
 
+/// 一行图标。
+fn icon_row(t: &LightTheme, kinds: &[IconKind], size: f32) -> Row {
+    let mut row = Row::new().gap(t.spacing_md());
+    for kind in kinds {
+        row = row.child(Icon::themed(t, *kind).size(size).color(t.text_primary()));
+    }
+    row
+}
+
+/// 图标 + 文字并排（围炉导航的预演）。
+fn icon_label(t: &LightTheme, kind: IconKind, label: &str) -> Row {
+    Row::new()
+        .gap(t.spacing_xs())
+        .child(Icon::themed(t, kind).size(16.0).color(t.accent()))
+        .child(Text::new(label).font_size(t.font_size_body()))
+}
+
+/// 图标集：全部 25 种按 16 / 24px 铺开，并附 icon+文字样例。
+fn icon_gallery_card(t: &LightTheme) -> impl Widget + 'static {
+    Column::new()
+        .gap(t.spacing_md())
+        .child(icon_row(t, &IconKind::ALL, 12.0))
+        .child(icon_row(t, &IconKind::ALL, 16.0))
+        .child(icon_row(t, &IconKind::ALL[..13], 24.0))
+        .child(icon_row(t, &IconKind::ALL[13..], 24.0))
+        .child(
+            Row::new()
+                .gap(t.spacing_lg())
+                .child(icon_label(t, IconKind::Chat, "陪谈"))
+                .child(icon_label(t, IconKind::List, "台账"))
+                .child(icon_label(t, IconKind::Calendar, "复盘"))
+                .child(icon_label(t, IconKind::Settings, "设置")),
+        )
+}
+
 /// 基础页：按钮与文本。
 fn page_base(t: &LightTheme) -> impl Widget + 'static {
     page(
@@ -1100,6 +1135,7 @@ fn page_base(t: &LightTheme) -> impl Widget + 'static {
         Column::new()
             .gap(t.spacing_lg())
             .cross_stretch()
+            .child(card(t, "图标集 (Icon / IconKind)", icon_gallery_card(t)))
             .child(card(t, "按钮与计数", counter_row(t)))
             .child(card(
                 t,
