@@ -114,12 +114,12 @@ Source spec: `docs/specs/SPEC-iconpark-2026-12-08.md` · Plan: `tasks/plan-iconp
 **Description：** 把 `IconKind` 从 25 扩到 60（spec §1 清单），保留原有名字；生成 `src/widget/base/icon_assets.rs`（`MASK_SIZE = 64`、`kind → include_bytes!` 映射、`id()`）；`ALL` 长度 60；每个 kind 有非空掩码。
 
 **Acceptance：**
-- [ ] `IconKind::ALL.len() == 60`，无重复
-- [ ] 每个 kind 的掩码存在、64×64、alpha 非全零
-- [ ] `id()` 稳定（= ALL 下标），`mask()` 返回 `&'static [u8]`
-- [ ] 原有 25 个名字全部保留
+- [x] `IconKind::ALL.len() == 60`，无重复
+- [x] 每个 kind 的掩码存在、64×64、alpha 非全零
+- [x] `id()` 稳定（= ALL 下标），`mask()` 返回 `&'static [u8]`
+- [x] 原有 25 个名字全部保留
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-08；60 变体 + 生成 `icon_assets.rs`；`all_kinds_count_is_60` / `id_matches_all_index` / `every_kind_has_a_non_empty_64px_mask` + manifest 顺序测试）
 **Verification：** `cargo test --lib widget::base::icon`
 **Dependencies：** T2、T3、T4
 **Files：** `src/widget/base/icon.rs`、`src/widget/base/icon_assets.rs`（生成）、`src/widget/base/mod.rs`
@@ -132,12 +132,12 @@ Source spec: `docs/specs/SPEC-iconpark-2026-12-08.md` · Plan: `tasks/plan-iconp
 **Description：** `Icon::paint` 从 `rects` 改调 `texts.push_icon(...)`；删除 `paint_icon`、`push_arc`、`stroke_width` 与 25 个手绘 match；更新 `Icon` 单测（布局/主题/绑定保留，绘制断言改为 TextBatch 实例）；`IconButton`/`Markdown` 的 `paint_icon` import 暂时保留到 T7。
 
 **Acceptance：**
-- [ ] `Icon` 不再向 `RectBatch` 画任何东西
-- [ ] `paint_icon` / `push_arc` / `stroke_width` 从 `icon.rs` 删除
-- [ ] `Icon` 布局/主题/绑定测试全绿；绘制测试断言实例落点/尺寸/颜色
-- [ ] `IconButton` / `Markdown` 仍能编译（T7 前允许继续用旧 import？若已删除则 T7 必须同批完成——见风险）
+- [x] `Icon` 不再向 `RectBatch` 画任何东西
+- [x] `paint_icon` / `push_arc` / `stroke_width` 从 `icon.rs` 删除
+- [x] `Icon` 布局/主题/绑定测试全绿；绘制测试断言实例落点/尺寸/颜色
+- [x] `IconButton` / `Markdown` 同批迁移（避免中间态编译失败）
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-08；`Icon::paint` 改走 `TextBatch::push_icon`，手绘后端整体删除）
 **Verification：** `cargo test --lib widget::base::icon`
 **Dependencies：** T5
 **Files：** `src/widget/base/icon.rs`、`src/widget/base/mod.rs`、`src/widget/mod.rs`
@@ -152,12 +152,12 @@ Source spec: `docs/specs/SPEC-iconpark-2026-12-08.md` · Plan: `tasks/plan-iconp
 **Description：** `IconButton::paint` 与 `Markdown` 代码块复制钮改用 `texts.push_icon`；删除两处 `paint_icon` import；保持原几何（钮面/图标尺寸/悬停提示/焦点环不变）。
 
 **Acceptance：**
-- [ ] `IconButton` 图标由 `push_icon` 绘制，悬停/按下/焦点反馈不变
-- [ ] `Markdown` 复制钮图标由 `push_icon` 绘制，位置/尺寸不变
-- [ ] 全仓 `paint_icon` 引用为 0（`IconInput` 私有函数除外）
-- [ ] 相关单测全绿
+- [x] `IconButton` 图标由 `push_icon` 绘制，悬停/按下/焦点反馈不变
+- [x] `Markdown` 复制钮图标由 `push_icon` 绘制，位置/尺寸不变
+- [x] 全仓 `paint_icon` 引用为 0（`IconInput` 私有函数除外）
+- [x] 相关单测全绿
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-08；`IconButton` / `Markdown` 接线，`paint_icon` 引用清零）
 **Verification：** `cargo test --lib widget::base::icon_button` + `widget::base::markdown`
 **Dependencies：** T6
 **Files：** `src/widget/base/icon_button.rs`、`src/widget/base/markdown.rs`

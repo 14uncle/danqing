@@ -5,6 +5,8 @@
 
 use std::path::PathBuf;
 
+use danqing::widget::IconKind;
+
 fn iconpark_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/icons/iconpark")
 }
@@ -24,6 +26,19 @@ fn manifest_entries() -> Vec<(String, String)> {
 #[test]
 fn manifest_has_sixty_entries() {
     assert_eq!(manifest_entries().len(), 60, "图标清单应为 60 项");
+}
+
+#[test]
+fn manifest_order_matches_icon_kind_all() {
+    let manifest: Vec<String> = manifest_entries()
+        .into_iter()
+        .map(|(kind, _)| kind)
+        .collect();
+    let all: Vec<String> = IconKind::ALL
+        .iter()
+        .map(|kind| format!("{kind:?}"))
+        .collect();
+    assert_eq!(manifest, all, "manifest 顺序必须与 IconKind::ALL 一致");
 }
 
 #[test]

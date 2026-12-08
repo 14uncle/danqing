@@ -8,7 +8,7 @@
 
 use std::any::Any;
 
-use super::icon::{IconKind, paint_icon};
+use super::icon::{IconKind, MASK_SIZE};
 use crate::event::{Event, Key, NamedKey};
 use crate::render::{RectBatch, TextBatch};
 use crate::widget::{EventResult, Widget};
@@ -284,17 +284,13 @@ impl Widget for IconButton {
             self.icon_color.a,
         );
         let icon_side = area.size.width.min(area.size.height) * self.icon_scale;
-        paint_icon(
-            rects,
-            self.kind,
-            Rect::from_xywh(
-                area.origin.x + (area.size.width - icon_side) * 0.5,
-                area.origin.y + (area.size.height - icon_side) * 0.5,
-                icon_side,
-                icon_side,
-            ),
-            icon_color,
+        let icon_rect = Rect::from_xywh(
+            area.origin.x + (area.size.width - icon_side) * 0.5,
+            area.origin.y + (area.size.height - icon_side) * 0.5,
+            icon_side,
+            icon_side,
         );
+        texts.push_icon(self.kind.id(), self.kind.mask(), MASK_SIZE, icon_rect, icon_color);
         // 悬停提示（图标钮没有文字，语义靠它兜底）：深底浅字，**左下弹出**
         // （x 对齐钮左缘、y 贴钮下方——2026-12-07 用户定，不走上方居中）。
         if self.hovered && !self.tip.is_empty() {
@@ -477,7 +473,8 @@ mod tests {
             let mut rects = RectBatch::new();
             let mut texts = TextBatch::new();
             button.paint(area(), &mut rects, &mut texts);
-            assert!(!rects.is_empty(), "图标 {kind:?} 未绘制任何图元");
+            assert!(!rects.is_empty(), "按钮底色应被绘制");
+            assert_eq!(texts.len(), 1, "图标 {kind:?} 应经文本管线绘制");
         }
     }
 }

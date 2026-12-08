@@ -21,7 +21,8 @@ use crate::markdown::{
 };
 use crate::render::{RectBatch, TextBatch};
 use crate::text::selection::{self, TextSelection};
-use crate::widget::{EventResult, IconKind, MsgQueue, Widget, paint_icon};
+use super::icon::MASK_SIZE;
+use crate::widget::{EventResult, IconKind, MsgQueue, Widget};
 use crate::{Color, Constraints, LightTheme, Point, Rect, Size, Theme};
 
 /// 内容绑定闭包：从类型擦除的应用状态产出 markdown 文本。
@@ -312,7 +313,7 @@ impl Markdown {
     }
 
     /// 代码块复制按钮（条 19/条 5）：标题栏右端的裸图标，hover 出浅底 + accent。
-    fn paint_copy_buttons(&self, rects: &mut RectBatch, area: Rect) {
+    fn paint_copy_buttons(&self, rects: &mut RectBatch, texts: &mut TextBatch, area: Rect) {
         if self.on_copy_code.is_none() {
             return;
         }
@@ -329,15 +330,17 @@ impl Markdown {
             }
             let icon_color = if hover { self.accent_color } else { sec };
             let icon_side = 13.0;
-            paint_icon(
-                rects,
-                IconKind::Copy,
-                Rect::from_xywh(
-                    btn.origin.x + (btn.size.width - icon_side) * 0.5,
-                    btn.origin.y + (btn.size.height - icon_side) * 0.5,
-                    icon_side,
-                    icon_side,
-                ),
+            let icon_rect = Rect::from_xywh(
+                btn.origin.x + (btn.size.width - icon_side) * 0.5,
+                btn.origin.y + (btn.size.height - icon_side) * 0.5,
+                icon_side,
+                icon_side,
+            );
+            texts.push_icon(
+                IconKind::Copy.id(),
+                IconKind::Copy.mask(),
+                MASK_SIZE,
+                icon_rect,
                 icon_color,
             );
         }
@@ -613,7 +616,7 @@ impl Widget for Markdown {
             }
         }
         // 代码块复制按钮（条 19/条 5：标题栏右端）。
-        self.paint_copy_buttons(rects, area);
+        self.paint_copy_buttons(rects, texts, area);
     }
 
     fn selected_text(&self) -> Option<String> {

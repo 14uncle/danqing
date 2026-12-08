@@ -13,7 +13,7 @@ mod text;
 
 pub use button::Button;
 pub use close_button::CloseButton;
-pub use icon::{Icon, IconKind, paint_icon};
+pub use icon::{Icon, IconKind};
 pub use icon_button::IconButton;
 pub use image::Image;
 pub use markdown::Markdown;
