@@ -228,21 +228,12 @@ impl SegmentedControl {
 
     /// 相对移动选中（dir > 0 向右、< 0 向左；跳过禁用段，环绕）。
     fn move_active(&mut self, dir: i32, msgs: &mut MsgQueue) {
-        let n = self.segments.len();
-        if n == 0 {
+        let Some(next) = state::ring_next(self.segments.len(), self.active as i32, dir, |i| {
+            !self.segment_disabled(i)
+        }) else {
             return;
-        }
-        let n_i = n as i32;
-        let step = if dir >= 0 { 1 } else { n_i - 1 };
-        let mut idx = self.active as i32;
-        for _ in 0..n {
-            idx = (idx + step).rem_euclid(n_i);
-            let i = idx as usize;
-            if !self.segment_disabled(i) {
-                self.select(i, msgs);
-                return;
-            }
-        }
+        };
+        self.select(next, msgs);
     }
 
     /// 段下标命中（相对自身 area 的坐标）。

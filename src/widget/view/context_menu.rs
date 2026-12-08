@@ -250,26 +250,14 @@ impl ContextMenu {
 
     /// 移动高亮到相邻可点条目（dir > 0 向下、< 0 向上；跳过禁用与分隔线，环绕）。
     fn move_highlight(&mut self, dir: i32) {
-        let n = self.entries.len();
-        if n == 0 {
-            return;
-        }
-        let n_i = n as i32;
-        let step = if dir >= 0 { 1 } else { n_i - 1 };
-        let mut idx = match self.highlight {
+        // None = 无高亮：向前从头找（哨兵 -1）、向后从尾找（哨兵 0）。
+        let start = match self.highlight {
             Some(i) => i as i32,
             None if dir >= 0 => -1,
             None => 0,
         };
-        for _ in 0..n {
-            idx = (idx + step).rem_euclid(n_i);
-            let i = idx as usize;
-            if matches!(self.entries.get(i), Some(MenuEntry::Item(item)) if !item.disabled) {
-                self.highlight = Some(i);
-                return;
-            }
-        }
-        self.highlight = None;
+        self.highlight =
+            state::ring_next(self.entries.len(), start, dir, |i| !self.entry_disabled(i));
     }
 }
 
@@ -303,16 +291,16 @@ impl Widget for ContextMenu {
                 }
                 MenuEntry::Item(item) => {
                     let mut x = self.pad_x;
-                    let icon = item.icon.map(|_| {
-                        let r = Rect::from_xywh(x, 0.0, self.icon_size, self.icon_size);
+                    let icon = item
+                        .icon
+                        .map(|_| Rect::from_xywh(x, 0.0, self.icon_size, self.icon_size));
+                    if item.icon.is_some() {
                         x += self.icon_size + self.icon_gap;
-                        r
-                    });
-                    let label_w = texts.measure(&item.label, self.font_size);
-                    x += label_w;
-                    if item.shortcut.is_some() {
+                    }
+                    x += texts.measure(&item.label, self.font_size);
+                    if let Some(shortcut) = &item.shortcut {
                         x += self.shortcut_gap;
-                        x += texts.measure(item.shortcut.as_deref().unwrap_or(""), self.font_size);
+                        x += texts.measure(shortcut, self.font_size);
                     }
                     x += self.pad_x;
                     max_w = max_w.max(x);

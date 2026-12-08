@@ -205,30 +205,38 @@ impl Widget for EmptyState {
 
         // 垂直堆叠（间距只在相邻段之间）。
         let mut y = 0.0f32;
-        self.icon_rect = self.icon.map(|_| {
-            let r = Rect::from_xywh(
+        if self.icon.is_some() {
+            self.icon_rect = Some(Rect::from_xywh(
                 (content_w - self.icon_size) / 2.0,
                 y,
                 self.icon_size,
                 self.icon_size,
-            );
+            ));
             y += self.icon_size + self.gap_icon_title;
-            r
-        });
+        } else {
+            self.icon_rect = None;
+        }
         self.title_rect = Rect::from_xywh((content_w - title_w) / 2.0, y, title_w, title_h);
         y += title_h;
-        self.desc_rect = desc.map(|(w, h)| {
+        if let Some((w, h)) = desc {
             y += self.gap_title_desc;
-            let r = Rect::from_xywh((content_w - w) / 2.0, y, w, h);
+            self.desc_rect = Some(Rect::from_xywh((content_w - w) / 2.0, y, w, h));
             y += h;
-            r
-        });
-        self.button_rect = button_size.map(|s| {
+        } else {
+            self.desc_rect = None;
+        }
+        if let Some(s) = button_size {
             y += self.gap_desc_action;
-            let r = Rect::from_xywh((content_w - s.width) / 2.0, y, s.width, s.height);
+            self.button_rect = Some(Rect::from_xywh(
+                (content_w - s.width) / 2.0,
+                y,
+                s.width,
+                s.height,
+            ));
             y += s.height;
-            r
-        });
+        } else {
+            self.button_rect = None;
+        }
         self.content_size = Size::new(content_w.max(1.0), y.max(1.0));
 
         // 空态默认双轴填满父区域，内容在 paint 时居中。

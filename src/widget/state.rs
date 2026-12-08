@@ -36,6 +36,33 @@ pub(crate) fn loading_alpha(elapsed: Duration) -> f32 {
     LOADING_MIN_ALPHA + (1.0 - LOADING_MIN_ALPHA) * wave
 }
 
+/// 环形查找下一个满足谓词的下标（键盘导航共用内核）。
+///
+/// `dir >= 0` 向前、`< 0` 向后；从 `start` 的**相邻**位置起绕一圈，
+/// 谓词全不满足或 `len == 0` 返回 `None`。`start` 用 -1 表示「从头
+/// 向前找」的哨兵（向前首查 0）。
+pub(crate) fn ring_next(
+    len: usize,
+    start: i32,
+    dir: i32,
+    ok: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let n = len as i32;
+    let step = if dir >= 0 { 1 } else { n - 1 };
+    let mut idx = start;
+    for _ in 0..len {
+        idx = (idx + step).rem_euclid(n);
+        let i = idx as usize;
+        if ok(i) {
+            return Some(i);
+        }
+    }
+    None
+}
+
 /// 在矩形中心绘制脉冲 Loading 图标。
 pub(crate) fn paint_loading(texts: &mut TextBatch, area: Rect, px: f32, color: Color, alpha: f32) {
     let side = px.min(area.size.width).min(area.size.height).max(0.0);
@@ -107,5 +134,16 @@ mod tests {
             texts.instance_rects()[0],
             Rect::from_xywh(12.0, 12.0, 16.0, 16.0)
         );
+    }
+
+    #[test]
+    fn ring_next_skips_and_wraps() {
+        let ok = |i: usize| i != 1; // 1 不可点
+        assert_eq!(ring_next(3, -1, 1, ok), Some(0), "哨兵 -1 向前首查 0");
+        assert_eq!(ring_next(3, 0, 1, ok), Some(2), "跳过 1");
+        assert_eq!(ring_next(3, 2, 1, ok), Some(0), "向前环绕");
+        assert_eq!(ring_next(3, 0, -1, ok), Some(2), "向后环绕");
+        assert_eq!(ring_next(0, 0, 1, ok), None, "空集");
+        assert_eq!(ring_next(2, 0, 1, |_| false), None, "谓词全不满足");
     }
 }
