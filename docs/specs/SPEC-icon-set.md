@@ -9,7 +9,7 @@ Status: **proposed**（待用户批准；批准前不编码）
 
 1. **图标仍是手绘矢量**：只用 `push_rect` / `push_rounded_rect` / `push_rounded_border` / `push_diagonal`，不引入 SVG、图标字体或位图资产。
 2. **现有 7 种保留语义，允许视觉优化**：`Copy` / `Retry` / `More` / `Send` / `Stop` / `Edit` / `Check` 的语义与 API 不变；几何可在本线内复核优化（用户 2026-12-08：「必要的话，现有图形也可优化，不够好看」），当前工作区未提交的线径微调作为起点，最终以 showcase 实机观感和用户确认为准。
-3. **新增独立 `Icon` 组件**：`IconKind` + `paint_icon` 是绘制层；`Icon` 是能进 `Row` / `Button` 的叶子组件。两者都经 `src/lib.rs` re-export。
+3. **新增独立 `Icon` 组件**：`IconKind` + `paint_icon` 是绘制层；`Icon` 是能进 `Row` / `Button` 的叶子组件。两者都经 `widget/mod.rs` 导出（与 `Button` 同层，产品按 `danqing::widget::{Icon, IconKind}` 使用）。
 4. **默认尺寸走主题 token**：`Theme::icon_size()` 默认 16px；`Icon::themed` 与 `IconButton::themed` 共用。
 5. **默认颜色**：`Icon::themed` 取 `theme.text_secondary()`；`Icon::new` 取 `LightTheme.text_secondary()`，与框架既有 `new` = 浅色主题的约定一致。
 6. **不新增依赖、不新增资源文件**。
@@ -45,8 +45,7 @@ cargo run --example danqing-showcase
 src/widget/base/icon.rs     # IconKind 变体 + paint_icon + Icon 组件 + 单元测试
 src/theme.rs                # 新增 Theme::icon_size() 默认 token
 src/widget/base/mod.rs      # re-export Icon
-src/widget/mod.rs           # re-export Icon
-src/lib.rs                  # 公开 API re-export
+src/widget/mod.rs           # re-export Icon（与 Button 同层）
 examples/showcase.rs        # 新增图标集演示卡（必须）
 ```
 

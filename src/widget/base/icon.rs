@@ -2,9 +2,11 @@
 //! @date 2026/12/07
 //! 矢量图标：不依赖字体字形，用矩形/圆点队列绘制。
 
-use crate::render::RectBatch;
-use crate::widget::push_diagonal;
-use crate::{Color, Point, Rect};
+use std::any::Any;
+
+use crate::render::{RectBatch, TextBatch};
+use crate::widget::{Widget, push_diagonal};
+use crate::{Color, Constraints, LightTheme, Point, Rect, Size, Theme};
 
 /// 图标种类（按产品场景取用；新增时在 [`paint_icon`] 补一支）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +25,125 @@ pub enum IconKind {
     Edit,
     /// 完成（对勾）。
     Check,
+}
+
+/// 颜色绑定闭包：从类型擦除的应用状态产出颜色。
+type ColorBinding = Box<dyn Fn(&dyn Any) -> Color>;
+/// 图标种类绑定闭包。
+type KindBinding = Box<dyn Fn(&dyn Any) -> IconKind>;
+
+/// 可组合的矢量图标叶子组件。
+///
+/// 与 [`crate::widget::IconButton`] 的区别：只画图标，不带钮面、焦点与点击；
+/// 可放进 [`crate::widget::Row`]、`Button` 等容器，与文字并排。
+pub struct Icon {
+    kind: IconKind,
+    kind_binding: Option<KindBinding>,
+    /// 边长（正方形，逻辑像素）。
+    size: f32,
+    color: Color,
+    color_binding: Option<ColorBinding>,
+}
+
+impl Icon {
+    /// 创建图标（尺寸取 `LightTheme::icon_size()`，颜色取次级文字色）。
+    pub fn new(kind: IconKind) -> Self {
+        Self {
+            kind,
+            kind_binding: None,
+            size: LightTheme.icon_size(),
+            color: LightTheme.text_secondary(),
+            color_binding: None,
+        }
+    }
+
+    /// 使用指定主题创建（尺寸取 `theme.icon_size()`，颜色取次级文字色）。
+    pub fn themed(theme: &impl Theme, kind: IconKind) -> Self {
+        Self::new(kind)
+            .size(theme.icon_size())
+            .color(theme.text_secondary())
+    }
+
+    /// 设置边长（正方形，逻辑像素）。
+    pub fn size(mut self, size: f32) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// 设置静态颜色。
+    pub fn color(mut self, color: Color) -> Self {
+        self.color = color;
+        self
+    }
+
+    /// 绑定颜色：每帧从应用状态读取。
+    pub fn bind_color<S: 'static>(mut self, f: impl Fn(&S) -> Color + 'static) -> Self {
+        self.color_binding = Some(Box::new(move |state: &dyn Any| {
+            f(state
+                .downcast_ref::<S>()
+                .expect("Icon 颜色绑定的状态类型不匹配"))
+        }));
+        self
+    }
+
+    /// 绑定图标种类：每帧从应用状态读取（如 发送 ⇄ 停止）。
+    pub fn bind_kind<S: 'static>(mut self, f: impl Fn(&S) -> IconKind + 'static) -> Self {
+        self.kind_binding = Some(Box::new(move |state: &dyn Any| {
+            f(state
+                .downcast_ref::<S>()
+                .expect("Icon 种类绑定的状态类型不匹配"))
+        }));
+        self
+    }
+
+    /// 当前图标种类（测试与调试用）。
+    pub fn kind(&self) -> IconKind {
+        self.kind
+    }
+}
+
+impl Widget for Icon {
+    fn sync(&mut self, state: &dyn Any) {
+        if let Some(bind) = &self.kind_binding {
+            self.kind = bind(state);
+        }
+        if let Some(bind) = &self.color_binding {
+            self.color = bind(state);
+        }
+    }
+
+    fn layout(&mut self, constraints: Constraints, _texts: &mut TextBatch) -> Size {
+        constraints.constrain(Size::new(self.size, self.size))
+    }
+
+    fn paint(&self, area: Rect, rects: &mut RectBatch, _texts: &mut TextBatch) {
+        // 不被父容器撑大：图标恒为 size × size，在分到的区域内居中。
+        let side = self
+            .size
+            .min(area.size.width)
+            .min(area.size.height)
+            .max(0.0);
+        let square = Rect::from_xywh(
+            area.origin.x + (area.size.width - side) * 0.5,
+            area.origin.y + (area.size.height - side) * 0.5,
+            side,
+            side,
+        );
+        paint_icon(rects, self.kind, square, self.color);
+    }
+}
+
+#[cfg(test)]
+impl Icon {
+    /// 当前尺寸（测试用）。
+    pub(crate) fn size_value(&self) -> f32 {
+        self.size
+    }
+
+    /// 当前颜色（测试用）。
+    pub(crate) fn color_value(&self) -> Color {
+        self.color
+    }
 }
 
 /// 在给定方形区域内居中绘制图标（不涉及布局；自绘面板可直接复用）。
@@ -181,5 +302,105 @@ pub fn paint_icon(rects: &mut RectBatch, kind: IconKind, area: Rect, color: Colo
                 color,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::widget::{Row, Text, Widget, node};
+    use crate::{Constraints, LightTheme, Size, TextBatch, Theme};
+
+    #[test]
+    fn layout_returns_requested_size_under_loose_constraints() {
+        let mut icon = Icon::new(IconKind::Retry).size(20.0);
+        let mut texts = TextBatch::new();
+        let size = icon.layout(Constraints::loose(Size::new(200.0, 200.0)), &mut texts);
+        assert_eq!(size, Size::new(20.0, 20.0));
+    }
+
+    #[test]
+    fn layout_respects_tight_constraints() {
+        let mut icon = Icon::new(IconKind::Retry).size(20.0);
+        let mut texts = TextBatch::new();
+        let size = icon.layout(Constraints::tight(Size::new(10.0, 10.0)), &mut texts);
+        assert_eq!(size, Size::new(10.0, 10.0));
+    }
+
+    #[test]
+    fn themed_uses_icon_size_and_secondary_color() {
+        let icon = Icon::themed(&LightTheme, IconKind::Edit);
+        assert_eq!(icon.size_value(), LightTheme.icon_size());
+        assert_eq!(icon.color_value(), LightTheme.text_secondary());
+    }
+
+    #[test]
+    fn bind_color_follows_state() {
+        struct State {
+            hot: bool,
+        }
+        let mut icon = Icon::new(IconKind::Copy).bind_color(|s: &State| {
+            if s.hot {
+                Color::WHITE
+            } else {
+                Color::BLACK
+            }
+        });
+        icon.sync(&State { hot: true });
+        assert_eq!(icon.color_value(), Color::WHITE);
+        icon.sync(&State { hot: false });
+        assert_eq!(icon.color_value(), Color::BLACK);
+    }
+
+    #[test]
+    fn bind_kind_follows_state() {
+        struct State {
+            playing: bool,
+        }
+        let mut icon = Icon::new(IconKind::Send).bind_kind(|s: &State| {
+            if s.playing {
+                IconKind::Stop
+            } else {
+                IconKind::Send
+            }
+        });
+        icon.sync(&State { playing: true });
+        assert_eq!(icon.kind(), IconKind::Stop);
+        icon.sync(&State { playing: false });
+        assert_eq!(icon.kind(), IconKind::Send);
+    }
+
+    #[test]
+    fn paint_draws_inside_the_given_area() {
+        let icon = Icon::new(IconKind::Check).size(16.0).color(Color::BLACK);
+        let area = Rect::from_xywh(10.0, 20.0, 16.0, 16.0);
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        icon.paint(area, &mut rects, &mut texts);
+
+        assert!(!rects.is_empty(), "图标应至少画出一个图元");
+        for r in rects.instance_rects() {
+            assert!(
+                r.origin.x >= area.origin.x - 0.75
+                    && r.origin.y >= area.origin.y - 0.75
+                    && r.origin.x + r.size.width <= area.origin.x + area.size.width + 0.75
+                    && r.origin.y + r.size.height <= area.origin.y + area.size.height + 0.75,
+                "图元 {r:?} 越出图标区域 {area:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn composes_with_text_in_a_row() {
+        let icon = Icon::themed(&LightTheme, IconKind::Check).size(16.0);
+        let row = Row::new()
+            .gap(8.0)
+            .child(icon)
+            .child(Text::new("文件"));
+        let mut root = node(row);
+        let mut texts = TextBatch::new();
+        let size = root.layout(Constraints::loose(Size::new(400.0, 100.0)), &mut texts);
+        assert!(size.width >= 16.0 + 8.0, "宽度应含图标与间距, 实际 {size:?}");
+        assert!(size.height >= 16.0, "高度应至少容纳图标, 实际 {size:?}");
     }
 }

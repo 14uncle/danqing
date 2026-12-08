@@ -45,17 +45,17 @@ Source spec: `docs/specs/SPEC-icon-set.md` · Plan: `tasks/plan-icon-set.md`
 **Description：** 在 `src/widget/base/icon.rs` 增加 `Icon` 组件：`new` / `themed` / `size` / `color` / `bind_color` / `bind_kind`；实现 `Widget` 的 `layout`（`constraints.constrain(Size::new(size,size))`）、`paint`（区域内居中 `paint_icon`）、`event`（Ignored）、`hit_area`（None）。经 `base/mod.rs`、`widget/mod.rs`、`lib.rs` 导出。**不新增文件**，与 `IconKind` 同文件。
 
 **Acceptance：**
-- [ ] loose 约束下 layout 精确返回 `size × size`
-- [ ] tight 约束下被夹取、不溢出
-- [ ] `themed` 取 `theme.icon_size()` 与 `theme.text_secondary()`
-- [ ] `bind_color` / `bind_kind` 在 `sync` 后生效
-- [ ] 能与 `Row` + `Text` 并排，尺寸与间距符合预期（单测覆盖）
-- [ ] `use danqing::{Icon, IconKind}` 可用（lib.rs re-export）
+- [x] loose 约束下 layout 精确返回 `size × size`
+- [x] tight 约束下被夹取、不溢出
+- [x] `themed` 取 `theme.icon_size()` 与 `theme.text_secondary()`
+- [x] `bind_color` / `bind_kind` 在 `sync` 后生效
+- [x] 能与 `Row` + `Text` 并排，尺寸与间距符合预期（单测覆盖）
+- [x] `use danqing::widget::{Icon, IconKind}` 可用（与 Button 同层导出）
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-08；7 个单测：布局 2 + 主题 1 + 绑定 2 + 绘制 1 + 组合 1）
 **Verification：** `cargo test --lib icon`
 **Dependencies：** T1
-**Files：** `src/widget/base/icon.rs`、`src/widget/base/mod.rs`、`src/widget/mod.rs`、`src/lib.rs`
+**Files：** `src/widget/base/icon.rs`、`src/widget/base/mod.rs`、`src/widget/mod.rs`
 **Scope：** M
 
 ---
