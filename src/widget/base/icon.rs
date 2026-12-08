@@ -317,7 +317,11 @@ impl Widget for Icon {
 
     fn paint(&self, area: Rect, _rects: &mut RectBatch, texts: &mut TextBatch) {
         // 不被父容器撑大：图标恒为 size × size，在分到的区域内居中。
-        let side = self.size.min(area.size.width).min(area.size.height).max(0.0);
+        let side = self
+            .size
+            .min(area.size.width)
+            .min(area.size.height)
+            .max(0.0);
         if side <= 0.0 {
             return;
         }
@@ -327,7 +331,13 @@ impl Widget for Icon {
             side,
             side,
         );
-        texts.push_icon(self.kind.id(), self.kind.mask(), MASK_SIZE, square, self.color);
+        texts.push_icon(
+            self.kind.id(),
+            self.kind.mask(),
+            MASK_SIZE,
+            square,
+            self.color,
+        );
     }
 }
 
@@ -378,13 +388,8 @@ mod tests {
         struct State {
             hot: bool,
         }
-        let mut icon = Icon::new(IconKind::Copy).bind_color(|s: &State| {
-            if s.hot {
-                Color::WHITE
-            } else {
-                Color::BLACK
-            }
-        });
+        let mut icon = Icon::new(IconKind::Copy)
+            .bind_color(|s: &State| if s.hot { Color::WHITE } else { Color::BLACK });
         icon.sync(&State { hot: true });
         assert_eq!(icon.color_value(), Color::WHITE);
         icon.sync(&State { hot: false });
@@ -440,14 +445,14 @@ mod tests {
     #[test]
     fn composes_with_text_in_a_row() {
         let icon = Icon::themed(&LightTheme, IconKind::Check).size(16.0);
-        let row = Row::new()
-            .gap(8.0)
-            .child(icon)
-            .child(Text::new("文件"));
+        let row = Row::new().gap(8.0).child(icon).child(Text::new("文件"));
         let mut root = node(row);
         let mut texts = TextBatch::new();
         let size = root.layout(Constraints::loose(Size::new(400.0, 100.0)), &mut texts);
-        assert!(size.width >= 16.0 + 8.0, "宽度应含图标与间距, 实际 {size:?}");
+        assert!(
+            size.width >= 16.0 + 8.0,
+            "宽度应含图标与间距, 实际 {size:?}"
+        );
         assert!(size.height >= 16.0, "高度应至少容纳图标, 实际 {size:?}");
     }
 
@@ -469,7 +474,8 @@ mod tests {
     fn id_matches_all_index() {
         for (index, kind) in IconKind::ALL.iter().enumerate() {
             assert_eq!(
-                kind.id() as usize, index,
+                kind.id() as usize,
+                index,
                 "{kind:?} 的 id 必须等于 ALL 下标"
             );
         }
@@ -481,10 +487,7 @@ mod tests {
         for kind in IconKind::ALL {
             let mask = kind.mask();
             assert_eq!(mask.len(), expected, "{kind:?} 掩码长度应为 64×64");
-            assert!(
-                mask.iter().any(|&alpha| alpha > 0),
-                "{kind:?} 掩码全透明"
-            );
+            assert!(mask.iter().any(|&alpha| alpha > 0), "{kind:?} 掩码全透明");
         }
     }
 }

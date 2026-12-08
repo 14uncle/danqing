@@ -1,6 +1,6 @@
 # Spec Delta: 图标后端换为 IconPark（文本图集 alpha 掩码）
 
-Status: **approved**（2026-12-08 用户「go」；开放问题按推荐值定案：60 清单、`Stop` 用 `Music/pause`、资产预算接受、署名 = 产品关于页 + README；批准后走 plan → build）
+Status: **implemented**（2026-12-08 用户「go」批准；T1–T9 已落地：60 outline SVG + 64×64 A8 掩码 + `GlyphAtlas`/`TextBatch::push_icon` + `Icon`/`IconButton`/`Markdown` 接线；待用户最终视觉确认）
 依据：用户 2026-12-08「我们的太难看了」+ 参考 View UI / Ant Design / IconPark；四问裁决——**IconPark**、**约 60 个核心**、**文本图集 alpha 掩码**、**掩码 + SVG 源都入仓**。
 基线：`SPEC-icon-set.md`（已 implemented）。本 delta **只换绘制后端与图标源**，`Icon` / `Theme::icon_size()` / `IconKind::ALL` / 测试骨架 / showcase 全部保留。
 

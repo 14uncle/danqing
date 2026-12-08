@@ -80,13 +80,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let preview_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/tmp/iconpark-preview.png");
+    let preview_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/tmp/iconpark-preview.png");
     if let Some(parent) = preview_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     preview.save(&preview_path)?;
 
-    println!("generated {} masks -> {}", svg_paths.len(), mask_dir.display());
+    println!(
+        "generated {} masks -> {}",
+        svg_paths.len(),
+        mask_dir.display()
+    );
     println!("preview -> {}", preview_path.display());
     Ok(())
 }

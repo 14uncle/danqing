@@ -14,6 +14,7 @@
 use std::any::Any;
 use std::cell::Cell;
 
+use super::icon::MASK_SIZE;
 use crate::event::{CursorIcon, Event, MouseButton};
 use crate::markdown::{
     BlockKind, CODE_HEADER_H, CODE_TEXT_PAD_X, Metrics, RenderBlock, RenderDoc, TextStyle,
@@ -21,7 +22,6 @@ use crate::markdown::{
 };
 use crate::render::{RectBatch, TextBatch};
 use crate::text::selection::{self, TextSelection};
-use super::icon::MASK_SIZE;
 use crate::widget::{EventResult, IconKind, MsgQueue, Widget};
 use crate::{Color, Constraints, LightTheme, Point, Rect, Size, Theme};
 

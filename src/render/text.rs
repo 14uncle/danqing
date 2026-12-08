@@ -283,14 +283,7 @@ impl TextBatch {
     ///
     /// `src` 是 `src_px × src_px` 的 alpha 掩码；内部缩放到物理像素后入图集，
     /// 以实例色 tint。落点吸附物理像素格，避免线性采样发虚。
-    pub fn push_icon(
-        &mut self,
-        id: u16,
-        src: &[u8],
-        src_px: u32,
-        rect: crate::Rect,
-        color: Color,
-    ) {
+    pub fn push_icon(&mut self, id: u16, src: &[u8], src_px: u32, rect: crate::Rect, color: Color) {
         let phys = (rect.size.width.min(rect.size.height) * self.scale)
             .round()
             .max(0.0) as u32;
@@ -298,15 +291,20 @@ impl TextBatch {
             return;
         }
 
-        let resized = crate::text::resize_alpha(src, src_px, src_px, phys, phys);
-        let info = match self
-            .atlas
-            .get_or_insert_mask(id, phys as u16, phys, phys, &resized)
-        {
-            Ok(info) => info,
-            Err(err) => {
-                log::warn!("图标掩码入图集失败，跳过：id={id} ({phys}px)：{err}");
-                return;
+        // 先查图集缓存：命中时不再缩放 64px 掩码（每帧每图标的热路径）。
+        let info = if let Some(info) = self.atlas.get_mask(id, phys as u16) {
+            info
+        } else {
+            let resized = crate::text::resize_alpha(src, src_px, src_px, phys, phys);
+            match self
+                .atlas
+                .get_or_insert_mask(id, phys as u16, phys, phys, &resized)
+            {
+                Ok(info) => info,
+                Err(err) => {
+                    log::warn!("图标掩码入图集失败，跳过：id={id} ({phys}px)：{err}");
+                    return;
+                }
             }
         };
 

@@ -195,13 +195,32 @@ Source spec: `docs/specs/SPEC-iconpark-2026-12-08.md` · Plan: `tasks/plan-iconp
 **Description：** `cargo fmt --check` + `cargo clippy -- -D warnings` + `cargo test --lib --tests`；按农场纪律跑 `/agent-skills:code-review-and-quality`，随后 code-simplify；把 spec 成功判据 8 条逐条对应；回填 `SPEC-icon-set.md`（superseded）、`capability-map.md`、本 todo；delta spec 标 `implemented`。
 
 **Acceptance：**
-- [ ] 三件套全绿
-- [ ] code-review 通过，无未决 Critical / Required
-- [ ] spec 判据 8 条逐条有归属
-- [ ] 旧 spec / 能力地图 / 本 todo 已回填
-- [ ] 用户人工验收（showcase 60 图标观感）
+- [x] 三件套全绿（`cargo fmt --check` / `cargo clippy -- -D warnings` / `cargo test --lib --tests`：885 lib + 各集成套件全过）
+- [x] code-review 通过，无未决 Critical / Required（热路径修复：`push_icon` 缓存命中不再缩放掩码）
+- [x] spec 判据 8 条逐条有归属（下表）
+- [x] 旧 spec / 能力地图 / 本 todo 已回填
+- [ ] 用户人工验收（showcase 60 图标观感；截图 `target/tmp/showcase-iconpark.png`）
 
-**状态：** 未开始
+**状态：** ✅ 机器侧完成（2026-12-08），待用户视觉确认
+
+**成功判据 → 归属：**
+
+| # | 判据 | 归属 |
+|---|---|---|
+| 1 | 60 图标从 IconPark outline 掩码渲染，16/24/32 观感一致 | `showcase` 实机截图 + `every_kind_has_a_non_empty_64px_mask` |
+| 2 | `ALL` 60；掩码 64×64 非全零 | `all_kinds_count_is_60` / `id_matches_all_index` / `every_kind_has_a_non_empty_64px_mask` + `tests/iconpark_assets.rs` 3 测 |
+| 3 | `Icon` / `IconButton` / `Markdown` 走 `push_icon`；`paint_icon` 删除 | 全仓 `grep paint_icon` = 0 + `paint_pushes_one_icon_instance` / `paint_draws_something_for_every_kind` |
+| 4 | 实例色 tint；浅/深主题、DPI 正确 | `push_icon_emits_physical_instance_and_linear_tint` / `push_icon_scales_with_dpi` + 截图 |
+| 5 | 层级正确（低层图标不盖弹层） | `push_icon_respects_layers` |
+| 6 | 零新增运行时依赖；资产增量记录 | `Cargo.toml` 未改；60 掩码 ≈ 246KB + SVG ≈ 30KB |
+| 7 | Apache 2.0 LICENSE + NOTICE + 署名 | `assets/icons/iconpark/LICENSE` / `NOTICE` + `README.md` |
+| 8 | 三件套全绿 | 本次 T9 收口命令 |
+
+**Review 备注（FYI）：**
+- 已修：`push_icon` 先查图集缓存再缩放，命中时不再做 64px→目标 px 的双线性缩放（每帧每图标热路径）。
+- 跨仓后续：产品「关于」页的 IconPark 署名在 danqing-weilu，不在本仓；本仓已有 README + LICENSE/NOTICE。
+- 图集容量：1024² 在 16–24px 常用档充足；若产品用 >64px 逻辑尺寸 + 高 DPI，图集可能满，`FullMask` 记录日志并跳过（不 panic）。
+- `Stop` 按 spec 用 IconPark `pause`；若要实心方块停止，需另找源。
 **Verification：** 上述命令 + review
 **Dependencies：** T8
 **Files：** `docs/specs/SPEC-icon-set.md`、`docs/specs/capability-map.md`、`docs/specs/SPEC-iconpark-2026-12-08.md`、`tasks/todo-iconpark.md`

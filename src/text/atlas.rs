@@ -101,9 +101,8 @@ pub fn resize_alpha(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) 
             let p11 = f32::from(src[(y1 * src_w + x1) as usize]);
             let top = p00 + (p10 - p00) * fx;
             let bottom = p01 + (p11 - p01) * fx;
-            out[(y * dst_w + x) as usize] = (top + (bottom - top) * fy)
-                .round()
-                .clamp(0.0, 255.0) as u8;
+            out[(y * dst_w + x) as usize] =
+                (top + (bottom - top) * fy).round().clamp(0.0, 255.0) as u8;
         }
     }
     out
@@ -280,6 +279,11 @@ impl GlyphAtlas {
         };
         self.masks.insert(key, info);
         Ok(info)
+    }
+
+    /// 查已缓存图标掩码（不插入）。
+    pub fn get_mask(&self, id: u16, px: u16) -> Option<GlyphInfo> {
+        self.masks.get(&(id, px)).copied()
     }
 
     /// 已缓存字形数量。
@@ -464,6 +468,15 @@ mod tests {
         let data = vec![255u8; 10];
         let result = atlas.get_or_insert_mask(1, 16, 16, 16, &data);
         assert!(matches!(result, Err(AtlasError::InvalidMask { .. })));
+    }
+
+    #[test]
+    fn get_mask_returns_none_then_some() {
+        let mut atlas = GlyphAtlas::with_size(64);
+        assert!(atlas.get_mask(1, 16).is_none());
+        let data = vec![255u8; 16 * 16];
+        let info = atlas.get_or_insert_mask(1, 16, 16, 16, &data).unwrap();
+        assert_eq!(atlas.get_mask(1, 16), Some(info));
     }
 
     // ---- 掩码缩放 ----

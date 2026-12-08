@@ -290,7 +290,13 @@ impl Widget for IconButton {
             icon_side,
             icon_side,
         );
-        texts.push_icon(self.kind.id(), self.kind.mask(), MASK_SIZE, icon_rect, icon_color);
+        texts.push_icon(
+            self.kind.id(),
+            self.kind.mask(),
+            MASK_SIZE,
+            icon_rect,
+            icon_color,
+        );
         // 悬停提示（图标钮没有文字，语义靠它兜底）：深底浅字，**左下弹出**
         // （x 对齐钮左缘、y 贴钮下方——2026-12-07 用户定，不走上方居中）。
         if self.hovered && !self.tip.is_empty() {

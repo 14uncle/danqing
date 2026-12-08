@@ -8,7 +8,7 @@
 
 | Module id | 职责 | 依赖 |
 |---|---|---|
-| `icon-set` | `IconKind` 从 7 种扩到约 25 种；新增独立 `Icon` 组件（可组合进 `Row`/`Button`/`Tabs`），支持尺寸、颜色、主题绑定；`Theme::icon_size()` 默认 token | — |
+| `icon-set` | IconPark outline 60 图标（64×64 A8 掩码）经 `GlyphAtlas` + `TextBatch::push_icon` 渲染；`Icon` 组件 / `Theme::icon_size` 保留 | — |
 | `surface` | 阴影绘制原语（多层伪模糊，不改 `RectInstance` 布局）；弹层/浮卡接入已有 `theme.shadow_*` token | — |
 | `interaction-states` | 禁用 / 加载态共享契约与绘制辅助：`Button` / `IconButton` / `Tabs` / `segmented-control` / `context-menu` 条目统一视觉、事件拦截、焦点跳过 | — |
 | `button` | `Button::icon(IconKind)` 一等 icon+文字 API（间距 / 对齐 / 主题），与 disabled / loading 叠加 | `icon-set`、`interaction-states` |
@@ -29,7 +29,7 @@
 
 ## 跨模块契约
 
-- `icon-set` 对外导出：`IconKind`（含 `IconKind::ALL`）、`Icon` 组件、`paint_icon`。
+- `icon-set` 对外导出：`IconKind`（含 `IconKind::ALL`）、`Icon` 组件；`paint_icon` 已删除，掩码经 `TextBatch::push_icon` 内部绘制。
 - `surface` 对外导出：`RectBatch::push_soft_shadow(...)`（名字在 `surface` spec 定稿）；弹层组件通过 `Theme::shadow_*()` 取参数。
 - `interaction-states` 对外导出：共享状态绘制辅助与事件拦截约定；各组件只接线，不各写一套禁用色 / 加载动画。
 

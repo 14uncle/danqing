@@ -1,9 +1,11 @@
 # Spec: 矢量图标集与 Icon 组件 — V1
 
-Status: **implemented**（2026-12-08 用户「go」批准；T1–T9 已落地，待用户视觉确认）
+Status: **superseded by `SPEC-iconpark-2026-12-08.md`**（2026-12-08；手绘 `paint_icon` 后端已删除，图标改为 IconPark outline 掩码。本 spec 的 `Icon` API / `Theme::icon_size` / `IconKind::ALL` / 测试骨架仍有效。）
 所属能力地图：`docs/specs/capability-map.md` → module `icon-set`
 依据：用户 2026-12-08「danqing UI 界面太素了」+ 裁决「按钮/Tabs 导航支持 icon+文字」「图标手绘矢量扩充」
 纪律：本 spec 批准后走 plan → build → review → code-simplify；本 spec 只覆盖 `icon-set`，不触碰按钮 / Tabs / 阴影 / 状态等其它模块。
+
+> **2026-12-08 后端修订**：图标改为 IconPark outline 64×64 A8 掩码 + `TextBatch::push_icon`；手绘几何 match 已删除。下文关于手绘几何 / `paint_icon` / 25 种清单的段落作废，`Icon` API / 主题 token / `ALL` / 测试骨架保留。见 `SPEC-iconpark-2026-12-08.md`。
 
 ## 0. 先说假设（不认可请直接纠正）
 
