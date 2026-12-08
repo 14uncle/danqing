@@ -1,0 +1,156 @@
+# TODO：交互状态（禁用 / 加载）V1
+
+Source spec: `docs/specs/SPEC-interaction-states-2026-12-08.md` · Plan: `tasks/plan-interaction-states.md`
+状态：**待用户批准**（批准前不编码）
+
+---
+
+### T0 干净基线
+
+**Description：** `src/theme.rs` 仍有另一会话的未提交 `surface_code` 改动（Markdown 代码块底色）。先由用户提交或 stash；随后跑三件套记录基线，不改代码。
+
+**Acceptance：**
+- [ ] `src/theme.rs` 不再处于未提交状态（或用户明确授权处理方式）
+- [ ] `cargo test --lib --tests` 基线结果记录
+- [ ] `cargo clippy -- -D warnings` 基线结果记录
+
+**状态：** 未开始
+**Verification：** 上述命令原样执行
+**Dependencies：** 无
+**Files：** 无（只读）
+**Scope：** XS
+
+---
+
+### T1 state.rs 共享辅助
+
+**Description：** 新建 `src/widget/state.rs`：`DISABLED_ALPHA`（0.45）、`DISABLED_SCRIM_ALPHA`（0.55）、`LOADING_PERIOD`（1.2s）、`LOADING_MIN_ALPHA`（0.35）；`disabled_color(base)` 乘 alpha；`loading_alpha(elapsed)` 正弦脉冲 0.35–1.0；`paint_loading(rects, texts, area, px, color, alpha)` 用 `IconKind::Loading` 掩码居中绘制。`widget/mod.rs` 声明 `mod state;`；`base/mod.rs` 补 `pub(crate) use icon::MASK_SIZE;`。
+
+**Acceptance：**
+- [ ] `disabled_color` 只乘 alpha，不改 RGB
+- [ ] `loading_alpha` 始终在 0.35–1.0；1.2s 回到同值
+- [ ] `paint_loading` 在目标矩形中心 push 一个图标实例
+- [ ] `MASK_SIZE` 可从 `state.rs` 访问；无循环依赖
+
+**状态：** 未开始
+**Verification：** `cargo test --lib widget::state`
+**Dependencies：** T0
+**Files：** `src/widget/state.rs`、`src/widget/mod.rs`、`src/widget/base/mod.rs`
+**Scope：** S
+
+---
+
+## Checkpoint A（辅助）
+
+- [ ] `cargo test --lib widget::state` 绿
+- [ ] `cargo clippy -- -D warnings` 绿
+
+---
+
+### T2 Button disabled / loading
+
+**Description：** `src/widget/base/button.rs` 增加 `disabled` / `loading` / `bind_disabled` / `bind_loading` / `disabled_scrim` / `bind_disabled_scrim` / `loading_color`；`sync` 清 blocked 下的 hover/pressed/focused；`focusable() = !blocked`；`event` blocked 时指针内 Consumed 不产消息、键盘 Ignored、FocusOut 清状态；`animate` 推进 loading 脉冲；`paint` 三分支（正常 / 禁用遮罩 / 加载图标），loading 不画子组件但保留布局尺寸。
+
+**Acceptance：**
+- [ ] disabled / loading 点击、Enter、Space 均不产消息
+- [ ] disabled / loading 时 `focusable() == false`
+- [ ] disabled paint 含遮罩矩形；loading paint 只画底色 + Loading 图标
+- [ ] loading 与正常 layout 尺寸一致
+- [ ] `bind_disabled` / `bind_loading` 每帧生效
+- [ ] 持焦时切 disabled，FocusManager 重建后丢焦
+
+**状态：** 未开始
+**Verification：** `cargo test --lib widget::base::button`
+**Dependencies：** T1
+**Files：** `src/widget/base/button.rs`
+**Scope：** M
+
+---
+
+### T3 IconButton disabled / loading
+
+**Description：** `src/widget/base/icon_button.rs` 增加同套 API；disabled 时图标用 `state::disabled_color(icon_color)`、不画 hover 底色/焦点环、清 hover/pressed/focused；loading 时用脉冲 Loading 图标替换原图标；`focusable` / `event` / `animate` 语义同 Button。
+
+**Acceptance：**
+- [ ] disabled / loading 点击不产消息、不进焦点链
+- [ ] disabled 图标 alpha ≈ 0.45；无 hover 底色
+- [ ] loading paint 一个 Loading 图标实例；布局尺寸不变
+- [ ] `bind_disabled` / `bind_loading` 生效
+
+**状态：** 未开始
+**Verification：** `cargo test --lib widget::base::icon_button`
+**Dependencies：** T1
+**Files：** `src/widget/base/icon_button.rs`
+**Scope：** M
+
+---
+
+### T4 Tabs 禁用页签
+
+**Description：** `src/widget/view/tabs.rs` 增加 `disabled_mask: u64`、`.disabled_tab(index)`、`.bind_disabled_mask(f)`；`TabColors` 增加 `disabled`（`state::disabled_color(theme.text_secondary())`）；`paint` 对禁用页签用 disabled 色、不画 hover 底色；`event` 点击禁用页签 Consumed 不切换、不产消息；hover 不进入禁用页签。
+
+**Acceptance：**
+- [ ] 禁用页签点击不改变 active、不发消息
+- [ ] 禁用页签不进入 hover 态、文字用 disabled 色
+- [ ] active 指示线不受禁用影响
+- [ ] `bind_disabled_mask` 每帧生效；>64 页签文档注明忽略
+- [ ] 既有 Tabs 测试不破
+
+**状态：** 未开始
+**Verification：** `cargo test --lib widget::view::tabs`
+**Dependencies：** T1
+**Files：** `src/widget/view/tabs.rs`
+**Scope：** M
+
+---
+
+## Checkpoint B（控件）
+
+- [ ] `cargo test --lib widget::base` + `widget::view::tabs` 全绿
+- [ ] 拦截输入 / 跳焦点 / loading 宽度稳定 / 禁用与加载绘制均有单测
+
+---
+
+### T5 showcase「交互状态」卡片
+
+**Description：** `examples/showcase.rs` 在基础页新增卡片：一行 Button（正常 / `.disabled(true)` / `.loading(true)`），一行 IconButton（正常 / disabled / loading），一行 Tabs（A/B/C，B 禁用）。loading 脉冲实机可见。
+
+**Acceptance：**
+- [ ] 四种状态肉眼可辨：正常、禁用、加载、禁用页签
+- [ ] loading 按钮宽度不跳
+- [ ] 不破坏既有 showcase 卡片
+
+**状态：** 未开始
+**Verification：** `cargo build --example danqing-showcase` + 实机截图
+**Dependencies：** T2、T3、T4
+**Files：** `examples/showcase.rs`
+**Scope：** S
+
+---
+
+### T6 三件套 + review + 回填
+
+**Description：** `cargo fmt --check` + `cargo clippy -- -D warnings` + `cargo test --lib --tests`；执行 review 与 code-simplify；把 spec 成功判据 8 条逐条对应；spec 标 `implemented`，todo 收口。
+
+**Acceptance：**
+- [ ] 三件套全绿
+- [ ] review 无未决 Critical / Required
+- [ ] spec 判据 8 条逐条有归属
+- [ ] spec / todo 回填
+- [ ] 用户人工验收（showcase 四种状态）
+
+**状态：** 未开始
+**Verification：** 上述命令 + review
+**Dependencies：** T5
+**Files：** `docs/specs/SPEC-interaction-states-2026-12-08.md`、`tasks/todo-interaction-states.md`
+**Scope：** S
+
+---
+
+## 风险备注
+
+1. **T0 是硬前置**：`theme.rs` 有另一会话的 `surface_code` 未提交改动；不先提交/stash 会混线。
+2. `Button` 的通用子组件不能单独改色，禁用遮罩是整块压淡；观感由 showcase 确认，必要时产品用 `.disabled_scrim` 覆盖。
+3. loading 脉冲在 Adaptive 模式可能降帧；v1 不额外接线。
+4. `Tabs` 禁用 mask 上限 64；超出忽略并在文档注明。
+5. 新增 API 必须同步中文文档注释；新增文件头 `@author 十四叔` + `@date 2026/12/08`。
