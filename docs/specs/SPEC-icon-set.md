@@ -1,6 +1,6 @@
 # Spec: 矢量图标集与 Icon 组件 — V1
 
-Status: **proposed**（待用户批准；批准前不编码）
+Status: **implemented**（2026-12-08 用户「go」批准；T1–T9 已落地，待用户视觉确认）
 所属能力地图：`docs/specs/capability-map.md` → module `icon-set`
 依据：用户 2026-12-08「danqing UI 界面太素了」+ 裁决「按钮/Tabs 导航支持 icon+文字」「图标手绘矢量扩充」
 纪律：本 spec 批准后走 plan → build → review → code-simplify；本 spec 只覆盖 `icon-set`，不触碰按钮 / Tabs / 阴影 / 状态等其它模块。

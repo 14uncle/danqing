@@ -384,20 +384,14 @@ pub fn paint_icon(rects: &mut RectBatch, kind: IconKind, area: Rect, color: Colo
             let back = Point::new(tip.x - tangent.x * s * 0.16, tip.y - tangent.y * s * 0.16);
             push_diagonal(
                 rects,
-                Point::new(
-                    back.x + normal.x * s * 0.12,
-                    back.y + normal.y * s * 0.12,
-                ),
+                Point::new(back.x + normal.x * s * 0.12, back.y + normal.y * s * 0.12),
                 tip,
                 thickness,
                 color,
             );
             push_diagonal(
                 rects,
-                Point::new(
-                    back.x - normal.x * s * 0.12,
-                    back.y - normal.y * s * 0.12,
-                ),
+                Point::new(back.x - normal.x * s * 0.12, back.y - normal.y * s * 0.12),
                 tip,
                 thickness,
                 color,
@@ -574,8 +568,20 @@ pub fn paint_icon(rects: &mut RectBatch, kind: IconKind, area: Rect, color: Colo
         IconKind::ChevronDown => {
             let t = (s * 0.10).max(1.4);
             let mid = Point::new(cx, cy + s * 0.12);
-            push_diagonal(rects, Point::new(cx - s * 0.22, cy - s * 0.10), mid, t, color);
-            push_diagonal(rects, mid, Point::new(cx + s * 0.22, cy - s * 0.10), t, color);
+            push_diagonal(
+                rects,
+                Point::new(cx - s * 0.22, cy - s * 0.10),
+                mid,
+                t,
+                color,
+            );
+            push_diagonal(
+                rects,
+                mid,
+                Point::new(cx + s * 0.22, cy - s * 0.10),
+                t,
+                color,
+            );
         }
         IconKind::Folder => {
             let t = stroke_width(s);
@@ -647,23 +653,21 @@ pub fn paint_icon(rects: &mut RectBatch, kind: IconKind, area: Rect, color: Colo
             let x = cx - w * 0.5;
             let y = cy - h * 0.5;
             rects.push_rounded_border(Rect::from_xywh(x, y, w, h), color, s * 0.06, t);
-            // 顶部横条。
+            // 顶部横条（极小尺寸下宽度可能被线径吃光，跳过而不是画负宽矩形）。
             let header_h = s * 0.11;
-            rects.push_rect(
-                Rect::from_xywh(x + t, y + t, w - t * 2.0, header_h),
-                color,
-                s * 0.03,
-            );
+            let header_w = (w - t * 2.0).max(0.0);
+            if header_w > 0.0 {
+                rects.push_rect(
+                    Rect::from_xywh(x + t, y + t, header_w, header_h),
+                    color,
+                    s * 0.03,
+                );
+            }
             // 两个挂环。
             let ring = s * 0.07;
             for rx in [-0.14f32, 0.14] {
                 rects.push_rect(
-                    Rect::from_xywh(
-                        cx + rx * s - ring * 0.5,
-                        y - ring * 0.7,
-                        ring,
-                        ring * 1.6,
-                    ),
+                    Rect::from_xywh(cx + rx * s - ring * 0.5, y - ring * 0.7, ring, ring * 1.6),
                     color,
                     ring * 0.5,
                 );
@@ -766,12 +770,7 @@ pub fn paint_icon(rects: &mut RectBatch, kind: IconKind, area: Rect, color: Colo
             let h = s * 0.44;
             let x = cx - w * 0.5;
             let y = cy - s * 0.26;
-            rects.push_rounded_border(
-                Rect::from_xywh(x, y, w, h),
-                color,
-                s * 0.12,
-                t,
-            );
+            rects.push_rounded_border(Rect::from_xywh(x, y, w, h), color, s * 0.12, t);
             // 左下尾巴（三角形描边，底边与气泡底边重合）。
             let a = Point::new(cx - s * 0.22, y + h);
             let b = Point::new(cx - s * 0.30, cy + s * 0.32);
@@ -832,13 +831,8 @@ mod tests {
         struct State {
             hot: bool,
         }
-        let mut icon = Icon::new(IconKind::Copy).bind_color(|s: &State| {
-            if s.hot {
-                Color::WHITE
-            } else {
-                Color::BLACK
-            }
-        });
+        let mut icon = Icon::new(IconKind::Copy)
+            .bind_color(|s: &State| if s.hot { Color::WHITE } else { Color::BLACK });
         icon.sync(&State { hot: true });
         assert_eq!(icon.color_value(), Color::WHITE);
         icon.sync(&State { hot: false });
@@ -884,16 +878,37 @@ mod tests {
     }
 
     #[test]
+    fn paint_centers_icon_in_a_larger_area() {
+        // 父容器把图标放进比自身更大的槽位时，图标不得被撑大，应居中。
+        let icon = Icon::new(IconKind::Check).size(16.0).color(Color::BLACK);
+        let area = Rect::from_xywh(0.0, 0.0, 40.0, 40.0);
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        icon.paint(area, &mut rects, &mut texts);
+
+        assert!(!rects.is_empty());
+        for r in rects.instance_rects() {
+            assert!(
+                r.origin.x >= 12.0 - 0.75
+                    && r.origin.y >= 12.0 - 0.75
+                    && r.origin.x + r.size.width <= 28.0 + 0.75
+                    && r.origin.y + r.size.height <= 28.0 + 0.75,
+                "图标应居中在 16×16 的槽内, 实际图元 {r:?}"
+            );
+        }
+    }
+
+    #[test]
     fn composes_with_text_in_a_row() {
         let icon = Icon::themed(&LightTheme, IconKind::Check).size(16.0);
-        let row = Row::new()
-            .gap(8.0)
-            .child(icon)
-            .child(Text::new("文件"));
+        let row = Row::new().gap(8.0).child(icon).child(Text::new("文件"));
         let mut root = node(row);
         let mut texts = TextBatch::new();
         let size = root.layout(Constraints::loose(Size::new(400.0, 100.0)), &mut texts);
-        assert!(size.width >= 16.0 + 8.0, "宽度应含图标与间距, 实际 {size:?}");
+        assert!(
+            size.width >= 16.0 + 8.0,
+            "宽度应含图标与间距, 实际 {size:?}"
+        );
         assert!(size.height >= 16.0, "高度应至少容纳图标, 实际 {size:?}");
     }
 
@@ -902,7 +917,12 @@ mod tests {
 
     fn paint_at(kind: IconKind, size: f32, color: Color) -> RectBatch {
         let mut rects = RectBatch::new();
-        paint_icon(&mut rects, kind, Rect::from_xywh(0.0, 0.0, size, size), color);
+        paint_icon(
+            &mut rects,
+            kind,
+            Rect::from_xywh(0.0, 0.0, size, size),
+            color,
+        );
         rects
     }
 

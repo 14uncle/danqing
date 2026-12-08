@@ -189,15 +189,34 @@ Source spec: `docs/specs/SPEC-icon-set.md` · Plan: `tasks/plan-icon-set.md`
 **Description：** 跑 `cargo fmt` + `cargo clippy -- -D warnings` + `cargo test --lib --tests`；按农场纪律执行 `/agent-skills:code-review-and-quality`，随后 code-simplify；把 spec 成功判据 8 条逐条对应到测试或人工项。
 
 **Acceptance：**
-- [ ] 三件套全绿
-- [ ] code-review 通过，无未处理的重要问题
-- [ ] spec 成功判据 8 条逐条有归属
-- [ ] 用户人工验收（showcase 观感，含既有 7 种复核结论）
+- [x] 三件套全绿（`cargo fmt --check` / `cargo clippy -- -D warnings` / `cargo test --lib --tests`：874 lib + 各集成套件全过）
+- [x] code-review 通过：补 `Calendar` 极窄宽度守卫 + `Icon` 放大区域居中测试；无未决 Critical / Required
+- [x] spec 成功判据 8 条逐条有归属（下表）
+- [ ] 用户人工验收（已用 PrintWindow 截图逐像素复核；用户最终确认待回复）
 
-**状态：** 未开始
+**状态：** ✅ 机器侧完成（2026-12-08），待用户视觉确认
+
+**成功判据 → 归属：**
+
+| # | 判据 | 归属 |
+|---|---|---|
+| 1 | `IconKind::ALL` 恰好 25 项 | `all_kinds_count_is_25` + 三个分组 `*_is_in_all_and_paints` |
+| 2 | 25 种 × 12/16/24/32 画得出、不越界、颜色不串 | `every_kind_paints_within_bounds_at_every_size` / `every_kind_paints_with_the_given_color` / `zero_size_paints_nothing` |
+| 3 | `Icon` 能进 `Row` 与 `Text` 并排 | `composes_with_text_in_a_row` + `paint_centers_icon_in_a_larger_area` |
+| 4 | `Icon::themed` 用 `icon_size` / `text_secondary` | `themed_uses_icon_size_and_secondary_color` + `theme::tests::*icon_size*` |
+| 5 | 零新增依赖 / 资源 / 字体 | Cargo.toml 未改；仅改 `src/` 与 `examples/` |
+| 6 | showcase 有图标集演示卡 | `examples/showcase.rs` + PrintWindow 实机截图（`target/tmp/showcase-icons2.png`） |
+| 7 | 既有 7 种复核，必要项已优化 | T4：Retry 缺口圆弧、Copy 拉开两页、Edit 加粗；截图复核 |
+| 8 | 三件套全绿 | 本次 T9 收口命令 |
+
+**Review 备注（FYI）：**
+- 评审基于 `ecba98e`；工作区仍有另一会话的未提交改动（`app.rs` / `markdown.rs` / `box_.rs` / `scrollable.rs` / `handler.rs`），全量测试证据包含这些改动；图标专项测试只涉及 `icon.rs` / `theme.rs`，不受影响。合并前建议先提交或 stash 那批改动。
+- 首次全量跑曾出现一次 101，随后连续两次同命令全绿；疑为剪贴板类测试受系统状态影响，未复现。
+- `icon.rs` 收口约 1000 行；若图标集继续扩张，再评估拆 `icon/paint.rs`（当前 spec 明确「新增 kind 只改一处」，暂不拆）。
+
 **Verification：** 上述命令 + review
 **Dependencies：** T8
-**Files：** `tasks/todo-icon-set.md`（记录）
+**Files：** `src/widget/base/icon.rs`、`src/widget/mod.rs`、`tasks/todo-icon-set.md`
 **Scope：** S
 
 ---
