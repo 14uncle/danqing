@@ -135,7 +135,7 @@ impl Markdown {
         self
     }
 
-    /// 代码块右下角复制按钮（2026-12-07 条 19）：点击产出携带代码原文的应用
+    /// 代码块标题栏复制按钮（2026-12-07 条 19）：点击产出携带代码原文的应用
     /// 消息；未注册回调则不画按钮（交互必有动作）。
     pub fn on_copy_code<M: 'static>(mut self, f: impl Fn(String) -> M + 'static) -> Self {
         self.on_copy_code = Some(Box::new(move |code| Box::new(f(code))));
@@ -263,6 +263,18 @@ impl Markdown {
             .map(|(b, _)| b)
             .unwrap_or(row.text.len());
         Some((best as u64, byte))
+    }
+
+    /// 排版缓存 + 行模型/代码块几何一起重建（重排时调用一次）。
+    fn rebuild_caches(&mut self, rendered: RenderDoc, width: f32, texts: &mut TextBatch) {
+        let base_px = self.base_px;
+        self.rows = build_rows(&rendered, &mut |ch, style| {
+            let px = (style.size * f32::from(base_px)).round().max(1.0) as u16;
+            // 栈缓冲编码，避免逐字符 String 分配（review O7）。
+            texts.measure(ch.encode_utf8(&mut [0u8; 4]), px)
+        });
+        self.code_blocks = code_geometry(&rendered, width);
+        self.cached = Some((width, rendered));
     }
 
     /// 样式 → 字号（px）：字号倍率 × 基准字号，取整到 u16。
@@ -417,7 +429,9 @@ impl Widget for Markdown {
     fn layout(&mut self, constraints: Constraints, texts: &mut TextBatch) -> Size {
         if constraints.max_width.is_finite() {
             let width = constraints.max_width;
-            // 宽度/内容变化才重排。
+            // 宽度/内容变化才重排；行模型随重排一起重建（2026-12-08 review：
+            // 曾在每次 layout 重算逐字符行模型——整篇文档每帧 O(字符数) 次
+            // 测量 + String 分配）。
             if !matches!(&self.cached, Some((w, _)) if *w == width) {
                 let doc = parse_markdown(&self.content);
                 let metrics = Metrics {
@@ -425,44 +439,33 @@ impl Widget for Markdown {
                     line_height: texts.line_height(f32::from(self.base_px)),
                 };
                 let rendered = render_markdown(&doc, metrics, width, &mut |ch, style| {
-                    texts.measure(&ch.to_string(), self.px_of(style))
+                    texts.measure(ch.encode_utf8(&mut [0u8; 4]), self.px_of(style))
                 });
-                self.cached = Some((width, rendered));
+                self.rebuild_caches(rendered, width, texts);
             }
             let (w, rendered) = self.cached.as_ref().expect("布局缓存刚写入");
-            let base_px = self.base_px;
-            self.rows = build_rows(rendered, &mut |ch, style| {
-                let px = (style.size * f32::from(base_px)).round().max(1.0) as u16;
-                texts.measure(&ch.to_string(), px)
-            });
-            self.code_blocks = code_geometry(rendered, *w);
             let height = total_height(rendered);
             return constraints.constrain(Size::new(*w, height));
         }
-        // 无宽度约束：按内容不换行测宽。
-        let doc = parse_markdown(&self.content);
-        let metrics = Metrics {
-            text_size: f32::from(self.base_px),
-            line_height: texts.line_height(f32::from(self.base_px)),
-        };
-        let rendered = render_markdown(&doc, metrics, f32::INFINITY, &mut |ch, style| {
-            texts.measure(&ch.to_string(), self.px_of(style))
-        });
+        // 无宽度约束：按内容不换行测宽（同一缓存口径，内容不变不重排）。
+        if !matches!(&self.cached, Some((w, _)) if w.is_infinite()) {
+            let doc = parse_markdown(&self.content);
+            let metrics = Metrics {
+                text_size: f32::from(self.base_px),
+                line_height: texts.line_height(f32::from(self.base_px)),
+            };
+            let rendered = render_markdown(&doc, metrics, f32::INFINITY, &mut |ch, style| {
+                texts.measure(ch.encode_utf8(&mut [0u8; 4]), self.px_of(style))
+            });
+            self.rebuild_caches(rendered, f32::INFINITY, texts);
+        }
+        let (_, rendered) = self.cached.as_ref().expect("布局缓存刚写入");
         let w = rendered
             .blocks
             .iter()
             .flat_map(|b| b.lines.iter().map(move |l| l.width + b.indent))
             .fold(0.0f32, f32::max);
-        let h = total_height(&rendered);
-        // ∞ 分支同样写缓存：cached 与 rows 永远出自同一份产物（paint 不空白、不越界）。
-        self.cached = Some((f32::INFINITY, rendered));
-        let (_, rendered) = self.cached.as_ref().expect("布局缓存刚写入");
-        let base_px = self.base_px;
-        self.rows = build_rows(rendered, &mut |ch, style| {
-            let px = (style.size * f32::from(base_px)).round().max(1.0) as u16;
-            texts.measure(&ch.to_string(), px)
-        });
-        self.code_blocks = code_geometry(rendered, w);
+        let h = total_height(rendered);
         constraints.constrain(Size::new(w, h))
     }
 
@@ -511,8 +514,14 @@ impl Widget for Markdown {
                     block.code_lang.as_str()
                 };
                 let label_px = self.base_px.saturating_sub(2).max(10);
+                // 语言标签按可用宽截断（右侧留给复制钮，review O8）。
+                let mut label = lang.to_string();
+                let label_max_w = (area.size.width - block.indent - 48.0).max(24.0);
+                while !label.is_empty() && texts.measure(&label, label_px) > label_max_w {
+                    label.pop();
+                }
                 texts.push_text(
-                    lang,
+                    &label,
                     x0 + 12.0,
                     block_y
                         + (CODE_HEADER_H - f32::from(label_px)) * 0.5
@@ -692,13 +701,14 @@ impl Widget for Markdown {
                     self.dragging = false;
                     return EventResult::Consumed;
                 }
-                match hit {
+                // 单击按下用**宽松**命中（浏览器语义）：行间隙/行首左侧也
+                // 能落光标并起拖；空白双击仍走严格命中、不选词（review O6）。
+                match self.drag_hit(area, pos) {
                     Some((row, col)) => {
                         self.selection = Some(TextSelection::new((row, col), (row, col)));
                         self.dragging = true;
                     }
                     None => {
-                        // 点空白 = 取消选择（浏览器同款）。
                         self.selection = None;
                         self.dragging = false;
                     }
@@ -914,7 +924,41 @@ mod tests {
         );
     }
 
-    /// 条 19：代码块右下角复制按钮——命中产出携带代码原文的消息。
+    /// review（2026-12-08）：中英混排下双击选中的是**指针下的字**（逐字符
+    /// 几何，不再按等宽比例偏到相邻字）。
+    #[test]
+    fn double_click_selects_char_under_pointer_in_mixed_text() {
+        let mut md = Markdown::new("iiWW中中");
+        let mut texts = TextBatch::new();
+        let size = md.layout(Constraints::loose(Size::new(400.0, 200.0)), &mut texts);
+        let area = Rect::from_xywh(0.0, 0.0, size.width, size.height);
+        let (x0, y, starts, widths) = {
+            let row = &md.rows[0];
+            (
+                row.x0,
+                row.top + row.height * 0.5,
+                row.starts.clone(),
+                row.widths.clone(),
+            )
+        };
+        let press = |x: f32| Event::MouseInput {
+            button: MouseButton::Left,
+            pressed: true,
+            position: Point::new(x, y),
+        };
+        // 'W'（第 3 个字）→ 英文复合词 iiWW。
+        let wx = x0 + starts[2] + widths[2] * 0.5;
+        md.event(&press(wx), area, &mut Vec::new());
+        md.event(&press(wx), area, &mut Vec::new());
+        assert_eq!(md.selected_text().as_deref(), Some("iiWW"));
+        // '中'（第 5 个字）→ 单字。
+        let cx = x0 + starts[4] + widths[4] * 0.5;
+        md.event(&press(cx), area, &mut Vec::new());
+        md.event(&press(cx), area, &mut Vec::new());
+        assert_eq!(md.selected_text().as_deref(), Some("中"));
+    }
+
+    /// 条 19：代码块标题栏复制按钮——命中产出携带代码原文的消息。
     #[test]
     fn code_block_copy_button_emits_code_text() {
         let mut md = Markdown::new("```\nlet x = 1;\n```").on_copy_code(|c| format!("<{c}>"));

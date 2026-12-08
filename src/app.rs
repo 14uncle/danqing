@@ -48,6 +48,19 @@ pub trait App: Any {
     /// 未被组件树消费的鼠标事件也会到达这里。
     fn event(&mut self, _event: &Event) {}
 
+    /// 是否愿意接收剪贴板图片（决定窗口层要不要解码位图）。
+    ///
+    /// 默认 false —— 不实现图片粘贴的产品不付 arboard 整幅解码的成本
+    /// （2026-12-08 review D3：无文本剪贴板下曾被无条件解码）。
+    fn wants_clipboard_image(&self) -> bool {
+        false
+    }
+
+    /// 是否愿意接收剪贴板文件列表（决定窗口层要不要读 CF_HDROP）。
+    fn wants_clipboard_files(&self) -> bool {
+        false
+    }
+
     /// 剪贴板图片粘贴（Ctrl+V，剪贴板无文本但有图片时回调）。
     ///
     /// 返回 `Some(msg)` 由窗口层入队（产品自行决定落盘/挂载）；默认 `None`
@@ -58,7 +71,8 @@ pub trait App: Any {
 
     /// 剪贴板文件列表粘贴（Ctrl+V，剪贴板无文本但有文件路径时回调）。
     ///
-    /// 资源管理器复制文件后粘贴走此钩子；默认 `None`。
+    /// 路径来自系统剪贴板，**属不可信输入**：产品在落盘/挂载前必须自行校验。
+    /// 默认 `None`。
     fn clipboard_files(&mut self, _paths: Vec<String>) -> Option<Self::Msg> {
         None
     }

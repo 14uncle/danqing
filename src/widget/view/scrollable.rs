@@ -115,6 +115,8 @@ pub struct Scrollable {
     drag_grab: f32,
     /// 右侧大纲开关（条 9，产品侧 `.outline()` 打开）。
     outline: bool,
+    /// 本帧是否已为大纲让出右侧宽度（layout 回填；短内容/内容变化帧为 false）。
+    outline_reserved: bool,
     /// 大纲条目字号。
     outline_px: u16,
     /// 大纲面板圆角。
@@ -161,6 +163,7 @@ impl Scrollable {
             drag_vertical: true,
             drag_grab: 0.0,
             outline: false,
+            outline_reserved: false,
             outline_px: theme.font_size_small(),
             outline_radius: theme.radius_md(),
             outline_bg: colors.outline_bg,
@@ -397,10 +400,9 @@ impl Scrollable {
     /// 大纲面板几何：(面板矩形, 显示条目数)。未开启 / 锚点不足 / 内容
     /// 未超视口 / 视口过窄 → None。
     fn outline_geometry(&self, area: Rect) -> Option<(Rect, usize)> {
-        if !self.outline {
-            return None;
-        }
-        if self.child_size.height <= self.viewport_size.height + 1.0 {
+        // 只在 layout 已让出右侧宽度的帧出面板（review D1）：短内容不缩宽，
+        // 内容变化帧不出面板——面板与正文永不重叠。
+        if !self.outline || !self.outline_reserved {
             return None;
         }
         let n = self.child.anchors().len();
@@ -412,7 +414,8 @@ impl Scrollable {
         if area.size.width < panel_w + 160.0 {
             return None;
         }
-        let max_rows = (((area.size.height - 24.0) / row_h).floor() as usize).max(1);
+        // 面板上下各留 12/20px：可用高扣掉 44px，底缘不越出视口（review O4）。
+        let max_rows = (((area.size.height - 44.0) / row_h).floor() as usize).max(1);
         let rows = n.min(max_rows);
         let panel_h = rows as f32 * row_h + 20.0;
         let x = area.origin.x + area.size.width - self.track_width - 14.0 - panel_w;
@@ -682,13 +685,20 @@ impl Widget for Scrollable {
 
     fn layout(&mut self, constraints: Constraints, texts: &mut TextBatch) -> Size {
         self.viewport_size = constraints.max();
-        // 大纲开启且有锚点时，正文列让出右侧面板宽度（内容不再被面板压住；
-        // 锚点来自上一帧排版缓存，首帧全宽、次帧收窄后稳定）。
+        // 大纲缩宽（review D1）：只在「内容确实超视口（上一帧高度）且有
+        // 锚点」时让出面板宽——短文档不得被永久压窄；内容变化帧 anchors
+        // 为空 → 本题全宽，面板也不画（避免面板盖正文一帧）。
+        let mut shrink = self.outline
+            && self.axis == ScrollAxis::Vertical
+            && self.child.anchors().len() >= 2
+            && self.child_size.height > self.viewport_size.height + 1.0;
         let mut content_w = self.viewport_size.width;
-        if self.outline && self.child.anchors().len() >= 2 {
+        if shrink {
             let panel_w = (self.viewport_size.width * 0.30).clamp(150.0, 260.0);
             if self.viewport_size.width >= panel_w + 160.0 {
                 content_w = (self.viewport_size.width - panel_w - self.track_width - 14.0).max(1.0);
+            } else {
+                shrink = false;
             }
         }
         self.child_size = self.child.layout(
@@ -697,10 +707,23 @@ impl Widget for Scrollable {
                 ScrollAxis::Horizontal => {
                     Constraints::loose(Size::new(MAX_CONTENT_SIZE, self.viewport_size.height))
                 }
-                ScrollAxis::Both => Constraints::loose(Size::new(content_w, MAX_CONTENT_SIZE)),
+                // Both 恢复旧口径（review D2）：内容必须能横向溢出，否则横向
+                // 滚动永远失效；大纲只服务纵向滚动。
+                ScrollAxis::Both => {
+                    Constraints::loose(Size::new(MAX_CONTENT_SIZE, MAX_CONTENT_SIZE))
+                }
             },
             texts,
         );
+        // 内容缩到一屏内：撤销本帧缩宽，恢复全宽（否则会留一条无面板的窄列）。
+        if shrink && self.child_size.height <= self.viewport_size.height + 1.0 {
+            self.child_size = self.child.layout(
+                Constraints::loose(Size::new(self.viewport_size.width, MAX_CONTENT_SIZE)),
+                texts,
+            );
+            shrink = false;
+        }
+        self.outline_reserved = shrink && self.child_size.height > self.viewport_size.height + 1.0;
         // 跟随底部：内容高度已定, 此刻吸附才是真正的最底部 (sync 时尺寸还旧)。
         // 只有钉着才吸——用户上滚后新内容到达不得拽回（2026-12-07 条 16）。
         if self.follow_pending {
@@ -756,9 +779,20 @@ impl Widget for Scrollable {
                 self.scrollbar_hover.set(self.scrollbar_hit(area, *p));
                 self.outline_hover.set(self.outline_entry_at(area, *p));
                 // 拖动滑块（条 4）：拖动中指针事件优先，不再下传给子件
-                //（否则会误启动文本拖选）。
+                //（否则会误启动文本拖选）。指针移出视口（留 24px 余量）即
+                // 结束拖动——抬起事件若落在视口外不会派发到这里，不收尾会
+                // 让滑块「粘」在指针上继续滚（2026-12-08 review）。
                 if self.dragging_thumb {
-                    self.drag_to(area, *p);
+                    let margin = 24.0;
+                    let within = p.x >= area.origin.x - margin
+                        && p.x <= area.origin.x + area.size.width + margin
+                        && p.y >= area.origin.y - margin
+                        && p.y <= area.origin.y + area.size.height + margin;
+                    if within {
+                        self.drag_to(area, *p);
+                    } else {
+                        self.dragging_thumb = false;
+                    }
                     return EventResult::Consumed;
                 }
                 let _ = self.child.event(event, child_area, msgs);
@@ -1316,6 +1350,48 @@ mod tests {
         assert_eq!(scroll.scroll_offset.y, before, "抬起后指针移动不得再滚动");
     }
 
+    /// review（2026-12-08）：拖动中指针移出视口 → 结束拖动（抬起事件在
+    /// 视口外派发不到这里，不收尾会让滑块粘住指针继续滚）。
+    #[test]
+    fn thumb_drag_ends_when_pointer_leaves_viewport() {
+        let mut scroll = Scrollable::new(UiBox::new(Color::BLACK).size(50.0, 1000.0));
+        let area = Rect::from_xywh(0.0, 0.0, 200.0, 100.0);
+        let mut texts = TextBatch::new();
+        scroll.layout(Constraints::tight(Size::new(200.0, 100.0)), &mut texts);
+        let thumb = scroll.v_thumb_rect(area).expect("内容超高应有滑块");
+        let start = Point::new(
+            thumb.origin.x + thumb.size.width * 0.5,
+            thumb.origin.y + thumb.size.height * 0.5,
+        );
+        let mut msgs = MsgQueue::new();
+        scroll.event(
+            &Event::MouseInput {
+                button: MouseButton::Left,
+                pressed: true,
+                position: start,
+            },
+            area,
+            &mut msgs,
+        );
+        // 拖出视口下缘（远离视口）。
+        scroll.event(
+            &Event::CursorMoved(Point::new(start.x, 500.0)),
+            area,
+            &mut msgs,
+        );
+        let after_leave = scroll.scroll_offset.y;
+        // 指针再回到视口：不得继续拖动。
+        scroll.event(
+            &Event::CursorMoved(Point::new(start.x, 60.0)),
+            area,
+            &mut msgs,
+        );
+        assert_eq!(
+            scroll.scroll_offset.y, after_leave,
+            "移出视口后拖动应结束，回移不得继续滚"
+        );
+    }
+
     /// 2026-12-08 条 9：大纲面板绘制并可点击定位到锚点。
     #[test]
     fn outline_click_scrolls_to_anchor() {
@@ -1330,6 +1406,8 @@ mod tests {
         .outline();
         let area = Rect::from_xywh(0.0, 0.0, 400.0, 200.0);
         let mut texts = TextBatch::new();
+        // 首帧不知溢出（全宽不出面板），次帧才缩宽并出面板。
+        scroll.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
         scroll.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
         let (panel, rows) = scroll.outline_geometry(area).expect("应有大纲面板");
         assert_eq!(rows, 3);
@@ -1352,6 +1430,89 @@ mod tests {
             (scroll.scroll_offset.y - 800.0).abs() < 1.0,
             "点击第三条应滚到锚点 y=800（实际 {}）",
             scroll.scroll_offset.y
+        );
+    }
+
+    /// 记录布局宽度的子件（review D1 用）。
+    struct WidthProbe {
+        anchors: Vec<(String, f32)>,
+        height: f32,
+        seen: Rc<RefCell<f32>>,
+    }
+
+    impl Widget for WidthProbe {
+        fn sync(&mut self, _: &dyn std::any::Any) {}
+
+        fn layout(&mut self, c: Constraints, _: &mut TextBatch) -> Size {
+            *self.seen.borrow_mut() = c.max_width;
+            c.constrain(Size::new(50.0, self.height))
+        }
+
+        fn paint(&self, _: Rect, _: &mut RectBatch, _: &mut TextBatch) {}
+
+        fn event(&mut self, _: &Event, _: Rect, _: &mut MsgQueue) -> EventResult {
+            EventResult::Ignored
+        }
+
+        fn children(&self) -> &[Node] {
+            &[]
+        }
+
+        fn children_mut(&mut self) -> &mut [Node] {
+            &mut []
+        }
+
+        fn anchors(&self) -> Vec<(String, f32)> {
+            self.anchors.clone()
+        }
+    }
+
+    /// review D1：短内容即使有锚点也不得缩宽（否则右侧空白且无面板）；
+    /// 长内容首帧全宽、次帧缩宽并出面板。
+    #[test]
+    fn outline_reserves_width_only_when_content_overflows() {
+        let area = Rect::from_xywh(0.0, 0.0, 400.0, 200.0);
+        let mut texts = TextBatch::new();
+        // 短内容：高度不足一屏。
+        let short_seen = Rc::new(RefCell::new(0.0));
+        let mut short = Scrollable::new(WidthProbe {
+            anchors: vec![("甲".into(), 0.0), ("乙".into(), 40.0)],
+            height: 100.0,
+            seen: Rc::clone(&short_seen),
+        })
+        .outline();
+        short.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
+        assert_eq!(*short_seen.borrow(), 400.0, "短内容不得缩宽");
+        assert!(short.outline_geometry(area).is_none(), "短内容不出面板");
+
+        // 长内容：首帧全宽，次帧缩宽。
+        let long_seen = Rc::new(RefCell::new(0.0));
+        let mut long = Scrollable::new(WidthProbe {
+            anchors: vec![("甲".into(), 0.0), ("乙".into(), 400.0)],
+            height: 1000.0,
+            seen: Rc::clone(&long_seen),
+        })
+        .outline();
+        long.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
+        assert_eq!(*long_seen.borrow(), 400.0, "首帧全宽（尚未知溢出）");
+        assert!(long.outline_geometry(area).is_none(), "首帧不出面板");
+        long.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
+        assert!(*long_seen.borrow() < 400.0, "溢出后应让出面板宽");
+        assert!(long.outline_geometry(area).is_some(), "溢出后出面板");
+    }
+
+    /// review D2：Both 轴内容必须能横向溢出（曾退化为只纵向滚）。
+    #[test]
+    fn both_axis_allows_horizontal_overflow() {
+        let mut scroll =
+            Scrollable::new(UiBox::new(Color::BLACK).size(500.0, 50.0)).axis(ScrollAxis::Both);
+        let mut texts = TextBatch::new();
+        scroll.layout(Constraints::tight(Size::new(200.0, 100.0)), &mut texts);
+        scroll.handle_wheel((-100.0, 0.0));
+        assert!(
+            scroll.scroll_offset.x > 0.0,
+            "Both 轴应允许横向滚动（offset.x={}）",
+            scroll.scroll_offset.x
         );
     }
 

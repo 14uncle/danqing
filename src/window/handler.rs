@@ -560,13 +560,15 @@ impl<A: App> Handler<'_, A> {
                     // 2026-12-08：剪贴板无文本 → 文件列表优先（资源管理器
                     // 复制文件），其次图片；经 App 钩子交给产品决定落盘/挂载。
                     if let Ok(mut src) = crate::clipboard::SystemClipSource::new() {
-                        if let Some(paths) = src.files()
+                        if self.app.wants_clipboard_files()
+                            && let Some(paths) = src.files()
                             && let Some(msg) = self.app.clipboard_files(paths)
                         {
                             self.msgs.push(Box::new(msg));
                             return;
                         }
-                        if let Some(image) = src.image()
+                        if self.app.wants_clipboard_image()
+                            && let Some(image) = src.image()
                             && let Some(msg) = self.app.clipboard_image(image)
                         {
                             self.msgs.push(Box::new(msg));
