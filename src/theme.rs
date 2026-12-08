@@ -136,6 +136,15 @@ pub trait Theme: Clone + Copy + std::fmt::Debug {
     fn surface_input(&self) -> Color;
     /// 次级表面色 (悬停、禁用背景)。
     fn surface_variant(&self) -> Color;
+    /// 代码块表面色 (Markdown 代码块容器)。
+    ///
+    /// 与 `surface_variant` 分开：同时出现在问答里的「问句气泡」用的正是
+    /// `surface_variant`，两者同色时代码块与气泡糊成一块（2026-12-08 用户
+    /// 报修 3）。默认回落 `surface_variant`（既有产品不变），内置主题各自
+    /// 给一档更浅/更深的专用色。
+    fn surface_code(&self) -> Color {
+        self.surface_variant()
+    }
     /// 主强调色 (按钮、光标、选区)。
     fn accent(&self) -> Color;
     /// 主要文字色。
@@ -328,6 +337,12 @@ impl Theme for LightTheme {
         Color::from_srgb8(0xDE, 0xE5, 0xE1)
     }
 
+    fn surface_code(&self) -> Color {
+        // 代码块：比问句气泡（surface_variant）浅一档、比页面底深一档。
+        // 气泡是实心灰绿，代码块带标题栏、需要的是「衬在正文下的一层纸」。
+        Color::from_srgb8(0xE9, 0xEF, 0xEC)
+    }
+
     fn accent(&self) -> Color {
         // 深青绿/玉色 #0F766E: 丹青矿物色，白底对比度 ~5:1。
         Color::from_srgb8(15, 118, 110)
@@ -511,6 +526,12 @@ impl Theme for DarkTheme {
         // 各要 3.0 就得 6.0, 而原区间总共只有 6.30 —— 窄到装不下, 必须有人往外让。
         // 回归锁: `dark_surface_variant_is_a_subtle_step_not_a_slab` (上界仍在)。
         Color::rgba(1.0, 1.0, 1.0, 0.0154)
+    }
+
+    fn surface_code(&self) -> Color {
+        // 比 surface_variant (+9 台阶) 再亮一档：问句气泡与代码块同屏时
+        // 一眼分得开；仍远低于边框档，不变成灰板。
+        Color::rgba(1.0, 1.0, 1.0, 0.035)
     }
 
     fn accent(&self) -> Color {
@@ -1265,6 +1286,15 @@ mod tests {
         }
         check("LightTheme", &LightTheme);
         check("DarkTheme", &DarkTheme);
+    }
+
+    /// 代码块底色必须与问句气泡（`surface_variant`）分开——两者同屏出现，
+    /// 同色会糊成一块（2026-12-08 用户报修 3）。只锁「不同」，不锁具体色号：
+    /// 主题可以自行调档。
+    #[test]
+    fn code_surface_is_distinct_from_variant_in_both_themes() {
+        assert_ne!(LightTheme.surface_code(), LightTheme.surface_variant());
+        assert_ne!(DarkTheme.surface_code(), DarkTheme.surface_variant());
     }
 
     /// 选区带**不得离底色太远** —— 它每强一分, 压在它上面的前景色就少一分对比度。

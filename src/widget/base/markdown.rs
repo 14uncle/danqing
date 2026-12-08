@@ -18,7 +18,7 @@ use super::icon::MASK_SIZE;
 use crate::event::{CursorIcon, Event, MouseButton};
 use crate::markdown::{
     BlockKind, CODE_HEADER_H, CODE_TEXT_PAD_X, Metrics, RenderBlock, RenderDoc, TextStyle,
-    TokenClass, parse_markdown, render_markdown,
+    TokenClass, parse_markdown, render_markdown, render_markdown_capped,
 };
 use crate::render::{RectBatch, TextBatch};
 use crate::text::selection::{self, TextSelection};
@@ -63,10 +63,15 @@ pub struct Markdown {
     code_bg: Color,
     code_radius: f32,
     selection_color: Color,
+    /// 正文换行预算（`None` = 与组件可用宽相同）。表格永远按组件可用宽铺满
+    /// 面板——宽窗下不跟正文一起被 56em 上限钳住（2026-12-08 报修 2）。
+    prose_width: Option<f32>,
     /// 排版缓存：(排版宽度, 产物)；内容或宽度变化时重排。
     cached: Option<(f32, RenderDoc)>,
     /// 行模型缓存（与排版缓存同步重建）。
     rows: Vec<Row>,
+    /// 链接字符区间（与 `rows` 一一对应，行内字符下标）；hover 指针用。
+    link_ranges: Vec<Vec<(usize, usize)>>,
     /// 当前选区（拖选中/已选）。
     selection: Option<TextSelection>,
     /// 拖选进行中。
@@ -79,6 +84,8 @@ pub struct Markdown {
     hover_pos: Cell<Option<Point>>,
     /// 悬停是否落在可选文本上（指针变 I 型，2026-12-08 条 8）。
     hover_text: Cell<bool>,
+    /// 悬停是否落在链接上（指针变手型，2026-12-08 报修 4）。
+    hover_link: Cell<bool>,
     /// 最近一次绘制/事件矩形（`hit_area` 用：点击聚焦与光标查询）。
     area: Cell<Rect>,
     /// 代码块复制回调（None = 不画按钮）。
@@ -102,17 +109,20 @@ impl Markdown {
             accent_color: theme.accent(),
             danger_color: theme.danger(),
             divider_color: theme.divider(),
-            code_bg: theme.surface_variant(),
+            code_bg: theme.surface_code(),
             code_radius: theme.radius_md(),
             selection_color: theme.selection(),
+            prose_width: None,
             cached: None,
             rows: Vec::new(),
+            link_ranges: Vec::new(),
             selection: None,
             dragging: false,
             last_press: None,
             code_blocks: Vec::new(),
             hover_pos: Cell::new(None),
             hover_text: Cell::new(false),
+            hover_link: Cell::new(false),
             area: Cell::new(Rect::default()),
             on_copy_code: None,
         }
@@ -121,6 +131,16 @@ impl Markdown {
     /// 设置基准字号（标题等按倍率折算）。
     pub fn font_size(mut self, size: u16) -> Self {
         self.base_px = size;
+        self.cached = None;
+        self
+    }
+
+    /// 设置正文换行预算（px）。段落/标题/列表/代码按此宽换行；**表格仍按
+    /// 组件可用宽铺满**（宽窗下随面板变宽，2026-12-08 报修 2）。
+    ///
+    /// 不设 = 正文与表格同宽（既有行为）。
+    pub fn prose_width(mut self, width: f32) -> Self {
+        self.prose_width = Some(width);
         self.cached = None;
         self
     }
@@ -213,6 +233,22 @@ impl Markdown {
         self.hit_test(area, pos).is_some()
     }
 
+    /// 命中位置是否落在链接文字上（2026-12-08 报修 4：链接悬停出可点击
+    /// 手型，而不是 I 型文本指针）。
+    fn hit_link(&self, area: Rect, pos: Point) -> bool {
+        let Some((row, byte)) = self.hit_test(area, pos) else {
+            return false;
+        };
+        let Some(line) = self.rows.get(row as usize) else {
+            return false;
+        };
+        let Some(ranges) = self.link_ranges.get(row as usize) else {
+            return false;
+        };
+        let idx = line.text[..byte.min(line.text.len())].chars().count();
+        ranges.iter().any(|&(s, e)| idx >= s && idx < e)
+    }
+
     /// 清除本件选区（产品层开始新一次选择前调用：多行各持一个 Markdown，
     /// 旧选区不清会让 Ctrl+C 取到最早那个）。
     pub fn clear_selection(&mut self) {
@@ -269,12 +305,19 @@ impl Markdown {
     /// 排版缓存 + 行模型/代码块几何一起重建（重排时调用一次）。
     fn rebuild_caches(&mut self, rendered: RenderDoc, width: f32, texts: &mut TextBatch) {
         let base_px = self.base_px;
-        self.rows = build_rows(&rendered, &mut |ch, style| {
+        let (rows, links) = build_rows(&rendered, &mut |ch, style| {
             let px = (style.size * f32::from(base_px)).round().max(1.0) as u16;
             // 栈缓冲编码，避免逐字符 String 分配（review O7）。
             texts.measure(ch.encode_utf8(&mut [0u8; 4]), px)
         });
-        self.code_blocks = code_geometry(&rendered, width);
+        self.rows = rows;
+        self.link_ranges = links;
+        // 代码块容器宽 = 正文预算（表格之外的块都不该被拉到面板满宽）。
+        let code_w = self
+            .prose_width
+            .map(|p| p.min(width))
+            .unwrap_or(width);
+        self.code_blocks = code_geometry(&rendered, code_w);
         self.cached = Some((width, rendered));
     }
 
@@ -441,9 +484,11 @@ impl Widget for Markdown {
                     text_size: f32::from(self.base_px),
                     line_height: texts.line_height(f32::from(self.base_px)),
                 };
-                let rendered = render_markdown(&doc, metrics, width, &mut |ch, style| {
-                    texts.measure(ch.encode_utf8(&mut [0u8; 4]), self.px_of(style))
-                });
+                let text_w = self.prose_width.unwrap_or(width);
+                let rendered =
+                    render_markdown_capped(&doc, metrics, width, text_w, &mut |ch, style| {
+                        texts.measure(ch.encode_utf8(&mut [0u8; 4]), self.px_of(style))
+                    });
                 self.rebuild_caches(rendered, width, texts);
             }
             let (w, rendered) = self.cached.as_ref().expect("布局缓存刚写入");
@@ -457,9 +502,11 @@ impl Widget for Markdown {
                 text_size: f32::from(self.base_px),
                 line_height: texts.line_height(f32::from(self.base_px)),
             };
-            let rendered = render_markdown(&doc, metrics, f32::INFINITY, &mut |ch, style| {
-                texts.measure(ch.encode_utf8(&mut [0u8; 4]), self.px_of(style))
-            });
+            let rendered =
+                render_markdown_capped(&doc, metrics, f32::INFINITY, f32::INFINITY, &mut |ch,
+                                                                                     style| {
+                    texts.measure(ch.encode_utf8(&mut [0u8; 4]), self.px_of(style))
+                });
             self.rebuild_caches(rendered, f32::INFINITY, texts);
         }
         let (_, rendered) = self.cached.as_ref().expect("布局缓存刚写入");
@@ -478,6 +525,11 @@ impl Widget for Markdown {
             return;
         };
         let sel = self.selection.filter(|s| !s.is_empty());
+        // 正文块（代码/分隔线）的绘制宽 = 正文预算；表格块自带宽（铺满面板）。
+        let text_area_w = self
+            .prose_width
+            .map(|p| p.min(area.size.width))
+            .unwrap_or(area.size.width);
         // 块纵向走位单一真源（2026-12-08 review：paint 与代码块几何曾各走
         // 一份，整体漂移测试全绿）。
         let tops = block_tops(rendered);
@@ -486,12 +538,12 @@ impl Widget for Markdown {
             let block_y = area.origin.y + top;
             let x0 = area.origin.x + block.indent;
             if block.lines.is_empty() {
-                // 分割线：左锚满余宽 1px 线。
+                // 分割线：左锚满正文宽 1px 线。
                 rects.push_rect(
                     Rect::from_xywh(
                         x0,
                         block_y + block.line_height * 0.5,
-                        (area.size.width - block.indent).max(0.0),
+                        (text_area_w - block.indent).max(0.0),
                         1.0,
                     ),
                     self.divider_color,
@@ -507,7 +559,7 @@ impl Widget for Markdown {
                     + block.lines.len() as f32 * block.line_height
                     + block.extra_after;
                 rects.push_rect(
-                    Rect::from_xywh(x0, block_y, (area.size.width - block.indent).max(0.0), h),
+                    Rect::from_xywh(x0, block_y, (text_area_w - block.indent).max(0.0), h),
                     self.code_bg,
                     self.code_radius,
                 );
@@ -519,7 +571,7 @@ impl Widget for Markdown {
                 let label_px = self.base_px.saturating_sub(2).max(10);
                 // 语言标签按可用宽截断（右侧留给复制钮，review O8）。
                 let mut label = lang.to_string();
-                let label_max_w = (area.size.width - block.indent - 48.0).max(24.0);
+                let label_max_w = (text_area_w - block.indent - 48.0).max(24.0);
                 while !label.is_empty() && texts.measure(&label, label_px) > label_max_w {
                     label.pop();
                 }
@@ -630,8 +682,12 @@ impl Widget for Markdown {
     }
 
     fn cursor_icon(&self) -> Option<CursorIcon> {
-        // 悬停在可选文字上 → I 型（条 8）。
-        self.hover_text.get().then_some(CursorIcon::Text)
+        // 链接 → 手型（报修 4）；其余可选文字 → I 型（条 8）。
+        if self.hover_link.get() {
+            Some(CursorIcon::Pointer)
+        } else {
+            self.hover_text.get().then_some(CursorIcon::Text)
+        }
     }
 
     /// 标题锚点（大纲导航）：(标题文字, 块顶 y)，供 `Scrollable::outline` 定位。
@@ -720,9 +776,11 @@ impl Widget for Markdown {
             }
             Event::CursorMoved(position) => {
                 self.hover_pos.set(Some(*position));
-                // 指针形状（条 8）：落在可选文字上才转 I 型。
+                // 指针形状（条 8）：落在可选文字上才转 I 型；落在链接上
+                // 转手型（报修 4，优先级高于 I 型）。
                 self.hover_text
                     .set(self.hit_test(area, *position).is_some());
+                self.hover_link.set(self.hit_link(area, *position));
                 if self.dragging {
                     if let Some((row, col)) = self.drag_hit(area, *position)
                         && let Some(sel) = &mut self.selection
@@ -761,6 +819,7 @@ impl Widget for Markdown {
                 // CursorMoved 会继续拉选）。
                 self.hover_pos.set(None);
                 self.hover_text.set(false);
+                self.hover_link.set(false);
                 self.dragging = false;
                 EventResult::Ignored
             }
@@ -771,8 +830,12 @@ impl Widget for Markdown {
 
 /// 行模型：与 `paint` 同一走法摊平（跳过无行块），记录每行顶部、行高、
 /// 文本左缘与**逐字符** x 起点/宽（命中与选区精确到字符）。
-fn build_rows(doc: &RenderDoc, measure: &mut dyn FnMut(char, TextStyle) -> f32) -> Vec<Row> {
+fn build_rows(
+    doc: &RenderDoc,
+    measure: &mut dyn FnMut(char, TextStyle) -> f32,
+) -> (Vec<Row>, Vec<Vec<(usize, usize)>>) {
     let mut rows = Vec::new();
+    let mut links: Vec<Vec<(usize, usize)>> = Vec::new();
     let mut y = 0.0;
     for block in &doc.blocks {
         y += block.gap_before;
@@ -792,7 +855,9 @@ fn build_rows(doc: &RenderDoc, measure: &mut dyn FnMut(char, TextStyle) -> f32) 
             let mut text = String::new();
             let mut starts = Vec::new();
             let mut widths = Vec::new();
+            let mut row_links = Vec::new();
             let mut x = 0.0f32;
+            let mut chars = 0usize;
             for span in &line.spans {
                 // 圆点/占位段只推进 x（标记不属于可选文本）。
                 if span.bullet || span.text.is_empty() {
@@ -800,12 +865,17 @@ fn build_rows(doc: &RenderDoc, measure: &mut dyn FnMut(char, TextStyle) -> f32) 
                     continue;
                 }
                 let style = doc.styles[span.style];
+                let span_start = chars;
                 for ch in span.text.chars() {
                     starts.push(x);
                     let w = measure(ch, style);
                     widths.push(w);
                     x += w;
                     text.push(ch);
+                    chars += 1;
+                }
+                if style.link && chars > span_start {
+                    row_links.push((span_start, chars));
                 }
             }
             rows.push(Row {
@@ -816,11 +886,12 @@ fn build_rows(doc: &RenderDoc, measure: &mut dyn FnMut(char, TextStyle) -> f32) 
                 starts,
                 widths,
             });
+            links.push(row_links);
             y += block.line_height;
         }
         y += block.extra_after;
     }
-    rows
+    (rows, links)
 }
 
 /// 字节偏移 → 行内 x（字符起点；行尾取末字符右缘）。
@@ -1290,6 +1361,78 @@ mod tests {
         assert_eq!(md.cursor_icon(), Some(CursorIcon::Text));
         md.event(&Event::CursorMoved(Point::new(2.0, 0.0)), area, &mut msgs);
         assert_eq!(md.cursor_icon(), None);
+    }
+
+    /// 报修 4：链接悬停出手型（优先于文本 I 型）；非链接文字仍是 I 型。
+    #[test]
+    fn hover_link_reports_pointer_cursor() {
+        let mut md = Markdown::new("[链](https://example.com) 后文");
+        let mut texts = TextBatch::new();
+        let size = md.layout(Constraints::loose(Size::new(400.0, 200.0)), &mut texts);
+        let area = Rect::from_xywh(0.0, 0.0, size.width, size.height);
+        let mut msgs = MsgQueue::new();
+        let (x0, y, starts, widths) = {
+            let row = &md.rows[0];
+            (row.x0, row.top + row.height * 0.5, row.starts.clone(), row.widths.clone())
+        };
+        // 第 1 个字符「链」属于链接。
+        let link_x = x0 + starts[0] + widths[0] * 0.5;
+        md.event(&Event::CursorMoved(Point::new(link_x, y)), area, &mut msgs);
+        assert_eq!(
+            md.cursor_icon(),
+            Some(CursorIcon::Pointer),
+            "链接悬停应出手型"
+        );
+        // 「后」是普通正文（链 / 空格 / 后 → 下标 2）。
+        let text_x = x0 + starts[2] + widths[2] * 0.5;
+        md.event(&Event::CursorMoved(Point::new(text_x, y)), area, &mut msgs);
+        assert_eq!(
+            md.cursor_icon(),
+            Some(CursorIcon::Text),
+            "普通正文仍是 I 型"
+        );
+    }
+
+    /// 报修 2：表格按组件可用宽铺满，正文仍按 `prose_width` 收窄。
+    /// A/B：把 render_blocks 的表格调用改回 text_width 须精确红。
+    #[test]
+    fn table_fills_available_width_while_prose_is_capped() {
+        let mut md = Markdown::new(
+            "这是一段很长很长的正文，用来验证正文在窄预算下换行而不是跟表格一起铺满整块面板。\n\n\
+             | 甲 | 乙 | 丙 |\n|---|---|---|\n| 一 | 二 | 三 |\n",
+        )
+        .prose_width(300.0);
+        let mut texts = TextBatch::new();
+        md.layout(Constraints::loose(Size::new(600.0, 900.0)), &mut texts);
+        let (_, rendered) = md.cached.as_ref().expect("应已排版");
+        let paragraph = rendered
+            .blocks
+            .iter()
+            .find(|b| matches!(b.kind, BlockKind::Paragraph))
+            .expect("应有段落");
+        let p_w = paragraph
+            .lines
+            .iter()
+            .map(|l| l.width)
+            .fold(0.0f32, f32::max);
+        assert!(
+            p_w <= 300.5,
+            "正文行宽应受 prose_width 约束，实得 {p_w}"
+        );
+        let table = rendered
+            .blocks
+            .iter()
+            .find(|b| b.kind == BlockKind::Table)
+            .expect("应有表格");
+        let t_w = table
+            .lines
+            .iter()
+            .map(|l| l.width)
+            .fold(0.0f32, f32::max);
+        assert!(
+            t_w > 400.0,
+            "表格应按可用宽铺满（≈600），实得 {t_w}（仍被正文宽钳住？）"
+        );
     }
 
     #[test]

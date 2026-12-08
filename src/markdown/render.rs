@@ -214,6 +214,21 @@ pub fn render_markdown(
     max_width: f32,
     measure: &mut dyn FnMut(char, TextStyle) -> f32,
 ) -> RenderDoc {
+    render_markdown_capped(doc, metrics, max_width, max_width, measure)
+}
+
+/// 正文/表格分宽排版：正文（段落、标题、列表、代码）按 `text_width` 换行，
+/// **表格按 `max_width` 铺满面板**（2026-12-08 用户报修 2：56em 正文档上限
+/// 把表格也一并钳住，宽窗下表格不随面板变宽）。
+///
+/// `text_width` 会被再钳到 `max_width` 以内；`render_markdown` 等价于两者相等。
+pub fn render_markdown_capped(
+    doc: &Document,
+    metrics: Metrics,
+    max_width: f32,
+    text_width: f32,
+    measure: &mut dyn FnMut(char, TextStyle) -> f32,
+) -> RenderDoc {
     let mut ctx = Ctx {
         styles: Vec::new(),
         measure,
@@ -224,6 +239,7 @@ pub fn render_markdown(
         0.0,
         0,
         metrics,
+        text_width.min(max_width),
         max_width,
         &mut ctx,
         &mut blocks,
@@ -257,12 +273,15 @@ impl Ctx<'_> {
 }
 
 /// 递归排版块序列；`indent` 为继承缩进（引用/嵌套列表）。
+///
+/// `text_width` 是正文/代码的换行预算；`table_width` 只给表格（铺满面板）。
 fn render_blocks(
     blocks: &[Block],
     indent: f32,
     list_level: usize,
     metrics: Metrics,
-    max_width: f32,
+    text_width: f32,
+    table_width: f32,
     ctx: &mut Ctx,
     out: &mut Vec<RenderBlock>,
 ) {
@@ -279,7 +298,7 @@ fn render_blocks(
                     class: TokenClass::Plain,
                 };
                 let idx = ctx.style(base);
-                let lines = wrap(inlines, base, idx, indent, max_width, ctx);
+                let lines = wrap(inlines, base, idx, indent, text_width, ctx);
                 out.push(RenderBlock::new(
                     BlockKind::Heading(*level),
                     indent,
@@ -290,7 +309,7 @@ fn render_blocks(
             }
             Block::Paragraph(inlines) => {
                 let idx = ctx.style(TextStyle::BODY);
-                let lines = wrap(inlines, TextStyle::BODY, idx, indent, max_width, ctx);
+                let lines = wrap(inlines, TextStyle::BODY, idx, indent, text_width, ctx);
                 out.push(RenderBlock::new(
                     BlockKind::Paragraph,
                     indent,
@@ -314,7 +333,8 @@ fn render_blocks(
                     indent + QUOTE_INDENT * metrics.text_size,
                     list_level,
                     metrics,
-                    max_width,
+                    text_width,
+                    table_width,
                     ctx,
                     out,
                 );
@@ -359,7 +379,7 @@ fn render_blocks(
                                 TextStyle::BODY,
                                 body,
                                 item_indent,
-                                max_width - marker_w,
+                                text_width - marker_w,
                                 ctx,
                             );
                             let head = if first { marker.clone() } else { String::new() };
@@ -405,7 +425,8 @@ fn render_blocks(
                                 item_indent + ITEM_INDENT * metrics.text_size,
                                 list_level + 1,
                                 metrics,
-                                max_width,
+                                text_width,
+                                table_width,
                                 ctx,
                                 out,
                             );
@@ -455,7 +476,7 @@ fn render_blocks(
                         _ => runs.push((idx, text)),
                     }
                 }
-                let lines = wrap_runs(&runs, indent, max_width - 2.0 * CODE_TEXT_PAD_X, ctx);
+                let lines = wrap_runs(&runs, indent, text_width - 2.0 * CODE_TEXT_PAD_X, ctx);
                 out.push(
                     RenderBlock::new(
                         BlockKind::Code,
@@ -475,7 +496,14 @@ fn render_blocks(
                 aligns: _,
                 rows,
             } => {
-                out.push(render_table(header, rows, indent, metrics, max_width, ctx));
+                out.push(render_table(
+                    header,
+                    rows,
+                    indent,
+                    metrics,
+                    table_width,
+                    ctx,
+                ));
             }
         }
     }
