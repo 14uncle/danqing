@@ -15,6 +15,9 @@ mod text;
 pub use background::{BackgroundConfig, BackgroundFrame, BackgroundPipeline, ScaleMode};
 pub use image::{ImageBatch, ImagePipeline};
 pub use linear::LinearRgba;
+// 仅测试消费（dropdown 的弹层层序断言）；非测试构建里没有引用方。
+#[cfg(test)]
+pub(crate) use rect::SOFT_SHADOW_LAYERS;
 pub use rect::{DrawTarget, RectBatch, RectPipeline};
 pub use text::{TextBatch, TextPipeline};
 

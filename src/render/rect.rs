@@ -15,6 +15,13 @@ use crate::{Color, Rect};
 const NO_CLIP_MIN: [f32; 2] = [-1_000_000.0; 2];
 const NO_CLIP_MAX: [f32; 2] = [1_000_000.0; 2];
 
+/// 伪模糊阴影层数（多层圆角矩形叠加近似高斯晕；SPEC-surface 2026-12-08）。
+pub(crate) const SOFT_SHADOW_LAYERS: u32 = 8;
+
+/// 阴影层权重：内缘总 alpha 归一到 `color.a`（Σ(1−t) = n/2，故 w = 2/n）。
+/// 调参以实机观感为准；结构由 `soft_shadow_*` 测试锁定。
+const SOFT_SHADOW_WEIGHT: f32 = 2.0 / SOFT_SHADOW_LAYERS as f32;
+
 /// 单个矩形实例的 GPU 数据布局。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -117,6 +124,42 @@ impl RectBatch {
     /// 跨层才能打破)。每帧批次重建, 层标记随之清零, 无需配对 pop。
     pub fn push_layer(&mut self) {
         self.layer_marks.push(self.instances.len());
+    }
+
+    /// 在实体轮廓外铺多层递减 alpha 的圆角矩形，近似高斯晕（伪模糊阴影）。
+    ///
+    /// 零新 shader：每层是实体外扩 `blur * t`、圆角 `radius + blur * t`、
+    /// alpha `color.a * (1 - t) * w` 的圆角矩形，`t ∈ (0, 1)` 等分取样，
+    /// **由外到内**绘制（外层先画、内层后画贴近实体）。整体平移 `offset`
+    /// （如光源自上而下时取 y 正向）。`blur <= 0` 退单层硬投影（原色 alpha）。
+    ///
+    /// 与实体同层、靠绘制顺序遮叠（阴影先画、实体后画），不 `push_layer`。
+    /// 参数应来自 `Theme::shadow_sm/md/lg` 的 offset / blur_radius / color。
+    pub fn push_soft_shadow(
+        &mut self,
+        rect: Rect,
+        radius: f32,
+        offset: crate::Point,
+        blur: f32,
+        color: Color,
+    ) {
+        if blur <= 0.0 {
+            self.push_rounded_rect(rect.translate(offset.x, offset.y), color, [radius; 4]);
+            return;
+        }
+        let n = SOFT_SHADOW_LAYERS as f32;
+        for i in 0..SOFT_SHADOW_LAYERS {
+            // i = 0 最外层；t 由外到内递减（外扩与 alpha 同向收紧）。
+            let t = (n - i as f32) / (n + 1.0);
+            let spread = blur * t;
+            let layer = rect.inset(-spread).translate(offset.x, offset.y);
+            let alpha = color.a * (1.0 - t) * SOFT_SHADOW_WEIGHT;
+            self.push_rounded_rect(
+                layer,
+                Color::rgba(color.r, color.g, color.b, alpha),
+                [radius + spread; 4],
+            );
+        }
     }
 
     /// 逐层实例区间 (恒 ≥1 段; 未 push_layer 时为单层全量)。
@@ -1076,5 +1119,106 @@ mod tests {
         assert!((snapped.origin.y - rect.origin.y).abs() <= 0.5 + eps);
         assert!((sx1 - (rect.origin.x + rect.size.width)).abs() <= 0.5 + eps);
         assert!((sy1 - (rect.origin.y + rect.size.height)).abs() <= 0.5 + eps);
+    }
+
+    /// 阴影层断言辅助：返回 (尺寸宽, alpha) 序列（绘制顺序）。
+    fn shadow_shape(batch: &RectBatch) -> Vec<(f32, f32)> {
+        batch
+            .instance_rects()
+            .into_iter()
+            .zip(batch.instance_colors())
+            .map(|(r, c)| (r.size.width, c[3]))
+            .collect()
+    }
+
+    #[test]
+    fn soft_shadow_emits_one_rect_per_layer() {
+        let mut batch = RectBatch::new();
+        batch.push_soft_shadow(
+            Rect::from_xywh(10.0, 10.0, 80.0, 40.0),
+            8.0,
+            crate::Point::new(0.0, 4.0),
+            16.0,
+            Color::rgba(0.0, 0.0, 0.0, 0.14),
+        );
+        assert_eq!(
+            batch.instance_rects().len(),
+            SOFT_SHADOW_LAYERS as usize,
+            "blur > 0 时应恰铺 SOFT_SHADOW_LAYERS 层"
+        );
+    }
+
+    #[test]
+    fn soft_shadow_layers_expand_and_fade_outward() {
+        // 绘制顺序 = 由外到内：尺寸递减、alpha 递增（外层更大更淡）。
+        let mut batch = RectBatch::new();
+        batch.push_soft_shadow(
+            Rect::from_xywh(0.0, 0.0, 60.0, 30.0),
+            6.0,
+            crate::Point::new(0.0, 2.0),
+            12.0,
+            Color::rgba(0.0, 0.0, 0.0, 0.2),
+        );
+        let shape = shadow_shape(&batch);
+        for w in shape.windows(2) {
+            assert!(w[0].0 > w[1].0, "由外到内尺寸应递减: {shape:?}");
+            assert!(w[0].1 < w[1].1, "由外到内 alpha 应递增: {shape:?}");
+        }
+    }
+
+    #[test]
+    fn soft_shadow_is_offset() {
+        // 每层由实体对称外扩后平移 offset：层中心恒 = 实体中心 + offset。
+        let mut batch = RectBatch::new();
+        let rect = Rect::from_xywh(10.0, 20.0, 40.0, 20.0);
+        let offset = crate::Point::new(3.0, 7.0);
+        batch.push_soft_shadow(rect, 4.0, offset, 10.0, Color::rgba(0.0, 0.0, 0.0, 0.1));
+        for r in batch.instance_rects() {
+            let cx = r.origin.x + r.size.width / 2.0;
+            let cy = r.origin.y + r.size.height / 2.0;
+            assert!(
+                (cx - (rect.origin.x + rect.size.width / 2.0 + offset.x)).abs() < 1e-3,
+                "层中心 x 应随 offset 平移"
+            );
+            assert!(
+                (cy - (rect.origin.y + rect.size.height / 2.0 + offset.y)).abs() < 1e-3,
+                "层中心 y 应随 offset 平移"
+            );
+        }
+    }
+
+    #[test]
+    fn soft_shadow_zero_blur_draws_single_hard_layer() {
+        let mut batch = RectBatch::new();
+        batch.push_soft_shadow(
+            Rect::from_xywh(0.0, 0.0, 20.0, 20.0),
+            4.0,
+            crate::Point::new(0.0, 2.0),
+            0.0,
+            Color::rgba(0.0, 0.0, 0.0, 0.2),
+        );
+        assert_eq!(batch.instance_rects().len(), 1, "blur == 0 退单层硬投影");
+    }
+
+    #[test]
+    fn soft_shadow_respects_layer_depth() {
+        let mut batch = RectBatch::new();
+        batch.push_rect(Rect::from_xywh(0.0, 0.0, 5.0, 5.0), Color::BLACK, 0.0);
+        batch.push_layer();
+        batch.push_soft_shadow(
+            Rect::from_xywh(10.0, 10.0, 20.0, 20.0),
+            2.0,
+            crate::Point::new(0.0, 0.0),
+            8.0,
+            Color::rgba(0.0, 0.0, 0.0, 0.1),
+        );
+        let spans = batch.layer_spans();
+        assert_eq!(spans.len(), 2, "阴影不得另开层");
+        assert_eq!(spans[0], 0..1);
+        assert_eq!(
+            spans[1],
+            1..1 + SOFT_SHADOW_LAYERS as usize,
+            "阴影实例全落新层"
+        );
     }
 }
