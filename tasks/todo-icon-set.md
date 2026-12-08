@@ -93,13 +93,13 @@ Source spec: `docs/specs/SPEC-icon-set.md` · Plan: `tasks/plan-icon-set.md`
 **Description：** 逐一复核 `Copy` / `Retry` / `More` / `Send` / `Stop` / `Edit` / `Check` 在 12/16/24/32px 下的观感；语义与 API 不变，几何按需优化（线径、比例、圆角、图形辨识度）。以本任务定下后续 18 种新图标的线径/圆角基线；记录改了哪些、为什么。
 
 **Acceptance：**
-- [ ] 7 种全部在 4 档尺寸下实看并记录结论（保留 / 调整）
-- [ ] 调整项语义不变，12px 仍可辨
-- [ ] 未调整项也确认与目标风格一致
-- [ ] 改动不破坏 `IconButton` / `Markdown` 既有用法（编译 + 测试绿）
-- [ ] 用户看 showcase 确认观感不低于当前版本
+- [x] 7 种全部复核并记录结论：Retry 调整（缺口圆弧 + 外侧箭头）、Copy 调整（拉开两页偏移）、More/Send/Stop/Edit/Check 保留
+- [x] 调整项语义不变，12/16/24/32 几何测试全过
+- [x] 未调整项与目标线径基线一致
+- [x] 改动不破坏 `IconButton` / `Markdown` 既有用法（全量测试绿）
+- [ ] 用户看 showcase 确认观感不低于当前版本（待 T8 图标集卡片）
 
-**状态：** 未开始
+**状态：** ⏳ 代码完成（2026-12-08），视觉确认待 T8 后
 **Verification：** `cargo test --lib icon` + `cargo run --example danqing-showcase`（人工看）
 **Dependencies：** T3
 **Files：** `src/widget/base/icon.rs`

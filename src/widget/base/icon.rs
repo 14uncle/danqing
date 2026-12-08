@@ -161,6 +161,53 @@ impl Icon {
     }
 }
 
+/// 顺时针圆弧（屏幕坐标 y 向下，角度增大为顺时针）。
+///
+/// 用圆点队列逼近，与 [`push_diagonal`] 同一手法；`start` / `end` 为弧度。
+/// 用于「刷新」这类需要缺口圆环的图标——`push_rounded_border` 只能画整圈。
+fn push_arc(
+    rects: &mut RectBatch,
+    center: Point,
+    radius: f32,
+    start: f32,
+    end: f32,
+    thickness: f32,
+    color: Color,
+) {
+    if radius <= 0.0 || thickness <= 0.0 || end <= start {
+        return;
+    }
+    let step = (thickness * 0.4 / radius).max(0.05);
+    let half = thickness * 0.5;
+    let mut a = start;
+    while a < end {
+        let (sin, cos) = a.sin_cos();
+        rects.push_rect(
+            Rect::from_xywh(
+                center.x + radius * cos - half,
+                center.y + radius * sin - half,
+                thickness,
+                thickness,
+            ),
+            color,
+            half,
+        );
+        a += step;
+    }
+    // 收尾点（步长未必正好落在 end）。
+    let (sin, cos) = end.sin_cos();
+    rects.push_rect(
+        Rect::from_xywh(
+            center.x + radius * cos - half,
+            center.y + radius * sin - half,
+            thickness,
+            thickness,
+        ),
+        color,
+        half,
+    );
+}
+
 /// 在给定方形区域内居中绘制图标（不涉及布局；自绘面板可直接复用）。
 ///
 /// `area` 通常取钮面区域；图形按 `min(w,h)` 等比缩放，边缘全部走
@@ -218,12 +265,12 @@ pub fn paint_icon(rects: &mut RectBatch, kind: IconKind, area: Rect, color: Colo
         }
         IconKind::Copy => {
             // 后面一页（右上）+ 前面一页（左下），细线描边不填充——两框
-            // 交叠处不会互相盖住。2026-12-08 条 2：线径统一到 ~1.5px
-            //（随钮面缩放），边长/偏移收一点，轮廓不再糊成一坨。
-            let side = s * 0.50;
-            let offset = s * 0.16;
+            // 交叠处不会互相盖住。2026-12-08 视觉复核：拉开两页偏移、缩小
+            // 单页边长，16px 下不再像两个套叠方块。
+            let side = s * 0.46;
+            let offset = s * 0.18;
             let thickness = (s * 0.08).max(1.4);
-            let radius = s * 0.12;
+            let radius = s * 0.10;
             rects.push_rounded_border(
                 Rect::from_xywh(
                     cx - side * 0.5 + offset,
@@ -248,30 +295,51 @@ pub fn paint_icon(rects: &mut RectBatch, kind: IconKind, area: Rect, color: Colo
             );
         }
         IconKind::Retry => {
-            // 圆环 + 右上开口处的箭头（两段斜杆拼 V，指向右上）。
-            let ring = s * 0.62;
-            let thickness = (s * 0.08).max(1.4);
-            rects.push_rounded_border(
-                Rect::from_xywh(cx - ring * 0.5, cy - ring * 0.5, ring, ring),
-                color,
-                ring * 0.5,
-                thickness,
-            );
-            // 箭头锚在环的右上一点上（臂长略收），指向顺时针外侧。
-            let rr = ring * 0.5;
-            let tip_x = cx + rr * std::f32::consts::FRAC_1_SQRT_2;
-            let tip_y = cy - rr * std::f32::consts::FRAC_1_SQRT_2;
-            push_diagonal(
+            // 缺口圆弧 + 外侧箭头。2026-12-08 视觉复核：旧的整圈 + 圈内 V
+            // 在 16px 下糊成「带点的圆」，看不出刷新；改为 300° 圆弧，缺口
+            // 留在右上，箭头接在弧末端沿顺时针切线。
+            let thickness = (s * 0.09).max(1.4);
+            let radius = s * 0.25;
+            let deg = std::f32::consts::PI / 180.0;
+            let start = -15.0 * deg;
+            let end = start + 300.0 * deg;
+            push_arc(
                 rects,
-                Point::new(tip_x - s * 0.20, tip_y + s * 0.01),
-                Point::new(tip_x, tip_y),
+                Point::new(cx, cy),
+                radius,
+                start,
+                end,
                 thickness,
                 color,
             );
+
+            // 端点 + 顺时针切线（屏幕坐标 y 向下）。
+            let (end_sin, end_cos) = end.sin_cos();
+            let end_p = Point::new(cx + radius * end_cos, cy + radius * end_sin);
+            let tangent = Point::new(-end_sin, end_cos);
+            let normal = Point::new(-tangent.y, tangent.x);
+            let tip = Point::new(
+                end_p.x + tangent.x * s * 0.16,
+                end_p.y + tangent.y * s * 0.16,
+            );
+            let back = Point::new(tip.x - tangent.x * s * 0.16, tip.y - tangent.y * s * 0.16);
             push_diagonal(
                 rects,
-                Point::new(tip_x - s * 0.01, tip_y + s * 0.20),
-                Point::new(tip_x, tip_y),
+                Point::new(
+                    back.x + normal.x * s * 0.12,
+                    back.y + normal.y * s * 0.12,
+                ),
+                tip,
+                thickness,
+                color,
+            );
+            push_diagonal(
+                rects,
+                Point::new(
+                    back.x - normal.x * s * 0.12,
+                    back.y - normal.y * s * 0.12,
+                ),
+                tip,
                 thickness,
                 color,
             );
