@@ -11,11 +11,11 @@ Source spec: `docs/specs/SPEC-icon-set.md` · Plan: `tasks/plan-icon-set.md`
 **Description：** 在**当前工作区**（含未提交改动：`icon.rs` 线径微调、markdown/scrollable 等在途改动）跑一遍三件套，记录既有失败/警告，作为本线起点。不改任何代码。
 
 **Acceptance：**
-- [ ] `cargo test --lib --tests` 结果记录（通过/失败清单）
-- [ ] `cargo clippy -- -D warnings` 结果记录
-- [ ] 明确标注哪些失败/警告属于既有在途工作，非本线引入
+- [x] `cargo test --lib --tests` 结果记录（通过/失败清单）——852 lib 通过 + 8/14/5/3/1/6/12/9 各集成套件全绿
+- [x] `cargo clippy -- -D warnings` 结果记录——零警告
+- [x] 明确标注哪些失败/警告属于既有在途工作，非本线引入——基线干净，无既有失败
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-08）
 **Verification：** 上述两条命令原样执行
 **Dependencies：** 无
 **Files：** 无（只读）
