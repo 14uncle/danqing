@@ -197,6 +197,14 @@ pub trait Theme: Clone + Copy + std::fmt::Debug {
         36.0
     }
 
+    /// 图标默认边长 (逻辑像素)。
+    ///
+    /// 与 [`Theme::control_height`] 同族: 控件内的图标默认取这个尺寸,
+    /// `Icon::themed` / `IconButton::themed` 共用; 产品层可按需覆盖。
+    fn icon_size(&self) -> f32 {
+        16.0
+    }
+
     /// 超小间距。
     fn spacing_xs(&self) -> f32;
     /// 小间距。
@@ -1051,6 +1059,16 @@ mod tests {
     #[test]
     fn light_theme_control_height_is_36() {
         assert_eq!(LightTheme.control_height(), 36.0);
+    }
+
+    #[test]
+    fn light_theme_icon_size_is_16() {
+        assert_eq!(LightTheme.icon_size(), 16.0);
+    }
+
+    #[test]
+    fn dark_theme_icon_size_matches_light_theme() {
+        assert_eq!(DarkTheme.icon_size(), LightTheme.icon_size());
     }
 
     #[test]

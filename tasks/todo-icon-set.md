@@ -28,11 +28,11 @@ Source spec: `docs/specs/SPEC-icon-set.md` · Plan: `tasks/plan-icon-set.md`
 **Description：** 在 `Theme` trait 增加 `fn icon_size(&self) -> f32 { 16.0 }`，带默认实现，现有 `LightTheme` / `DarkTheme` / 自定义主题零改动即可编译。位置靠近 `control_height`。
 
 **Acceptance：**
-- [ ] `Theme::icon_size()` 默认返回 16.0
-- [ ] `LightTheme` / `DarkTheme` 不写 override 也能取到 16.0
-- [ ] 现有自定义 Theme 实现未因新增方法而编译失败
+- [x] `Theme::icon_size()` 默认返回 16.0
+- [x] `LightTheme` / `DarkTheme` 不写 override 也能取到 16.0
+- [x] 现有自定义 Theme 实现未因新增方法而编译失败
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-08；`light_theme_icon_size_is_16` + `dark_theme_icon_size_matches_light_theme` 两测）
 **Verification：** `cargo test --lib` + `cargo clippy -- -D warnings`
 **Dependencies：** T0
 **Files：** `src/theme.rs`、`tests/design_system.rs`（如已有 token 断言）
