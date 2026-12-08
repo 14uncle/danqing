@@ -72,12 +72,12 @@ Source spec: `docs/specs/SPEC-interaction-states-2026-12-08.md` · Plan: `tasks/
 **Description：** `src/widget/base/icon_button.rs` 增加同套 API；disabled 时图标用 `state::disabled_color(icon_color)`、不画 hover 底色/焦点环、清 hover/pressed/focused；loading 时用脉冲 Loading 图标替换原图标；`focusable` / `event` / `animate` 语义同 Button。
 
 **Acceptance：**
-- [ ] disabled / loading 点击不产消息、不进焦点链
-- [ ] disabled 图标 alpha ≈ 0.45；无 hover 底色
-- [ ] loading paint 一个 Loading 图标实例；布局尺寸不变
-- [ ] `bind_disabled` / `bind_loading` 生效
+- [x] disabled / loading 点击不产消息、不进焦点链
+- [x] disabled 图标 alpha ≈ 0.45；无 hover 底色
+- [x] loading paint 一个 Loading 图标实例；布局尺寸不变
+- [x] `bind_disabled` / `bind_loading` 生效
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-08；7 个新增 IconButton 测试，全量 910 lib 绿；state 模块临时 dead_code 豁免已移除）
 **Verification：** `cargo test --lib widget::base::icon_button`
 **Dependencies：** T1
 **Files：** `src/widget/base/icon_button.rs`

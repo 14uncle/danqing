@@ -12,12 +12,15 @@ use super::icon::{IconKind, MASK_SIZE};
 use crate::event::{Event, Key, NamedKey};
 use crate::render::{RectBatch, TextBatch};
 use crate::widget::{EventResult, Widget};
+use crate::widget::state;
 use crate::{Color, Constraints, Point, Rect, Size, Theme};
 
 /// 颜色绑定闭包：从类型擦除的应用状态产出颜色。
 type ColorBinding = Box<dyn Fn(&dyn Any) -> Color>;
 /// 图标种类绑定闭包。
 type KindBinding = Box<dyn Fn(&dyn Any) -> IconKind>;
+/// 布尔状态绑定闭包（disabled / loading）。
+type BoolBinding = Box<dyn Fn(&dyn Any) -> bool>;
 /// 消息工厂：点击时产出一条应用消息。
 type MsgFactory = Box<dyn Fn() -> Box<dyn Any>>;
 
@@ -49,6 +52,14 @@ pub struct IconButton {
     hovered: bool,
     pressed: bool,
     focused: bool,
+    /// 禁用态：拦截输入、跳过焦点、图标压淡。
+    disabled: bool,
+    disabled_binding: Option<BoolBinding>,
+    /// 加载态：拦截输入、跳过焦点、显示脉冲 Loading 图标。
+    loading: bool,
+    loading_binding: Option<BoolBinding>,
+    /// 当前加载脉冲 alpha（animate 推进）。
+    loading_alpha: f32,
 }
 
 /// 悬停提示文案绑定闭包。
@@ -82,6 +93,11 @@ impl IconButton {
             hovered: false,
             pressed: false,
             focused: false,
+            disabled: false,
+            disabled_binding: None,
+            loading: false,
+            loading_binding: None,
+            loading_alpha: 1.0,
         }
     }
 
@@ -205,6 +221,53 @@ impl IconButton {
         self
     }
 
+    /// 设置禁用态（拦截输入、跳过焦点、图标压淡）。
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// 绑定禁用态：每帧从应用状态读取。
+    pub fn bind_disabled<S: 'static>(mut self, f: impl Fn(&S) -> bool + 'static) -> Self {
+        self.disabled_binding = Some(Box::new(move |state: &dyn Any| {
+            f(state
+                .downcast_ref::<S>()
+                .expect("IconButton 禁用绑定的状态类型不匹配"))
+        }));
+        self
+    }
+
+    /// 设置加载态（拦截输入、跳过焦点、显示脉冲 Loading 图标）。
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+
+    /// 绑定加载态：每帧从应用状态读取。
+    pub fn bind_loading<S: 'static>(mut self, f: impl Fn(&S) -> bool + 'static) -> Self {
+        self.loading_binding = Some(Box::new(move |state: &dyn Any| {
+            f(state
+                .downcast_ref::<S>()
+                .expect("IconButton 加载绑定的状态类型不匹配"))
+        }));
+        self
+    }
+
+    /// 当前是否禁用（测试与调试用）。
+    pub fn is_disabled(&self) -> bool {
+        self.disabled
+    }
+
+    /// 当前是否加载中（测试与调试用）。
+    pub fn is_loading(&self) -> bool {
+        self.loading
+    }
+
+    /// 当前是否被 blocked（禁用或加载）。
+    fn blocked(&self) -> bool {
+        self.disabled || self.loading
+    }
+
     /// 当前是否持焦（测试与调试用）。
     pub fn is_focused(&self) -> bool {
         self.focused
@@ -233,6 +296,23 @@ impl Widget for IconButton {
         if let Some(bind) = &self.tip_binding {
             self.tip = bind(state);
         }
+        if let Some(bind) = &self.disabled_binding {
+            self.disabled = bind(state);
+        }
+        if let Some(bind) = &self.loading_binding {
+            self.loading = bind(state);
+        }
+        if self.blocked() {
+            self.hovered = false;
+            self.pressed = false;
+            self.focused = false;
+        }
+    }
+
+    fn animate(&mut self, ctx: &crate::app::AnimationCtx) {
+        if self.loading && !self.disabled {
+            self.loading_alpha = state::loading_alpha(ctx.elapsed);
+        }
     }
 
     fn layout(&mut self, constraints: Constraints, _texts: &mut TextBatch) -> Size {
@@ -241,7 +321,7 @@ impl Widget for IconButton {
 
     fn paint(&self, area: Rect, rects: &mut RectBatch, texts: &mut TextBatch) {
         let area = area.snap_to_pixels();
-        let bg = if self.hovered {
+        let bg = if self.hovered && !self.blocked() {
             self.hover_color.unwrap_or_else(|| {
                 let scale = 1.15;
                 Color::rgba(
@@ -257,7 +337,7 @@ impl Widget for IconButton {
         if bg.a > 0.0 {
             rects.push_rect(area, bg, self.radius);
         }
-        if self.focused {
+        if self.focused && !self.blocked() {
             // 焦点环与 Button / CloseButton 同款（内缩 3px、虚线 4/2/1）。
             let inset = 3.0;
             let focus_rect = Rect::new(
@@ -276,13 +356,6 @@ impl Widget for IconButton {
                 1.0,
             );
         }
-        let scale = if self.pressed { 0.7 } else { 1.0 };
-        let icon_color = Color::rgba(
-            self.icon_color.r * scale,
-            self.icon_color.g * scale,
-            self.icon_color.b * scale,
-            self.icon_color.a,
-        );
         let icon_side = area.size.width.min(area.size.height) * self.icon_scale;
         let icon_rect = Rect::from_xywh(
             area.origin.x + (area.size.width - icon_side) * 0.5,
@@ -290,16 +363,42 @@ impl Widget for IconButton {
             icon_side,
             icon_side,
         );
-        texts.push_icon(
-            self.kind.id(),
-            self.kind.mask(),
-            MASK_SIZE,
-            icon_rect,
-            icon_color,
-        );
+        if self.disabled {
+            texts.push_icon(
+                self.kind.id(),
+                self.kind.mask(),
+                MASK_SIZE,
+                icon_rect,
+                state::disabled_color(self.icon_color),
+            );
+        } else if self.loading {
+            state::paint_loading(
+                rects,
+                texts,
+                area,
+                icon_side,
+                self.icon_color,
+                self.loading_alpha,
+            );
+        } else {
+            let scale = if self.pressed { 0.7 } else { 1.0 };
+            let icon_color = Color::rgba(
+                self.icon_color.r * scale,
+                self.icon_color.g * scale,
+                self.icon_color.b * scale,
+                self.icon_color.a,
+            );
+            texts.push_icon(
+                self.kind.id(),
+                self.kind.mask(),
+                MASK_SIZE,
+                icon_rect,
+                icon_color,
+            );
+        }
         // 悬停提示（图标钮没有文字，语义靠它兜底）：深底浅字，**左下弹出**
         // （x 对齐钮左缘、y 贴钮下方——2026-12-07 用户定，不走上方居中）。
-        if self.hovered && !self.tip.is_empty() {
+        if self.hovered && !self.blocked() && !self.tip.is_empty() {
             let pad_x = 7.0;
             let pad_y = 3.0;
             let text_w = texts.measure(self.tip, self.tip_px);
@@ -328,6 +427,36 @@ impl Widget for IconButton {
         area: Rect,
         msgs: &mut crate::widget::MsgQueue,
     ) -> EventResult {
+        if self.blocked() {
+            return match event {
+                Event::CursorMoved(position) => {
+                    self.hovered = false;
+                    if area.contains(*position) {
+                        EventResult::Consumed
+                    } else {
+                        EventResult::Ignored
+                    }
+                }
+                Event::CursorLeft => {
+                    self.hovered = false;
+                    self.pressed = false;
+                    EventResult::Ignored
+                }
+                Event::MouseInput { position, .. } => {
+                    if area.contains(*position) {
+                        EventResult::Consumed
+                    } else {
+                        EventResult::Ignored
+                    }
+                }
+                Event::FocusIn | Event::FocusOut => {
+                    self.focused = false;
+                    self.pressed = false;
+                    EventResult::Consumed
+                }
+                _ => EventResult::Ignored,
+            };
+        }
         match event {
             Event::CursorMoved(p) => {
                 self.hovered = area.contains(*p);
@@ -391,7 +520,7 @@ impl Widget for IconButton {
     }
 
     fn focusable(&self) -> bool {
-        true
+        !self.blocked()
     }
 
     fn reset_focus(&mut self) {
@@ -482,5 +611,126 @@ mod tests {
             assert!(!rects.is_empty(), "按钮底色应被绘制");
             assert_eq!(texts.len(), 1, "图标 {kind:?} 应经文本管线绘制");
         }
+    }
+
+    // ---- 禁用 / 加载 ----
+
+    fn click(button: &mut IconButton, msgs: &mut MsgQueue) {
+        let position = Point::new(10.0, 10.0);
+        button.event(
+            &Event::MouseInput {
+                button: MouseButton::Left,
+                pressed: true,
+                position,
+            },
+            area(),
+            msgs,
+        );
+        button.event(
+            &Event::MouseInput {
+                button: MouseButton::Left,
+                pressed: false,
+                position,
+            },
+            area(),
+            msgs,
+        );
+    }
+
+    #[test]
+    fn disabled_blocks_click() {
+        let mut button = IconButton::new(IconKind::Send)
+            .on_click(|| "clicked")
+            .disabled(true);
+        let mut msgs = MsgQueue::new();
+        click(&mut button, &mut msgs);
+        assert!(msgs.is_empty(), "禁用图标钮不得产消息");
+    }
+
+    #[test]
+    fn loading_blocks_click() {
+        let mut button = IconButton::new(IconKind::Send)
+            .on_click(|| "clicked")
+            .loading(true);
+        let mut msgs = MsgQueue::new();
+        click(&mut button, &mut msgs);
+        assert!(msgs.is_empty(), "加载图标钮不得产消息");
+    }
+
+    #[test]
+    fn disabled_and_loading_are_not_focusable() {
+        assert!(!IconButton::new(IconKind::Copy).disabled(true).focusable());
+        assert!(!IconButton::new(IconKind::Copy).loading(true).focusable());
+        assert!(IconButton::new(IconKind::Copy).focusable());
+    }
+
+    #[test]
+    fn disabled_icon_is_muted() {
+        let button = IconButton::new(IconKind::Copy)
+            .color(Color::BLACK)
+            .icon_color(Color::WHITE)
+            .disabled(true);
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        button.paint(area(), &mut rects, &mut texts);
+
+        assert_eq!(texts.len(), 1);
+        let color = texts.instance_colors()[0];
+        assert!(
+            (color.a - state::DISABLED_ALPHA).abs() < 1e-4,
+            "禁用图标 alpha 应为 {}",
+            state::DISABLED_ALPHA
+        );
+    }
+
+    #[test]
+    fn loading_paints_loading_icon() {
+        let button = IconButton::new(IconKind::Copy)
+            .color(Color::BLACK)
+            .loading(true);
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        button.paint(area(), &mut rects, &mut texts);
+
+        assert_eq!(rects.instance_rects().len(), 1, "只画底色");
+        assert_eq!(texts.len(), 1, "只画加载图标");
+        let icon = texts.instance_rects()[0];
+        assert!(icon.size.width < area().size.width, "加载图标应小于钮面");
+    }
+
+    #[test]
+    fn loading_keeps_layout_size() {
+        let mut normal = IconButton::new(IconKind::Copy).size(28.0);
+        let mut loading = IconButton::new(IconKind::Copy).size(28.0).loading(true);
+        let mut texts = TextBatch::new();
+        let constraints = Constraints::loose(Size::new(100.0, 100.0));
+        assert_eq!(
+            normal.layout(constraints, &mut texts),
+            loading.layout(constraints, &mut texts)
+        );
+    }
+
+    #[test]
+    fn bind_disabled_follows_state() {
+        struct Flag {
+            off: bool,
+        }
+        let mut button = IconButton::new(IconKind::Copy).bind_disabled(|s: &Flag| s.off);
+        button.sync(&Flag { off: true });
+        assert!(button.is_disabled());
+        button.sync(&Flag { off: false });
+        assert!(!button.is_disabled());
+    }
+
+    #[test]
+    fn bind_loading_follows_state() {
+        struct Flag {
+            busy: bool,
+        }
+        let mut button = IconButton::new(IconKind::Copy).bind_loading(|s: &Flag| s.busy);
+        button.sync(&Flag { busy: true });
+        assert!(button.is_loading());
+        button.sync(&Flag { busy: false });
+        assert!(!button.is_loading());
     }
 }

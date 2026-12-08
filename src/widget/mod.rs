@@ -15,8 +15,6 @@ mod base;
 mod focus;
 mod form;
 mod layout;
-// 共享辅助先于消费者落地：T2–T4 接线后移除 dead_code 豁免。
-#[allow(dead_code)]
 mod state;
 mod title_bar;
 mod view;
