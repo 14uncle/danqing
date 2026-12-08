@@ -90,6 +90,11 @@ pub struct RenderBlock {
     pub line_height: f32,
     /// 行序列。
     pub lines: Vec<RenderLine>,
+    /// 表格列分隔线相对块左缘的 x 偏移（仅 Table 块非空；组件画竖线用）。
+    pub table_cols: Vec<f32>,
+    /// 代码块原文（仅 Code 块非空）：折行只动 lines，复制取这份**未折行**
+    /// 原文（从 lines 拼回会被 wrap 点劈出假换行，2026-12-08 review 抓获）。
+    pub code_text: String,
 }
 
 /// 一行样式段。
@@ -99,6 +104,40 @@ pub struct RenderLine {
     pub spans: Vec<RenderSpan>,
     /// 行像素宽。
     pub width: f32,
+}
+
+impl RenderBlock {
+    /// 构造（表格列线 / 代码原文默认空；对应块用 `with_table_cols` /
+    /// `with_code_text` 覆盖）——各构造点不再重复空字段样板。
+    fn new(
+        kind: BlockKind,
+        indent: f32,
+        gap_before: f32,
+        line_height: f32,
+        lines: Vec<RenderLine>,
+    ) -> Self {
+        Self {
+            kind,
+            indent,
+            gap_before,
+            line_height,
+            lines,
+            table_cols: Vec::new(),
+            code_text: String::new(),
+        }
+    }
+
+    /// 表格列分隔线偏移（仅 Table 块用）。
+    fn with_table_cols(mut self, table_cols: Vec<f32>) -> Self {
+        self.table_cols = table_cols;
+        self
+    }
+
+    /// 代码块未折行原文（仅 Code 块用）。
+    fn with_code_text(mut self, code_text: String) -> Self {
+        self.code_text = code_text;
+        self
+    }
 }
 
 /// 样式段：自持文本 + 样式表下标 + 像素宽。
@@ -123,6 +162,9 @@ const GAP_RULE: f32 = 0.75;
 const GAP_LIST_ITEM: f32 = 0.25;
 /// 引用内文缩进倍率（× 正文字号）。
 const QUOTE_INDENT: f32 = 1.5;
+/// 代码块文本左内边距（px）：换行预算两侧同收，组件绘制时右移同值——
+/// 背景块内左右各留 8px 呼吸（2026-12-07 条 8）。
+pub const CODE_TEXT_PAD_X: f32 = 8.0;
 /// 顶层列表整体缩进倍率（× 正文字号；列表不再与段落左缘齐平）。
 const LIST_INDENT: f32 = 1.0;
 /// 列表嵌套缩进倍率（× 正文字号）。
@@ -203,33 +245,33 @@ fn render_blocks(
                 };
                 let idx = ctx.style(base);
                 let lines = wrap(inlines, base, idx, indent, max_width, ctx);
-                out.push(RenderBlock {
-                    kind: BlockKind::Heading(*level),
+                out.push(RenderBlock::new(
+                    BlockKind::Heading(*level),
                     indent,
-                    gap_before: GAP_HEADING * metrics.line_height,
-                    line_height: metrics.line_height * size,
+                    GAP_HEADING * metrics.line_height,
+                    metrics.line_height * size,
                     lines,
-                });
+                ));
             }
             Block::Paragraph(inlines) => {
                 let idx = ctx.style(TextStyle::BODY);
                 let lines = wrap(inlines, TextStyle::BODY, idx, indent, max_width, ctx);
-                out.push(RenderBlock {
-                    kind: BlockKind::Paragraph,
+                out.push(RenderBlock::new(
+                    BlockKind::Paragraph,
                     indent,
-                    gap_before: GAP_PARAGRAPH * metrics.line_height,
-                    line_height: metrics.line_height,
+                    GAP_PARAGRAPH * metrics.line_height,
+                    metrics.line_height,
                     lines,
-                });
+                ));
             }
             Block::Rule => {
-                out.push(RenderBlock {
-                    kind: BlockKind::Rule,
+                out.push(RenderBlock::new(
+                    BlockKind::Rule,
                     indent,
-                    gap_before: GAP_RULE * metrics.line_height,
-                    line_height: metrics.line_height,
-                    lines: Vec::new(),
-                });
+                    GAP_RULE * metrics.line_height,
+                    metrics.line_height,
+                    Vec::new(),
+                ));
             }
             Block::Quote(inner) => {
                 render_blocks(
@@ -256,7 +298,7 @@ fn render_blocks(
                     };
                 for (n, item) in items.iter().enumerate() {
                     let marker = if *ordered {
-                        format!("{}. ", start + n as u64)
+                        format!("{}.", start + n as u64)
                     } else {
                         String::new()
                     };
@@ -264,8 +306,10 @@ fn render_blocks(
                     // 无序标记是矢量圆点（不含字形），advance 只留 1× 字号——
                     // 原来按 "● " 字宽算 2× 字号，圆点与正文之间的空隙过大
                     // （2026-12-07 用户实拍）。
+                    // 有序标记同理：`N.` 后不再带空格字符（CJK 字体空格全宽
+                    // ≈1×字号），改固定 0.3×字号标点间隙（2026-12-07 条 15）。
                     let marker_w = if *ordered {
-                        ctx.width_of(&marker, TextStyle::BODY)
+                        ctx.width_of(&marker, TextStyle::BODY) + metrics.text_size * 0.3
                     } else {
                         metrics.text_size
                     };
@@ -312,13 +356,13 @@ fn render_blocks(
                                     }
                                 })
                                 .collect();
-                            out.push(RenderBlock {
-                                kind: BlockKind::ListItem,
-                                indent: item_indent,
-                                gap_before: GAP_LIST_ITEM * metrics.line_height,
-                                line_height: metrics.line_height,
+                            out.push(RenderBlock::new(
+                                BlockKind::ListItem,
+                                item_indent,
+                                GAP_LIST_ITEM * metrics.line_height,
+                                metrics.line_height,
                                 lines,
-                            });
+                            ));
                             first = false;
                         } else {
                             render_blocks(
@@ -334,12 +378,12 @@ fn render_blocks(
                     }
                     if first {
                         // 空项：单行只带标记。
-                        out.push(RenderBlock {
-                            kind: BlockKind::ListItem,
-                            indent: item_indent,
-                            gap_before: GAP_LIST_ITEM * metrics.line_height,
-                            line_height: metrics.line_height,
-                            lines: vec![RenderLine {
+                        out.push(RenderBlock::new(
+                            BlockKind::ListItem,
+                            item_indent,
+                            GAP_LIST_ITEM * metrics.line_height,
+                            metrics.line_height,
+                            vec![RenderLine {
                                 spans: vec![RenderSpan {
                                     text: if *ordered {
                                         marker.clone()
@@ -352,7 +396,7 @@ fn render_blocks(
                                 }],
                                 width: marker_w,
                             }],
-                        });
+                        ));
                     }
                 }
             }
@@ -376,86 +420,132 @@ fn render_blocks(
                         _ => runs.push((idx, text)),
                     }
                 }
-                let lines = wrap_runs(&runs, indent, max_width, ctx);
-                out.push(RenderBlock {
-                    kind: BlockKind::Code,
-                    indent,
-                    gap_before: GAP_PARAGRAPH * metrics.line_height,
-                    line_height: metrics.line_height,
-                    lines,
-                });
+                let lines = wrap_runs(&runs, indent, max_width - 2.0 * CODE_TEXT_PAD_X, ctx);
+                out.push(
+                    RenderBlock::new(
+                        BlockKind::Code,
+                        indent,
+                        GAP_PARAGRAPH * metrics.line_height,
+                        metrics.line_height,
+                        lines,
+                    )
+                    .with_code_text(code.clone()),
+                );
             }
             Block::Table {
                 header,
                 aligns: _,
                 rows,
             } => {
-                // 简单网格：列宽按内容自适应，超预算截断补 `...`，单元格间距 2 空格。
-                let body = TextStyle::BODY;
-                let body_idx = ctx.style(body);
-                let bold = TextStyle { bold: true, ..body };
-                let bold_idx = ctx.style(bold);
-                let gutter = ctx.width_of("  ", body);
-                let cols = header.len();
-                let mut col_w = vec![0.0f32; cols];
-                for (ci, cell) in header.iter().enumerate() {
-                    col_w[ci] = col_w[ci].max(ctx.width_of(cell, body));
-                }
-                for row in rows {
-                    for (ci, cell) in row.iter().enumerate().take(cols) {
-                        col_w[ci] = col_w[ci].max(ctx.width_of(cell, body));
-                    }
-                }
-                let budget = (max_width - indent).max(0.0);
-                let total: f32 = col_w.iter().sum::<f32>() + gutter * cols.saturating_sub(1) as f32;
-                if total > budget && cols > 0 {
-                    let per =
-                        ((budget - gutter * cols.saturating_sub(1) as f32) / cols as f32).max(0.0);
-                    for w in &mut col_w {
-                        *w = (*w).min(per);
-                    }
-                }
-                let mut lines = Vec::new();
-                for (row, is_header) in
-                    std::iter::once((header, true)).chain(rows.iter().map(|r| (r, false)))
-                {
-                    let mut spans = Vec::new();
-                    let mut width = 0.0f32;
-                    for (ci, &max_w) in col_w.iter().enumerate() {
-                        let style = if is_header { bold } else { body };
-                        let idx = if is_header { bold_idx } else { body_idx };
-                        let cell = row.get(ci).map(String::as_str).unwrap_or("");
-                        let (text, w) = truncate_to(cell, max_w, style, ctx);
-                        spans.push(RenderSpan {
-                            text,
-                            style: idx,
-                            width: w,
-                            bullet: false,
-                        });
-                        width += w;
-                        if ci + 1 < cols {
-                            let pad = max_w - w + gutter;
-                            spans.push(RenderSpan {
-                                text: String::new(),
-                                style: body_idx,
-                                width: pad,
-                                bullet: false,
-                            });
-                            width += pad;
-                        }
-                    }
-                    lines.push(RenderLine { spans, width });
-                }
-                out.push(RenderBlock {
-                    kind: BlockKind::Table,
-                    indent,
-                    gap_before: GAP_PARAGRAPH * metrics.line_height,
-                    line_height: metrics.line_height,
-                    lines,
-                });
+                out.push(render_table(header, rows, indent, metrics, max_width, ctx));
             }
         }
     }
+}
+
+/// 表格块排版：单元格行内解析 → 列宽自适应/截断 → 网格元数据。
+///
+/// 单元格过行内解析（`**粗体**`/`*斜*`/`` `码` `` 随正文语义——裸标记不再
+/// 上屏，2026-12-07 条 6）；表头整格加粗为基底。列宽按渲染后宽度自适应，
+/// 放不下逐段截断补 `...`，列间沟槽 2 空格；列分隔线偏移进 `table_cols`，
+/// 网格线由组件绘制。
+fn render_table(
+    header: &[String],
+    rows: &[Vec<String>],
+    indent: f32,
+    metrics: Metrics,
+    max_width: f32,
+    ctx: &mut Ctx,
+) -> RenderBlock {
+    let body = TextStyle::BODY;
+    let body_idx = ctx.style(body);
+    let bold = TextStyle { bold: true, ..body };
+    let bold_idx = ctx.style(bold);
+    let gutter = ctx.width_of("  ", body);
+    let cols = header.len();
+    let mut cells: Vec<Vec<Vec<(usize, String)>>> = Vec::new();
+    for (ri, row) in std::iter::once(header)
+        .chain(rows.iter().map(Vec::as_slice))
+        .enumerate()
+    {
+        let (base, base_idx) = if ri == 0 {
+            (bold, bold_idx)
+        } else {
+            (body, body_idx)
+        };
+        cells.push(
+            (0..cols)
+                .map(|ci| {
+                    let cell = row.get(ci).map(String::as_str).unwrap_or("");
+                    cell_runs(cell, base, base_idx, ctx)
+                })
+                .collect(),
+        );
+    }
+    let mut col_w = vec![0.0f32; cols];
+    for row in &cells {
+        for (ci, runs) in row.iter().enumerate().take(cols) {
+            col_w[ci] = col_w[ci].max(runs_width(runs, ctx));
+        }
+    }
+    let budget = (max_width - indent).max(0.0);
+    let total: f32 = col_w.iter().sum::<f32>() + gutter * cols.saturating_sub(1) as f32;
+    if total > budget && cols > 0 {
+        let per = ((budget - gutter * cols.saturating_sub(1) as f32) / cols as f32).max(0.0);
+        for w in &mut col_w {
+            *w = (*w).min(per);
+        }
+    }
+    // 列分隔线相对偏移：列内容右缘 + 半沟槽。
+    let mut table_cols = Vec::new();
+    let mut acc = 0.0f32;
+    for (ci, w) in col_w.iter().enumerate() {
+        acc += w;
+        if ci + 1 < cols {
+            table_cols.push(acc + gutter * 0.5);
+            acc += gutter;
+        }
+    }
+    let mut lines = Vec::new();
+    for row in &mut cells {
+        let mut spans = Vec::new();
+        let mut width = 0.0f32;
+        for (ci, &max_w) in col_w.iter().enumerate() {
+            let mut fallback = Vec::new();
+            let runs = row.get_mut(ci).unwrap_or(&mut fallback);
+            let w = truncate_runs(runs, max_w, ctx);
+            for (style, text) in runs.iter() {
+                let st = ctx.styles[*style];
+                let run_w = ctx.width_of(text, st);
+                spans.push(RenderSpan {
+                    text: text.clone(),
+                    style: *style,
+                    width: run_w,
+                    bullet: false,
+                });
+            }
+            width += w;
+            if ci + 1 < cols {
+                let pad = max_w - w + gutter;
+                spans.push(RenderSpan {
+                    text: String::new(),
+                    style: body_idx,
+                    width: pad,
+                    bullet: false,
+                });
+                width += pad;
+            }
+        }
+        lines.push(RenderLine { spans, width });
+    }
+    RenderBlock::new(
+        BlockKind::Table,
+        indent,
+        GAP_PARAGRAPH * metrics.line_height,
+        metrics.line_height,
+        lines,
+    )
+    .with_table_cols(table_cols)
 }
 
 /// 行内序列 → 排版行：摊平样式段、按可用宽换行、回填段文本。
@@ -561,28 +651,75 @@ fn char_offsets(s: &str) -> Vec<usize> {
     v
 }
 
-/// 单元格截断到 `max_w`：放不下时逐字符裁剪并补 `...`（ASCII 省略号，字形安全）。
-fn truncate_to(text: &str, max_w: f32, style: TextStyle, ctx: &mut Ctx) -> (String, f32) {
-    let w = ctx.width_of(text, style);
-    if w <= max_w {
-        return (text.to_string(), w);
-    }
+/// 单元格文本 → 行内样式段（表格单元格复用段落行内语义）。
+fn cell_runs(cell: &str, base: TextStyle, base_idx: usize, ctx: &mut Ctx) -> Vec<(usize, String)> {
+    let inlines = crate::markdown::parse::parse_inlines(cell);
+    let mut runs = Vec::new();
+    flatten(&inlines, base, base_idx, ctx, &mut runs);
+    runs
+}
+
+/// runs 渲染总宽。
+fn runs_width(runs: &[(usize, String)], ctx: &mut Ctx) -> f32 {
+    runs.iter()
+        .map(|(s, t)| {
+            let st = ctx.styles[*s];
+            ctx.width_of(t, st)
+        })
+        .sum()
+}
+
+/// 单元格 runs 截断到 `max_w`：放不下的段逐字符裁剪并补 `...`（ASCII 省略号，
+/// 字形安全），其后各段丢弃。返回截断后总宽。
+fn truncate_runs(runs: &mut Vec<(usize, String)>, max_w: f32, ctx: &mut Ctx) -> f32 {
     if max_w <= 0.0 {
-        return (String::new(), 0.0);
+        runs.clear();
+        return 0.0;
     }
-    let ell_w = ctx.width_of("...", style);
-    let mut acc = String::new();
-    for ch in text.chars() {
-        let mut next = acc.clone();
-        next.push(ch);
-        if ctx.width_of(&next, style) + ell_w > max_w {
-            break;
+    let mut acc = 0.0f32;
+    for i in 0..runs.len() {
+        let (style, text) = runs[i].clone();
+        let st = ctx.styles[style];
+        let w = ctx.width_of(&text, st);
+        if acc + w <= max_w {
+            acc += w;
+            continue;
         }
-        acc = next;
+        // 本段放不下：裁剪补 `...` 后截尾。**尾宽必 ≤ 剩余预算**（2026-12-08
+        // review 抓获的实锤 bug）：旧写法在省略号都放不下时仍塞整串 `...`，
+        // 尾段超宽 → 调用方垫段算出负宽、列线穿字。极端窄列逐点收 `.`。
+        let remain = max_w - acc;
+        let ell_w = ctx.width_of("...", st);
+        let mut tail = String::new();
+        if ell_w <= remain {
+            let mut cut = String::new();
+            for ch in text.chars() {
+                let mut next = cut.clone();
+                next.push(ch);
+                if ctx.width_of(&next, st) + ell_w > remain {
+                    break;
+                }
+                cut = next;
+            }
+            tail = format!("{cut}...");
+        } else {
+            for _ in 0..3 {
+                let mut next = tail.clone();
+                next.push('.');
+                if ctx.width_of(&next, st) > remain {
+                    break;
+                }
+                tail = next;
+            }
+        }
+        let tail_w = ctx.width_of(&tail, st);
+        runs.truncate(i);
+        if !tail.is_empty() {
+            runs.push((style, tail));
+        }
+        return acc + tail_w;
     }
-    let out = format!("{acc}...");
-    let w = ctx.width_of(&out, style);
-    (out, w)
+    acc
 }
 
 /// 按全局字符区间切片（`offsets` 来自 [`char_offsets`]）。
@@ -665,7 +802,9 @@ mod tests {
         let out = render_markdown(&doc, metrics(), 400.0, &mut fixed);
         let marker = &out.blocks[0].lines[0].spans[0];
         assert!(!marker.bullet, "有序标记不是矢量位");
-        assert_eq!(marker.text, "1. ");
+        // 有序标记不带尾随空格（CJK 空格全宽），间隙 = 0.3× 字号收进 advance。
+        assert_eq!(marker.text, "1.");
+        assert_eq!(marker.width, 23.0, "advance = 2 字符 20 + 间隙 3");
     }
 
     #[test]
@@ -726,8 +865,8 @@ mod tests {
             .iter()
             .find(|b| b.kind == BlockKind::ListItem)
             .unwrap();
-        assert_eq!(item.lines[0].spans[0].text, "3. ");
-        assert_eq!(item.lines[0].spans[0].width, 30.0);
+        assert_eq!(item.lines[0].spans[0].text, "3.");
+        assert_eq!(item.lines[0].spans[0].width, 23.0);
         let quote = out
             .blocks
             .iter()
@@ -832,6 +971,58 @@ mod tests {
         let cell = &table.lines[1].spans[0];
         assert_eq!(cell.text, "甲...");
         assert!((cell.width - 40.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn table_cells_parse_inline_styles() {
+        // 单元格行内语义与段落同源：`**粗**` 出加粗段，裸 `**` 不上屏
+        // （2026-12-07 条 6：表格里 `**上场人数**` 显示成字面星号）。
+        let doc = parse_markdown("| 头 |\n| --- |\n| **粗**和`码` |");
+        let out = render_markdown(&doc, metrics(), 400.0, &mut fixed);
+        let table = out
+            .blocks
+            .iter()
+            .find(|b| b.kind == BlockKind::Table)
+            .unwrap();
+        let row = &table.lines[1];
+        let texts: Vec<&str> = row.spans.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, vec!["粗", "和", "码"]);
+        assert!(style_of(&out, &row.spans[0]).bold);
+        assert!(style_of(&out, &row.spans[2]).mono);
+    }
+
+    #[test]
+    fn table_columns_carry_separator_offsets() {
+        // 列分隔线偏移 = 列内容右缘 + 半沟槽（组件画竖线的唯一口径）。
+        let doc = parse_markdown("| 甲 | 乙 |\n| --- | --- |\n| 1 | 2 |");
+        let out = render_markdown(&doc, metrics(), 400.0, &mut fixed);
+        let table = out
+            .blocks
+            .iter()
+            .find(|b| b.kind == BlockKind::Table)
+            .unwrap();
+        // 列宽 10/10，沟槽 20：分隔线在 10 + 10 = 20。
+        assert_eq!(table.table_cols, vec![20.0]);
+    }
+
+    #[test]
+    fn truncated_cells_never_overflow_column_budget() {
+        // 2026-12-08 review 抓获：多段单元格在「省略号都放不下」的窄列里截断，
+        // 旧写法产出超宽尾段 → 垫段负宽、列线穿字。固定字宽 10：列预算 5
+        // （max_width 30 = 5×2 + 沟槽 20），省略号宽 30 远超列预算。
+        let doc = parse_markdown("| 头 | 头 |\n| --- | --- |\n| **甲甲甲**乙乙 | 乙 |");
+        let out = render_markdown(&doc, metrics(), 30.0, &mut fixed);
+        let table = out
+            .blocks
+            .iter()
+            .find(|b| b.kind == BlockKind::Table)
+            .unwrap();
+        for line in &table.lines {
+            for span in &line.spans {
+                assert!(span.width >= 0.0, "span 宽不得为负：{:?}", span);
+            }
+            assert!(line.width <= 30.0, "行宽不得溢出排版预算：{}", line.width);
+        }
     }
 
     #[test]

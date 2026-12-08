@@ -54,6 +54,11 @@ pub struct IconButton {
 /// 悬停提示文案绑定闭包。
 type TipBinding = Box<dyn Fn(&dyn Any) -> &'static str>;
 
+/// 提示框锚点（**左下弹出**语义的唯一口径）：x 对齐钮左缘、y 贴钮下缘 +6。
+fn tip_anchor(area: Rect) -> (f32, f32) {
+    (area.origin.x, area.origin.y + area.size.height + 6.0)
+}
+
 impl IconButton {
     /// 创建图标按钮（默认 28×28、圆角 6、浅底次级图标色）。
     pub fn new(kind: IconKind) -> Self {
@@ -61,7 +66,7 @@ impl IconButton {
             kind,
             kind_binding: None,
             size: 28.0,
-            icon_scale: 0.58,
+            icon_scale: 0.62,
             radius: 6.0,
             color: Color::rgba(0.0, 0.0, 0.0, 0.0),
             color_binding: None,
@@ -118,7 +123,7 @@ impl IconButton {
         self
     }
 
-    /// 设置图标占钮面的比例（默认 0.58）。
+    /// 设置图标占钮面的比例（默认 0.62）。
     pub fn icon_scale(mut self, scale: f32) -> Self {
         self.icon_scale = scale;
         self
@@ -290,7 +295,8 @@ impl Widget for IconButton {
             ),
             icon_color,
         );
-        // 悬停提示（图标钮没有文字，语义靠它兜底）：深底浅字，居中浮在钮上方。
+        // 悬停提示（图标钮没有文字，语义靠它兜底）：深底浅字，**左下弹出**
+        // （x 对齐钮左缘、y 贴钮下方——2026-12-07 用户定，不走上方居中）。
         if self.hovered && !self.tip.is_empty() {
             let pad_x = 7.0;
             let pad_y = 3.0;
@@ -298,8 +304,7 @@ impl Widget for IconButton {
             let line_h = texts.line_height(f32::from(self.tip_px));
             let tip_w = text_w + pad_x * 2.0;
             let tip_h = line_h + pad_y * 2.0;
-            let tip_x = area.origin.x + (area.size.width - tip_w) * 0.5;
-            let tip_y = area.origin.y - tip_h - 6.0;
+            let (tip_x, tip_y) = tip_anchor(area);
             rects.push_rect(
                 Rect::from_xywh(tip_x, tip_y, tip_w, tip_h),
                 Color::rgba(0.06, 0.09, 0.16, 0.96),
@@ -455,6 +460,14 @@ mod tests {
         assert_eq!(button.kind(), IconKind::Send);
         button.sync(&State { pending: true });
         assert_eq!(button.kind(), IconKind::Stop);
+    }
+
+    #[test]
+    fn tip_anchor_is_bottom_left_of_button() {
+        // 左下弹出语义（2026-12-07 用户定）：x 对齐钮左缘、y 在钮下缘外 6px。
+        let (x, y) = tip_anchor(Rect::from_xywh(40.0, 10.0, 28.0, 28.0));
+        assert_eq!(x, 40.0);
+        assert_eq!(y, 44.0);
     }
 
     #[test]

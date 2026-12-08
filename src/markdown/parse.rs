@@ -530,7 +530,8 @@ fn dedent(line: &str, cols: usize) -> String {
 // ---------- 行内解析 ----------
 
 /// 行内解析：转义 / 行内代码 / 链接 / 粗斜体；未闭合定界符按字面。
-fn parse_inlines(text: &str) -> Vec<Inline> {
+/// 行内解析（render 侧表格单元格复用：单元格文本也走同一套行内语义）。
+pub(crate) fn parse_inlines(text: &str) -> Vec<Inline> {
     let mut out: Vec<Inline> = Vec::new();
     let mut buf = String::new();
     let bytes = text.as_bytes();

@@ -93,6 +93,12 @@ pub struct Scrollable {
     follow_rev: u64,
     /// 本帧是否需要吸附到底部（在 layout 拿到内容高度后执行）。
     follow_pending: bool,
+    /// 贴底钉（初始钉上）：用户滚离底部即解钉，滚回底部再钉上；
+    /// 只有钉着时 revision 变化才吸底（长回答上滚不得被拽回）。
+    follow_pinned: bool,
+    /// 滚动条 hover 态（交互反馈硬规则：可悬停元素必须有可见反馈）——
+    /// 悬停在滚动条条带内时滑块加深、轨道加宽。
+    scrollbar_hover: Cell<bool>,
 }
 
 impl Scrollable {
@@ -122,6 +128,8 @@ impl Scrollable {
             follow_binding: None,
             follow_rev: 0,
             follow_pending: false,
+            follow_pinned: true,
+            scrollbar_hover: Cell::new(false),
         }
     }
 
@@ -143,13 +151,14 @@ impl Scrollable {
         self
     }
 
-    /// 绑定「跟随底部」：revision 变化时把纵向偏移吸到底部。
+    /// 绑定「跟随底部」：revision 变化且**当前贴底**时把纵向偏移吸到底部。
     ///
-    /// 与 [`Self::bind_visible`] 同构（状态驱动、每帧读取），但吸附在
-    /// **layout 之后**执行——新内容的尺寸只有布局完才知道。revision 不变时
-    /// 不打扰用户滚动；内容不足一屏时偏移钳为 0。
+    /// 贴底跟随语义（2026-12-07 条 16「长回答上滚被拽回」修复）：用户滚离
+    /// 底部即解钉——后续 revision 不再拽回；用户自行滚回底部再钉上继续跟随。
+    /// 吸附在 **layout 之后**执行——新内容的尺寸只有布局完才知道。
+    /// 内容不足一屏时偏移钳为 0。
     ///
-    /// 典型用法：聊天正文外层绑定 `app.chat_rev`，新消息到达即跟随。
+    /// 典型用法：聊天正文外层绑定 `app.chat_rev`，新消息到达且用户贴底才跟随。
     pub fn bind_follow_bottom<S: 'static>(mut self, f: impl Fn(&S) -> u64 + 'static) -> Self {
         self.follow_binding = Some(Box::new(move |state: &dyn std::any::Any| {
             f(state
@@ -273,15 +282,68 @@ impl Scrollable {
             }
         }
         self.clamp_offset();
+        // 贴底跟随：滚离底部解钉、滚回底部再钉上（见 `bind_follow_bottom`）。
+        self.follow_pinned = self.scroll_offset.y >= self.max_offset().y - 0.5;
+    }
+
+    /// 垂直滚动条轨道矩形（内容超高才有；宽由调用者给——hit 用基础宽、
+    /// hover 绘制用加宽）。
+    fn v_track(&self, area: Rect, width: f32) -> Option<Rect> {
+        (self.child_size.height > self.viewport_size.height).then(|| {
+            Rect::from_xywh(
+                area.origin.x + area.size.width - width,
+                area.origin.y,
+                width,
+                area.size.height,
+            )
+        })
+    }
+
+    /// 水平滚动条轨道矩形（内容超宽才有）。
+    fn h_track(&self, area: Rect, width: f32) -> Option<Rect> {
+        (self.child_size.width > self.viewport_size.width).then(|| {
+            Rect::from_xywh(
+                area.origin.x,
+                area.origin.y + area.size.height - width,
+                area.size.width,
+                width,
+            )
+        })
+    }
+
+    /// 滚动条条带命中（与 [`Self::draw_scrollbar`] 同几何单源；hover 开关）。
+    fn scrollbar_hit(&self, area: Rect, p: Point) -> bool {
+        let w = self.track_width;
+        self.v_track(area, w).is_some_and(|r| r.contains(p))
+            || self.h_track(area, w).is_some_and(|r| r.contains(p))
+    }
+
+    /// 滑块绘制色：hover 加深 0.72×（可见反馈）。
+    fn thumb_paint_color(&self) -> Color {
+        if self.scrollbar_hover.get() {
+            let c = self.thumb_color;
+            Color::rgba(c.r * 0.72, c.g * 0.72, c.b * 0.72, c.a)
+        } else {
+            self.thumb_color
+        }
+    }
+
+    /// 轨道绘制宽：hover 加宽 2px（可见反馈）。
+    fn track_paint_width(&self) -> f32 {
+        if self.scrollbar_hover.get() {
+            self.track_width + 2.0
+        } else {
+            self.track_width
+        }
     }
 
     fn draw_scrollbar(&self, area: Rect, rects: &mut RectBatch) {
         let track_color = self.track_color;
-        let thumb_color = self.thumb_color;
-        let track_width = self.track_width;
+        let thumb_color = self.thumb_paint_color();
+        let track_width = self.track_paint_width();
 
         // 垂直滚动条
-        if self.child_size.height > self.viewport_size.height {
+        if let Some(track) = self.v_track(area, track_width) {
             let ratio = self.viewport_size.height / self.child_size.height;
             let thumb_height = (self.viewport_size.height * ratio).max(track_width);
             let max_offset_y = (self.child_size.height - self.viewport_size.height).max(0.0);
@@ -290,15 +352,10 @@ impl Scrollable {
             } else {
                 0.0
             };
-            let track_x = area.origin.x + area.size.width - track_width;
-            rects.push_rect(
-                Rect::from_xywh(track_x, area.origin.y, track_width, area.size.height),
-                track_color,
-                0.0,
-            );
+            rects.push_rect(track, track_color, 0.0);
             rects.push_rect(
                 Rect::from_xywh(
-                    track_x,
+                    track.origin.x,
                     area.origin.y + thumb_offset_y,
                     track_width,
                     thumb_height,
@@ -309,7 +366,7 @@ impl Scrollable {
         }
 
         // 水平滚动条
-        if self.child_size.width > self.viewport_size.width {
+        if let Some(track) = self.h_track(area, track_width) {
             let ratio = self.viewport_size.width / self.child_size.width;
             let thumb_width = (self.viewport_size.width * ratio).max(track_width);
             let max_offset_x = (self.child_size.width - self.viewport_size.width).max(0.0);
@@ -318,16 +375,11 @@ impl Scrollable {
             } else {
                 0.0
             };
-            let track_y = area.origin.y + area.size.height - track_width;
-            rects.push_rect(
-                Rect::from_xywh(area.origin.x, track_y, area.size.width, track_width),
-                track_color,
-                0.0,
-            );
+            rects.push_rect(track, track_color, 0.0);
             rects.push_rect(
                 Rect::from_xywh(
                     area.origin.x + thumb_offset_x,
-                    track_y,
+                    track.origin.y,
                     thumb_width,
                     track_width,
                 ),
@@ -373,9 +425,12 @@ impl Widget for Scrollable {
         self.viewport_size = constraints.max();
         self.child_size = self.child.layout(self.child_constraints(), texts);
         // 跟随底部：内容高度已定, 此刻吸附才是真正的最底部 (sync 时尺寸还旧)。
+        // 只有钉着才吸——用户上滚后新内容到达不得拽回（2026-12-07 条 16）。
         if self.follow_pending {
             self.follow_pending = false;
-            self.scroll_offset.y = self.max_offset().y;
+            if self.follow_pinned {
+                self.scroll_offset.y = self.max_offset().y;
+            }
         }
         // 子组件可能比视口小;滚动偏移需要重新限幅。
         self.clamp_offset();
@@ -415,7 +470,16 @@ impl Widget for Scrollable {
         let child_area = self.child_area(area);
 
         match event {
+            Event::CursorMoved(p) => {
+                // hover 反馈开关；**视口外也派发子件**（子件按绝对坐标自判）：
+                // 否则从视口内移到视口外（如消息区 → 输入框）子件的 hover
+                // 永不解除，编辑钮/图标钮常亮（2026-12-08 review）。
+                self.scrollbar_hover.set(self.scrollbar_hit(area, *p));
+                let _ = self.child.event(event, child_area, msgs);
+                return EventResult::Ignored;
+            }
             Event::CursorLeft => {
+                self.scrollbar_hover.set(false);
                 self.child.event(event, child_area, msgs);
                 return EventResult::Ignored;
             }
@@ -533,6 +597,82 @@ mod tests {
         assert!(scroll.scroll_offset.y.abs() < f32::EPSILON);
     }
 
+    /// 交互反馈硬规则（2026-12-07）：滚动条 hover 必须有可见反馈——滑块加深 + 轨道加宽。
+    #[test]
+    fn scrollbar_hover_darkens_thumb_and_widens_track() {
+        let mut texts = TextBatch::new();
+        let mut scroll = Scrollable::new(UiBox::new(Color::BLACK).size(50.0, 500.0));
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        let area = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
+        let idle_thumb = scroll.thumb_paint_color();
+        let idle_width = scroll.track_paint_width();
+
+        // 光标落在右侧滚动条条带内 → hover。
+        let x = 100.0 - scroll.track_width() * 0.5;
+        scroll.event(
+            &Event::CursorMoved(Point::new(x, 50.0)),
+            area,
+            &mut Vec::new(),
+        );
+        assert!(scroll.scrollbar_hover.get(), "条带内应进入 hover");
+        assert_ne!(scroll.thumb_paint_color(), idle_thumb, "hover 滑块应变色");
+        assert!(scroll.track_paint_width() > idle_width, "hover 轨道应加宽");
+
+        // 光标离开窗口 → hover 清除回常态。
+        scroll.event(&Event::CursorLeft, area, &mut Vec::new());
+        assert_eq!(scroll.thumb_paint_color(), idle_thumb);
+        assert_eq!(scroll.track_paint_width(), idle_width);
+    }
+
+    /// 视口内但不在条带上：不得触发 hover。
+    #[test]
+    fn scrollbar_hover_only_on_track_strip() {
+        let mut texts = TextBatch::new();
+        let mut scroll = Scrollable::new(UiBox::new(Color::BLACK).size(50.0, 500.0));
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        let area = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
+        scroll.event(
+            &Event::CursorMoved(Point::new(50.0, 50.0)),
+            area,
+            &mut Vec::new(),
+        );
+        assert!(!scroll.scrollbar_hover.get());
+    }
+
+    /// 2026-12-08 review：视口外也派发 CursorMoved——否则「从视口内移到
+    /// 视口外（输入框等兄弟件）」时子件 hover 永久粘住。
+    #[test]
+    fn cursor_moved_outside_viewport_still_reaches_child() {
+        struct Probe {
+            seen: Rc<Cell<usize>>,
+        }
+        impl Widget for Probe {
+            fn layout(&mut self, _c: Constraints, _t: &mut TextBatch) -> Size {
+                Size::new(100.0, 1000.0)
+            }
+            fn paint(&self, _a: Rect, _r: &mut RectBatch, _t: &mut TextBatch) {}
+            fn event(&mut self, event: &Event, _a: Rect, _m: &mut MsgQueue) -> EventResult {
+                if matches!(event, Event::CursorMoved(_)) {
+                    self.seen.set(self.seen.get() + 1);
+                }
+                EventResult::Ignored
+            }
+        }
+        let seen = Rc::new(Cell::new(0));
+        let mut texts = TextBatch::new();
+        let mut scroll = Scrollable::new(Probe {
+            seen: Rc::clone(&seen),
+        });
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        let viewport = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
+        scroll.event(
+            &Event::CursorMoved(Point::new(300.0, 300.0)),
+            viewport,
+            &mut Vec::new(),
+        );
+        assert!(seen.get() > 0, "视口外 CursorMoved 必须仍派发子件");
+    }
+
     #[test]
     fn horizontal_axis_uses_x_delta() {
         let mut texts = TextBatch::new();
@@ -595,7 +735,7 @@ mod tests {
     }
 
     #[test]
-    fn bind_follow_bottom_jumps_on_revision_and_keeps_manual_scroll() {
+    fn bind_follow_bottom_jumps_on_revision_while_pinned() {
         struct State {
             rev: u64,
         }
@@ -605,19 +745,44 @@ mod tests {
         scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
         assert!(scroll.scroll_offset.y.abs() < f32::EPSILON);
 
-        // revision 变化: 下一帧 layout 完成后吸到底部 (1000 - 100 = 900)。
+        // revision 变化（贴底钉初始在）: 下一帧 layout 完成后吸到底部 (1000 - 100 = 900)。
         scroll.sync(&State { rev: 1 });
         scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
         assert!((scroll.scroll_offset.y - 900.0).abs() < f32::EPSILON);
 
-        // revision 不变: 用户滚回顶部后不得被拉回 (滚轮自由)。
-        scroll.handle_wheel((0.0, 900.0 / 25.0));
+        // 未滚离底部: 新 revision 继续跟随。
+        scroll.sync(&State { rev: 2 });
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        assert!((scroll.scroll_offset.y - 900.0).abs() < f32::EPSILON);
+    }
+
+    /// 2026-12-07 条 16 回归锁（「长回答上滚被拽回」）：用户滚离底部即解钉，
+    /// 流式新内容到达不得拉回；用户滚回底部再钉上恢复跟随。
+    #[test]
+    fn follow_bottom_keeps_user_scroll_when_scrolled_up() {
+        struct State {
+            rev: u64,
+        }
+        let mut texts = TextBatch::new();
+        let mut scroll = Scrollable::new(UiBox::new(Color::BLACK).size(100.0, 1000.0))
+            .bind_follow_bottom(|s: &State| s.rev);
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
         scroll.sync(&State { rev: 1 });
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        assert!((scroll.scroll_offset.y - 900.0).abs() < f32::EPSILON);
+
+        // 用户上滚到顶：解钉。
+        scroll.handle_wheel((0.0, 900.0 / 25.0));
+        assert!(!scroll.follow_pinned);
+        // 流式新 revision 到达：不得拽回。
+        scroll.sync(&State { rev: 2 });
         scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
         assert!(scroll.scroll_offset.y.abs() < f32::EPSILON);
 
-        // 新 revision: 再次吸附。
-        scroll.sync(&State { rev: 2 });
+        // 用户滚回底部：重新钉上，恢复跟随。
+        scroll.handle_wheel((0.0, -900.0 / 25.0));
+        assert!(scroll.follow_pinned);
+        scroll.sync(&State { rev: 3 });
         scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
         assert!((scroll.scroll_offset.y - 900.0).abs() < f32::EPSILON);
     }

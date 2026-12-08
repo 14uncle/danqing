@@ -6,11 +6,14 @@
 //! 肌肉。元素集与容错口径见 `parse` 模块头。
 
 mod highlight;
+mod html;
 mod parse;
 mod render;
 
 pub use highlight::{TokenClass, TokenSpan, highlight};
+pub use html::markdown_to_html;
 pub use parse::{Align, Block, Document, Inline, ListItem, parse_markdown};
 pub use render::{
-    BlockKind, Metrics, RenderBlock, RenderDoc, RenderLine, RenderSpan, TextStyle, render_markdown,
+    BlockKind, CODE_TEXT_PAD_X, Metrics, RenderBlock, RenderDoc, RenderLine, RenderSpan, TextStyle,
+    render_markdown,
 };

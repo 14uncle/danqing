@@ -17,6 +17,8 @@ use crate::{Color, Constraints, Rect, Size, Theme};
 /// 随子组件内容收缩 (卡片语义); 也可指定显式宽高强制固定尺寸。
 /// 颜色绑定闭包: 每帧从类型擦除的应用状态产出背景色 (与 `Button::bind_color` 同构)。
 type ColorBinding = std::boxed::Box<dyn Fn(&dyn std::any::Any) -> Color>;
+/// 边框色绑定闭包: 每帧从应用状态产出边框色 (输入卡聚焦描边等场景)。
+type BorderBinding = std::boxed::Box<dyn Fn(&dyn std::any::Any) -> Color>;
 
 pub struct Box {
     color: Color,
@@ -30,6 +32,8 @@ pub struct Box {
     pressed: bool,
     /// 边框颜色,`None` 表示不绘制边框。
     border_color: Option<Color>,
+    /// 边框色绑定 (每帧刷新; 覆盖静态值)。
+    border_binding: Option<BorderBinding>,
     /// 边框粗细。
     border_width: f32,
 }
@@ -48,6 +52,7 @@ impl Box {
             hovered: false,
             pressed: false,
             border_color: None,
+            border_binding: None,
             border_width: 1.0,
         }
     }
@@ -62,6 +67,18 @@ impl Box {
     /// 设置边框颜色。
     pub fn border_color(mut self, color: Color) -> Self {
         self.border_color = Some(color);
+        self
+    }
+
+    /// 绑定边框颜色: 每帧从应用状态读取 (如输入卡聚焦描边 accent / 常态
+    /// divider); 设置后覆盖静态值。
+    pub fn bind_border_color<S: 'static>(mut self, f: impl Fn(&S) -> Color + 'static) -> Self {
+        self.border_binding = Some(std::boxed::Box::new(move |state: &dyn std::any::Any| {
+            let state = state
+                .downcast_ref::<S>()
+                .expect("Box 边框色绑定的状态类型不匹配");
+            f(state)
+        }));
         self
     }
 
@@ -154,6 +171,9 @@ impl Widget for Box {
     fn sync(&mut self, state: &dyn std::any::Any) {
         if let Some(binding) = &self.color_binding {
             self.color = binding(state);
+        }
+        if let Some(binding) = &self.border_binding {
+            self.border_color = Some(binding(state));
         }
         if let Some(child) = &mut self.child {
             child.sync(state);

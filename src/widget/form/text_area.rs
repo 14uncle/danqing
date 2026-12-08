@@ -65,6 +65,10 @@ pub struct TextArea {
     theme_binding: Option<ThemeBinding>,
     /// 回车回调 (裸回车触发; Shift+Enter/IME 合成期不触发; 见 [`TextArea::on_enter`])。
     enter_cb: Option<Box<dyn Fn() -> Box<dyn std::any::Any>>>,
+    /// 聚焦回调 (FocusIn 产出一条应用消息; 见 [`TextArea::on_focus`])。
+    focus_cb: Option<Box<dyn Fn() -> Box<dyn std::any::Any>>>,
+    /// 失焦回调 (FocusOut 产出一条应用消息; 见 [`TextArea::on_blur`])。
+    blur_cb: Option<Box<dyn Fn() -> Box<dyn std::any::Any>>>,
     /// 占位文字 (空态 + 无合成时显示; 见 [`TextArea::placeholder`])。
     placeholder: Option<String>,
     /// 占位颜色。
@@ -149,6 +153,8 @@ impl TextArea {
             caret_visible: true,
             preedit: None,
             enter_cb: None,
+            focus_cb: None,
+            blur_cb: None,
             placeholder: None,
             placeholder_color: Color::from_srgb8(160, 160, 160),
             set_binding: None,
@@ -247,6 +253,21 @@ impl TextArea {
     /// IME 合成期回车只上屏/选词, 均不触发。
     pub fn on_enter<M: 'static>(mut self, f: impl Fn() -> M + 'static) -> Self {
         self.enter_cb = Some(Box::new(move || Box::new(f())));
+        self
+    }
+
+    /// 聚焦回调 (FocusIn 产出一条应用消息)。
+    ///
+    /// 典型用法: 输入卡把「文本区聚焦」透出为应用状态, 卡面 `Box`
+    /// 画聚焦描边 (`bind_border_color`)——焦点视觉不只停在光标上。
+    pub fn on_focus<M: 'static>(mut self, f: impl Fn() -> M + 'static) -> Self {
+        self.focus_cb = Some(Box::new(move || Box::new(f())));
+        self
+    }
+
+    /// 失焦回调 (FocusOut 产出一条应用消息; 与 [`TextArea::on_focus`] 配对)。
+    pub fn on_blur<M: 'static>(mut self, f: impl Fn() -> M + 'static) -> Self {
+        self.blur_cb = Some(Box::new(move || Box::new(f())));
         self
     }
 
@@ -629,12 +650,18 @@ impl Widget for TextArea {
             Event::FocusIn => {
                 self.focused = true;
                 self.caret_visible = true;
+                if let Some(cb) = &self.focus_cb {
+                    msgs.push(cb());
+                }
                 EventResult::Consumed
             }
             Event::FocusOut => {
                 self.focused = false;
                 self.preedit = None;
                 self.dragging = false;
+                if let Some(cb) = &self.blur_cb {
+                    msgs.push(cb());
+                }
                 EventResult::Consumed
             }
             Event::Key {
@@ -1010,6 +1037,18 @@ mod tests {
             "内容超高时应随内容增长以支持滚动, 实际 {}",
             size.height
         );
+    }
+
+    #[test]
+    fn on_focus_and_on_blur_emit_messages() {
+        let mut ta = TextArea::new().on_focus(|| "in").on_blur(|| "out");
+        let mut msgs = MsgQueue::new();
+        ta.event(&Event::FocusIn, area(), &mut msgs);
+        assert_eq!(msgs.len(), 1, "FocusIn 应产出聚焦消息");
+        assert_eq!(msgs[0].downcast_ref::<&str>(), Some(&"in"));
+        ta.event(&Event::FocusOut, area(), &mut msgs);
+        assert_eq!(msgs.len(), 2, "FocusOut 应产出失焦消息");
+        assert_eq!(msgs[1].downcast_ref::<&str>(), Some(&"out"));
     }
 
     #[test]

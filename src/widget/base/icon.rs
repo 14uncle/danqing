@@ -39,8 +39,8 @@ pub fn paint_icon(rects: &mut RectBatch, kind: IconKind, area: Rect, color: Colo
     let cy = area.origin.y + area.size.height * 0.5;
     match kind {
         IconKind::More => {
-            let r = s * 0.07;
-            for offset in [-s * 0.18, 0.0, s * 0.18] {
+            let r = s * 0.085;
+            for offset in [-s * 0.19, 0.0, s * 0.19] {
                 rects.push_rect(
                     Rect::from_xywh(cx + offset - r, cy - r, r * 2.0, r * 2.0),
                     color,
@@ -49,44 +49,45 @@ pub fn paint_icon(rects: &mut RectBatch, kind: IconKind, area: Rect, color: Colo
             }
         }
         IconKind::Stop => {
-            let side = s * 0.36;
+            let side = s * 0.42;
             rects.push_rect(
                 Rect::from_xywh(cx - side * 0.5, cy - side * 0.5, side, side),
                 color,
-                s * 0.08,
+                s * 0.09,
             );
         }
         IconKind::Send => {
-            let stroke = s * 0.09;
+            let stroke = s * 0.105;
             // 竖杆。
             rects.push_rect(
-                Rect::from_xywh(cx - stroke * 0.5, cy - s * 0.10, stroke, s * 0.36),
+                Rect::from_xywh(cx - stroke * 0.5, cy - s * 0.11, stroke, s * 0.40),
                 color,
                 stroke * 0.5,
             );
             // 箭头：两根圆头斜杆（圆点队列）。
             push_diagonal(
                 rects,
-                Point::new(cx, cy - s * 0.30),
-                Point::new(cx - s * 0.19, cy - s * 0.11),
+                Point::new(cx, cy - s * 0.33),
+                Point::new(cx - s * 0.21, cy - s * 0.11),
                 stroke,
                 color,
             );
             push_diagonal(
                 rects,
-                Point::new(cx, cy - s * 0.30),
-                Point::new(cx + s * 0.19, cy - s * 0.11),
+                Point::new(cx, cy - s * 0.33),
+                Point::new(cx + s * 0.21, cy - s * 0.11),
                 stroke,
                 color,
             );
         }
         IconKind::Copy => {
             // 后面一页（右上）+ 前面一页（左下），细线描边不填充——两框
-            // 交叠处不会互相盖住；线宽按 1px 起（小尺寸下不过粗）。
-            let side = s * 0.46;
-            let offset = s * 0.15;
-            let thickness = (s * 0.06).max(1.0);
-            let radius = s * 0.10;
+            // 交叠处不会互相盖住。占比/线径按 2026-12-07 用户「比元宝差很多」
+            // 反馈整体加粗：图形不再缩在钮心（原 side 0.46 / 线径 0.06 太纤细）。
+            let side = s * 0.56;
+            let offset = s * 0.17;
+            let thickness = (s * 0.075).max(1.2);
+            let radius = s * 0.11;
             rects.push_rounded_border(
                 Rect::from_xywh(
                     cx - side * 0.5 + offset,
@@ -111,9 +112,9 @@ pub fn paint_icon(rects: &mut RectBatch, kind: IconKind, area: Rect, color: Colo
             );
         }
         IconKind::Retry => {
-            // 圆环 + 右上开口处的箭头（两段斜杆拼 V，指向右上）；线宽 1px 起。
-            let ring = s * 0.58;
-            let thickness = (s * 0.06).max(1.0);
+            // 圆环 + 右上开口处的箭头（两段斜杆拼 V，指向右上）。
+            let ring = s * 0.66;
+            let thickness = (s * 0.075).max(1.2);
             rects.push_rounded_border(
                 Rect::from_xywh(cx - ring * 0.5, cy - ring * 0.5, ring, ring),
                 color,
@@ -124,14 +125,14 @@ pub fn paint_icon(rects: &mut RectBatch, kind: IconKind, area: Rect, color: Colo
             let tip_y = cy - ring * 0.48;
             push_diagonal(
                 rects,
-                Point::new(tip_x - s * 0.18, tip_y - s * 0.01),
+                Point::new(tip_x - s * 0.21, tip_y - s * 0.01),
                 Point::new(tip_x, tip_y),
                 thickness,
                 color,
             );
             push_diagonal(
                 rects,
-                Point::new(tip_x - s * 0.01, tip_y + s * 0.18),
+                Point::new(tip_x - s * 0.01, tip_y + s * 0.21),
                 Point::new(tip_x, tip_y),
                 thickness,
                 color,
@@ -139,35 +140,35 @@ pub fn paint_icon(rects: &mut RectBatch, kind: IconKind, area: Rect, color: Colo
         }
         IconKind::Edit => {
             // 铅笔：粗斜杆 + 左下笔尖短杆（细杆在小尺寸下会退化成一条线）。
-            let thickness = s * 0.15;
+            let thickness = s * 0.16;
             push_diagonal(
                 rects,
-                Point::new(cx - s * 0.23, cy + s * 0.23),
-                Point::new(cx + s * 0.25, cy - s * 0.25),
+                Point::new(cx - s * 0.26, cy + s * 0.26),
+                Point::new(cx + s * 0.28, cy - s * 0.28),
                 thickness,
                 color,
             );
             push_diagonal(
                 rects,
-                Point::new(cx - s * 0.28, cy + s * 0.28),
-                Point::new(cx - s * 0.14, cy + s * 0.20),
+                Point::new(cx - s * 0.31, cy + s * 0.31),
+                Point::new(cx - s * 0.15, cy + s * 0.22),
                 thickness * 0.9,
                 color,
             );
         }
         IconKind::Check => {
-            let thickness = s * 0.10;
+            let thickness = s * 0.12;
             push_diagonal(
                 rects,
-                Point::new(cx - s * 0.22, cy + s * 0.02),
-                Point::new(cx - s * 0.06, cy + s * 0.18),
+                Point::new(cx - s * 0.25, cy + s * 0.02),
+                Point::new(cx - s * 0.07, cy + s * 0.20),
                 thickness,
                 color,
             );
             push_diagonal(
                 rects,
-                Point::new(cx - s * 0.06, cy + s * 0.18),
-                Point::new(cx + s * 0.24, cy - s * 0.18),
+                Point::new(cx - s * 0.07, cy + s * 0.20),
+                Point::new(cx + s * 0.27, cy - s * 0.20),
                 thickness,
                 color,
             );
