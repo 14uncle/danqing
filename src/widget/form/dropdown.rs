@@ -44,7 +44,7 @@ use std::cell::Cell;
 use crate::event::{Event, Key, MouseButton, NamedKey};
 use crate::render::{RectBatch, TextBatch};
 use crate::widget::{EventResult, MsgQueue, Widget, push_diagonal};
-use crate::{Color, Constraints, LightTheme, Point, Rect, Size, Theme};
+use crate::{Color, Constraints, LightTheme, Point, Rect, Shadow, Size, Theme};
 
 /// 选中绑定：从应用状态读取当前选中索引。
 type SelectedBinding = Box<dyn Fn(&dyn Any) -> usize>;
@@ -75,6 +75,8 @@ struct DropdownColors {
     hover: Color,
     selected: Color,
     arrow: Color,
+    /// 弹层投影（`Theme::shadow_md`；经 `push_soft_shadow` 铺在打底层之下）。
+    shadow: Shadow,
 }
 
 impl DropdownColors {
@@ -90,6 +92,7 @@ impl DropdownColors {
             hover: theme.surface_variant(),
             selected: theme.selection(),
             arrow: theme.accent(),
+            shadow: theme.shadow_md(),
         }
     }
 }
@@ -166,6 +169,8 @@ pub struct Dropdown {
     selected_color: Color,
     /// 箭头色。
     arrow_color: Color,
+    /// 弹层投影参数 (随主题刷新)。
+    shadow: Shadow,
 }
 
 impl Dropdown {
@@ -205,6 +210,7 @@ impl Dropdown {
             hover_color: colors.hover,
             selected_color: colors.selected,
             arrow_color: colors.arrow,
+            shadow: colors.shadow,
         }
     }
 
@@ -417,6 +423,7 @@ impl Widget for Dropdown {
             self.hover_color = c.hover;
             self.selected_color = c.selected;
             self.arrow_color = c.arrow;
+            self.shadow = c.shadow;
         }
         if let Some(bind) = &self.selected_binding {
             self.selected = bind(state);
@@ -615,6 +622,15 @@ impl Widget for Dropdown {
     /// (组件不得自行 `push_layer`)。
     fn paint_popup(&self, area: Rect, rects: &mut RectBatch, texts: &mut TextBatch) {
         let area = area.snap_to_pixels();
+        // 伪模糊投影: 打底层之前铺多层递减 alpha (SPEC-surface; 参数来自
+        // Theme::shadow_md), 弹层悬浮于页面之上。
+        rects.push_soft_shadow(
+            area,
+            self.radius,
+            self.shadow.offset,
+            self.shadow.blur_radius,
+            self.shadow.color,
+        );
         // 两层铺底: 不透明打底遮住底下内容, 半透明表面与控件同 shade (理由见
         // `popup_bg_color` 字段注释)。
         rects.push_rect(area, self.popup_base_color, self.radius);
@@ -981,20 +997,22 @@ mod tests {
     /// 两个主题各跑一遍 (`Theme` 带 `Copy` 上界, 不是对象安全, 没法装进同一张表遍历)。
     fn assert_popup_grounded<T: Theme>(theme: &T) {
         let (popup, rects, colors) = themed_popup_layers(theme);
-        assert!(rects.len() >= 2, "弹层应至少有打底 + 表面两层");
-        assert_eq!(rects[0], popup, "打底层必须铺满整个弹层面");
+        // 打底/表面在阴影层（SOFT_SHADOW_LAYERS 个）之后。
+        let base = crate::render::SOFT_SHADOW_LAYERS as usize;
+        assert!(rects.len() >= base + 2, "弹层应至少有阴影 + 打底 + 表面");
+        assert_eq!(rects[base], popup, "打底层必须铺满整个弹层面");
         assert_eq!(
-            colors[0],
+            colors[base],
             rgba_of(theme.background()),
             "打底层 = background()"
         );
         assert_eq!(
-            colors[0][3], 1.0,
+            colors[base][3], 1.0,
             "打底层必须不透明 —— 弹层的职责是遮住底下内容"
         );
-        assert_eq!(rects[1], popup, "表面层与打底层同几何");
+        assert_eq!(rects[base + 1], popup, "表面层与打底层同几何");
         assert_eq!(
-            colors[1],
+            colors[base + 1],
             rgba_of(theme.surface_input()),
             "表面层 = surface_input (与控件同 shade)"
         );
@@ -1009,6 +1027,31 @@ mod tests {
         // shade, 对底下内容则不透明。两个主题都锁: 暗色是重灾区, 浅色那 5% 也是鬼影。
         assert_popup_grounded(&LightTheme);
         assert_popup_grounded(&DarkTheme);
+    }
+
+    /// 弹层先铺伪模糊阴影（SOFT_SHADOW_LAYERS 层、均外扩），紧随的打底层满面积
+    /// —— 层序即契约：阴影在打底下，弹层才悬浮得住（SPEC-surface）。
+    #[test]
+    fn popup_paints_shadow_beneath_base() {
+        let mut dd = dropdown();
+        let mut texts = TextBatch::new();
+        dd.paint(control(), &mut RectBatch::new(), &mut texts);
+        let mut msgs = MsgQueue::new();
+        click_control(&mut dd, &mut msgs);
+        let popup = dd.popup_area().expect("点击后应展开");
+        let mut rects = RectBatch::new();
+        dd.paint_popup(popup, &mut rects, &mut texts);
+
+        let inst = rects.instance_rects();
+        let n = crate::render::SOFT_SHADOW_LAYERS as usize;
+        assert!(inst.len() > n, "阴影 + 打底 + 表面 + 行填充");
+        for r in &inst[..n] {
+            assert!(
+                r.size.width > popup.size.width,
+                "阴影层应外扩弹层: {r:?} vs {popup:?}"
+            );
+        }
+        assert_eq!(inst[n], popup.snap_to_pixels(), "打底层紧随阴影且满面积");
     }
 
     #[test]
