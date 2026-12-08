@@ -1161,6 +1161,29 @@ fn interaction_states_card(t: &LightTheme) -> impl Widget + 'static {
         )
 }
 
+/// 按钮 icon+文字：正常 / 禁用 / 加载 三态（图标参与布局，加载宽度不跳）。
+fn icon_text_button_card(t: &LightTheme) -> impl Widget + 'static {
+    let label = |text: &'static str| {
+        Text::new(text)
+            .font_size(t.font_size_body())
+            .color(t.on_accent())
+    };
+    Row::new()
+        .gap(t.spacing_sm())
+        .child(Button::themed(t, label("保存")).icon(IconKind::Save))
+        .child(Button::themed(t, label("分享")).icon(IconKind::Share))
+        .child(
+            Button::themed(t, label("保存"))
+                .icon(IconKind::Save)
+                .disabled(true),
+        )
+        .child(
+            Button::themed(t, label("保存"))
+                .icon(IconKind::Save)
+                .loading(true),
+        )
+}
+
 /// 基础页：按钮与文本。
 fn page_base(t: &LightTheme) -> impl Widget + 'static {
     page(
@@ -1174,6 +1197,11 @@ fn page_base(t: &LightTheme) -> impl Widget + 'static {
                 t,
                 "交互状态（禁用 / 加载）",
                 interaction_states_card(t),
+            ))
+            .child(card(
+                t,
+                "按钮 icon+文字（Button::icon）",
+                icon_text_button_card(t),
             ))
             .child(card(t, "按钮与计数", counter_row(t)))
             .child(card(
