@@ -25,7 +25,9 @@ pub(crate) use focus::cursor_at;
 pub use form::{Checkbox, CheckboxColors, Dropdown, IconInput, Switch, TextArea, TextInput};
 pub use layout::{Box, Center, Column, CrossAlign, DragArea, Padding, ReachArea, Row, Stack};
 pub use title_bar::{EmbedAlign, LogoKind, TitleBar, TitleBarStyle};
-pub use view::{ContextMenu, MenuItem, MultiPanel, Overlay, ScrollAxis, Scrollable, Tabs};
+pub use view::{
+    ContextMenu, EmptyState, MenuItem, MultiPanel, Overlay, ScrollAxis, Scrollable, Tabs,
+};
 
 use std::any::Any;
 
