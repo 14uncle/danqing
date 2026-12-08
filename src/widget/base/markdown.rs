@@ -18,7 +18,7 @@ use super::icon::MASK_SIZE;
 use crate::event::{CursorIcon, Event, MouseButton};
 use crate::markdown::{
     BlockKind, CODE_HEADER_H, CODE_TEXT_PAD_X, Metrics, RenderBlock, RenderDoc, TextStyle,
-    TokenClass, parse_markdown, render_markdown, render_markdown_capped,
+    TokenClass, parse_markdown, render_markdown_capped,
 };
 use crate::render::{RectBatch, TextBatch};
 use crate::text::selection::{self, TextSelection};
@@ -934,6 +934,7 @@ fn total_height(doc: &RenderDoc) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render_markdown;
 
     #[test]
     fn markdown_view_layout_and_paint_smoke() {

@@ -15,5 +15,5 @@ pub use html::markdown_to_html;
 pub use parse::{Align, Block, Document, Inline, ListItem, parse_markdown};
 pub use render::{
     BlockKind, CODE_HEADER_H, CODE_PAD_Y, CODE_TEXT_PAD_X, Metrics, RenderBlock, RenderDoc,
-    RenderLine, RenderSpan, TextStyle, render_markdown,
+    RenderLine, RenderSpan, TextStyle, render_markdown, render_markdown_capped,
 };
