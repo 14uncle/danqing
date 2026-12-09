@@ -1,15 +1,54 @@
 //! @author 十四叔
 //! @date 2026/09/06
 //!
-//! 应用内更新检查核心: 纯逻辑 (版本对比/24h TTL 缓存+换版作废/后台检查/每帧角标)
-//! 与 GitHub 轨运输 (`releases/latest` 查 tag)。整模块挂 `update` feature (默认关)。
-//! 产品经 [`UpdateSpec`] 注入 repo/user_agent/发布页/当前版本 —— 框架不替产品定身份。
-//! 只有 GitHub 轨; store/MSIX 轨与授权/IAP 是产品政策, 明确留在产品。
-//! 约定: 任何一步解析/读写/网络失败都按「无新版」静默处理, 不打扰用户。
+//! 应用内更新: 检查轨 (默认) + 自更新轨 (`self-update` feature)。
+//!
+//! - **检查轨** (`update` feature): 版本对比 / 24h TTL 缓存 + 换版作废 / GitHub
+//!   `releases/latest` 运输 / 每帧角标。产品经 [`UpdateSpec`] 注入身份。
+//! - **自更新轨** (`self-update` feature): feed v1 检查、下载与 SHA-256 校验、
+//!   zip 白名单校验/解压、备份 + 替换 + 回滚、helper 进程协议与重启。
+//!
+//! 安全边界 (自更新轨): feed 只允许提供版本 / 发布页 / 资产 URL + 大小 + 摘要。
+//! 默认轨道资产 URL 必须命中产品给定的仓库前缀; 显式测试覆盖才允许本地源;
+//! 摘要与 zip 白名单全部通过才允许触碰应用目录。任何解析/读写/网络失败都按
+//! 「无新版」或静态原因处理, 不打扰用户、不回显远端原文。
+//! store/MSIX 轨与授权/IAP 是产品政策, 明确留在产品。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[cfg(feature = "self-update")]
+mod apply;
+mod feed;
+#[cfg(feature = "self-update")]
+mod package;
+#[cfg(feature = "self-update")]
+mod transfer;
+
+#[cfg(feature = "self-update")]
+pub use apply::{
+    ApplyError, ApplyOutcome, ApplyResult, HELPER_FLAG, HELPER_WAIT, HelperArgs, apply_from_stage,
+    backup_dir, backup_files, collect_stage_files, is_helper_invocation, parse_helper_args,
+    probe_writable, read_result, relaunch, replace_files, restore_files, result_path, run_helper,
+    write_result,
+};
+pub use feed::{
+    FEED_SCHEMA, FeedAsset, FeedCache, FeedError, FeedHint, FeedSource, FeedSpec, FeedState,
+    MAX_ASSET_SIZE, UpdateFeed, check_feed, check_feed_cached, feed_action_text, feed_cache_path,
+    feed_hint, feed_load_cache, feed_load_cache_from, feed_save_cache_to, resolve_feed_source,
+};
+#[cfg(feature = "self-update")]
+pub use package::{
+    MAX_ENTRY_UNCOMPRESSED, MAX_RATIO, MAX_TOTAL_UNCOMPRESSED, PackageEntry, PackageError,
+    PackageLimits, PackagePlan, RATIO_MIN_SIZE, extract_package, inspect_package,
+    inspect_package_with_limits, unpack_to,
+};
+#[cfg(feature = "self-update")]
+pub use transfer::{
+    CONNECT_TIMEOUT_SECS, DownloadRequest, MAX_DOWNLOAD_SECS, MAX_REDIRECTS, TransferError,
+    download, sha256_file, verify_sha256,
+};
 
 /// 检查结果缓存新鲜度: 24 小时内不重复发起网络查询。
 pub const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
@@ -189,7 +228,7 @@ pub fn update_hint(current: &str, cache: Option<&CheckCache>) -> Option<UpdateHi
 }
 
 /// 当前 wall-clock 秒 (缓存新鲜度基准; 失败回退 0 视为过期)。
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -247,11 +286,14 @@ pub fn perform_action(spec: &UpdateSpec) {
 /// 安全权衡 (SPEC-update-badge D2): 系统证书库意味着信任系统管理员装进信任存储的
 /// 任何 CA (含 `CurrentUser\Root` 这类免提权可写的) —— 最坏代价是攻击者**伪造或
 /// 压制**「有新版」提示、并观察检查时机 (固定 UA, 无 PII); 而「前往下载」的 URL
-/// 是编译期常量, 改不动, 用户落点始终是真发布页。**这条边界靠「远端 JSON 永不作
-/// 定位符」成立** —— 见 [`fetch_update_status`] 的不变量注释, 加字段前先读它。
-fn agent_config() -> ureq::config::Config {
+/// 是编译期常量, 改不动, 用户落点始终是真发布页。**GitHub 检查轨靠「远端 JSON 永
+/// 不作定位符」成立** —— 见 [`fetch_update_status`] 的不变量注释, 加字段前先读它。
+/// 自更新 feed 轨是另一套边界 (有界定位符 + 摘要锚定, 见 [`crate::update::feed`])。
+/// `https_only` 同时锁死重定向降级: feed 轨的信任锚是 HTTPS 源, 不能被 302 降到明文。
+pub(crate) fn agent_config() -> ureq::config::Config {
     ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(FETCH_TIMEOUT_SECS)))
+        .https_only(true)
         .tls_config(
             ureq::tls::TlsConfig::builder()
                 .root_certs(ureq::tls::RootCerts::PlatformVerifier)
@@ -472,6 +514,10 @@ mod tests {
             ),
             "更新检查的根证书必须走系统证书库 (PlatformVerifier), 实际: {:?}",
             config.tls_config().root_certs()
+        );
+        assert!(
+            config.https_only(),
+            "更新检查/feed 轨必须拒绝 http 重定向降级"
         );
     }
 
