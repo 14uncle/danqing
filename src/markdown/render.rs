@@ -281,12 +281,19 @@ impl Ctx<'_> {
     }
 
     /// 链接登记：同 URL 复用 id（id = 表下标 + 1，0 保留给非链接）。
+    /// 链接 href → 1-based id（`0` = 链接表已满，按普通文字处理）。
+    ///
+    /// review Nit：旧实现在唯一链接 > `u16::MAX` 时把新链接统统映射到
+    /// `u16::MAX`——点开的是**别人的** URL。宁可不开链也不指错。
     fn intern_link(&mut self, href: &str) -> u16 {
         if let Some(i) = self.link_urls.iter().position(|u| u == href) {
             return (i + 1) as u16;
         }
+        if self.link_urls.len() >= u16::MAX as usize {
+            return 0;
+        }
         self.link_urls.push(href.to_string());
-        u16::try_from(self.link_urls.len()).unwrap_or(u16::MAX)
+        self.link_urls.len() as u16
     }
 
     /// 文本像素宽。

@@ -420,7 +420,9 @@ impl Scrollable {
     /// 导轨落在 [`Self::outline_reserve`] 让出的槽内：右侧顺序为「正文 |
     /// 导轨 22 | 滚动条」，与元宝的缩略导航同形制（2026-12-09 走查 2）。
     fn outline_rail(&self, area: Rect) -> Option<Rect> {
-        if !self.outline {
+        // 大纲只服务纵向滚动（让宽也只在 Vertical 布局里做）：横向/双向
+        // 容器挂 `.outline()` 时一律不画、不命中（review Optional）。
+        if !self.outline || self.axis != ScrollAxis::Vertical {
             return None;
         }
         if self.child.anchors().len() < 2 {
@@ -455,7 +457,12 @@ impl Scrollable {
     /// 大纲详情面板几何（展开态）：(面板矩形, 显示条目数)。
     /// 只在 `outline_open`（悬停导轨/面板）时给出。
     fn outline_geometry(&self, area: Rect) -> Option<(Rect, usize)> {
-        if !self.outline || !self.outline_open.get() {
+        if !self.outline || !self.outline_open.get() || self.axis != ScrollAxis::Vertical {
+            return None;
+        }
+        // 与导轨同一溢出口径：悬停期间内容缩到一屏内时，面板随之收起
+        //（不再等下一次鼠标移动；review Optional）。
+        if self.child_size.height <= self.viewport_size.height + 1.0 {
             return None;
         }
         let n = self.child.anchors().len();
@@ -949,9 +956,14 @@ impl Widget for Scrollable {
     }
 
     /// 导轨/大纲面板（可点）→ 手型光标。
+    ///
+    /// 面板内非条目处（内边距）也算面板本体：面板是不透明卡片，光标不该
+    /// 回落成底下正文的 I 型（review Nit）。
     fn cursor_icon(&self) -> Option<crate::CursorIcon> {
-        (self.outline_rail_hover.get() || self.outline_hover.get().is_some())
-            .then_some(crate::CursorIcon::Pointer)
+        (self.outline_rail_hover.get()
+            || self.outline_open.get()
+            || self.outline_hover.get().is_some())
+        .then_some(crate::CursorIcon::Pointer)
     }
 }
 
@@ -1745,6 +1757,43 @@ mod tests {
         assert!(
             one.outline_rail(Rect::from_xywh(0.0, 0.0, 400.0, 200.0))
                 .is_none()
+        );
+    }
+
+    /// review Optional：大纲只服务纵向滚动——横向/双向容器挂 `.outline()`
+    /// 不画导轨、也不出面板（让宽只在 Vertical 布局里做）。
+    #[test]
+    fn outline_ignores_non_vertical_axes() {
+        let area = Rect::from_xywh(0.0, 0.0, 400.0, 200.0);
+        let mut texts = TextBatch::new();
+        let mut both = Scrollable::new(AnchorProbe {
+            anchors: vec![("甲".into(), 0.0), ("乙".into(), 400.0)],
+            height: 1000.0,
+        })
+        .axis(ScrollAxis::Both)
+        .outline();
+        both.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
+        assert!(both.outline_rail(area).is_none(), "Both 轴不出导轨");
+        both.outline_open.set(true);
+        assert!(both.outline_geometry(area).is_none(), "Both 轴不出面板");
+    }
+
+    /// review Optional：悬停期间内容缩到一屏内 → 面板立即收起（不等下一次
+    /// 鼠标移动；与导轨同一溢出口径）。
+    #[test]
+    fn outline_panel_hides_when_content_fits() {
+        let area = Rect::from_xywh(0.0, 0.0, 400.0, 200.0);
+        let mut texts = TextBatch::new();
+        let mut fits = Scrollable::new(AnchorProbe {
+            anchors: vec![("甲".into(), 0.0), ("乙".into(), 40.0)],
+            height: 100.0,
+        })
+        .outline();
+        fits.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
+        fits.outline_open.set(true);
+        assert!(
+            fits.outline_geometry(area).is_none(),
+            "内容不溢出时面板不得显示"
         );
     }
 }
