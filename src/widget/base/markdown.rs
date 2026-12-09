@@ -95,6 +95,12 @@ pub struct Markdown {
     on_copy_code: Option<CopyCodeFactory>,
     /// 链接点击回调（None = 点击退化为选区起点，不开链）。
     on_open_link: Option<OpenLinkFactory>,
+    /// 待开链候选：按下时的 (指针位置, URL)。
+    ///
+    /// 2026-12-09 review R1：开链改在**抬起**判定——按下即开链会抢掉
+    /// 「从链接起点拖选」并让双击链接开两次浏览器；指针一旦移动超过
+    /// [`LINK_CLICK_SLOP`]（进入拖选）即作废。
+    link_press: Option<(Point, String)>,
 }
 
 impl Markdown {
@@ -131,6 +137,7 @@ impl Markdown {
             area: Cell::new(Rect::default()),
             on_copy_code: None,
             on_open_link: None,
+            link_press: None,
         }
     }
 
@@ -747,17 +754,10 @@ impl Widget for Markdown {
                         }
                     }
                 }
-                // 链接点击开链（2026-12-08 报修 4 二段）：命中链接即产出
-                // URL 消息，不再落成选区起点。
-                if self.on_open_link.is_some()
-                    && let Some(url) = self.link_at(area, pos)
-                {
-                    let url = url.to_string();
-                    if let Some(f) = &self.on_open_link {
-                        msgs.push(f(url));
-                    }
-                    return EventResult::Consumed;
-                }
+                // 链接开链候选（报修 4；2026-12-09 review R1）：按下只记候选，
+                // **抬起且未移动**才开链——按下即开链会抢掉「从链接起点拖选」
+                // （浏览器当场被拉起，选不了），双击链接也会开两次。
+                self.link_press = self.link_at(area, pos).map(|url| (pos, url.to_string()));
                 // 双击选词（2026-12-07 条 18）：300ms / 4px 内二次按下按分词取段。
                 // 只对**真实文字**生效（2026-12-08 条 8：空白/行间隙双击不选词）。
                 let double = self.last_press.is_some_and(|(at, p)| {
@@ -768,6 +768,9 @@ impl Widget for Markdown {
                 self.last_press = Some((std::time::Instant::now(), pos));
                 let hit = self.hit_test(area, pos);
                 if double {
+                    // 双击 = 选词语义：本次抬起不当作链接点击（否则双击
+                    // 链接会开两次浏览器）。
+                    self.link_press = None;
                     if let Some((row, col)) = hit {
                         let line = self
                             .rows
@@ -798,6 +801,13 @@ impl Widget for Markdown {
             }
             Event::CursorMoved(position) => {
                 self.hover_pos.set(Some(*position));
+                // 拖选一旦开始（位移超出点击容差），链接点击候选作废。
+                if let Some((p0, _)) = &self.link_press
+                    && ((position.x - p0.x).abs() > LINK_CLICK_SLOP
+                        || (position.y - p0.y).abs() > LINK_CLICK_SLOP)
+                {
+                    self.link_press = None;
+                }
                 // 指针形状（条 8）：落在可选文字上才转 I 型；落在链接上
                 // 转手型（报修 4，优先级高于 I 型）。
                 self.hover_text
@@ -817,14 +827,32 @@ impl Widget for Markdown {
             Event::MouseInput {
                 button: MouseButton::Left,
                 pressed: false,
-                ..
-            } if self.dragging => {
+                position,
+            } => {
+                let was_dragging = self.dragging;
                 self.dragging = false;
                 // 点按未拖 = 空选区，丢弃。
                 if self.selection.is_some_and(|s| s.is_empty()) {
                     self.selection = None;
                 }
-                EventResult::Consumed
+                // 链接点击（2026-12-09 review R1）：抬起仍在按下点容差内
+                // （未进入拖选）才开链。位移判定在 CursorMoved 里已作废
+                // 候选，这里再按抬起点复核一次（防无 CursorMoved 的跳点）。
+                let opened = if let Some((p0, url)) = self.link_press.take()
+                    && (position.x - p0.x).abs() <= LINK_CLICK_SLOP
+                    && (position.y - p0.y).abs() <= LINK_CLICK_SLOP
+                    && let Some(f) = &self.on_open_link
+                {
+                    msgs.push(f(url));
+                    true
+                } else {
+                    false
+                };
+                if opened || was_dragging {
+                    EventResult::Consumed
+                } else {
+                    EventResult::Ignored
+                }
             }
             Event::Copy => {
                 // Ctrl+C（2026-12-07 条 18）：有选区即消费（窗口层经
@@ -843,6 +871,7 @@ impl Widget for Markdown {
                 self.hover_text.set(false);
                 self.hover_link.set(false);
                 self.dragging = false;
+                self.link_press = None;
                 EventResult::Ignored
             }
             _ => EventResult::Ignored,
@@ -852,6 +881,9 @@ impl Widget for Markdown {
 
 /// 行内链接命中段：`(起点字节, 终点字节, 链接 id)`。
 type LinkRanges = Vec<(usize, usize, u16)>;
+
+/// 链接点击容差（px）：按下到抬起（或拖动）位移超过它视为拖选，不开链。
+const LINK_CLICK_SLOP: f32 = 4.0;
 
 /// 行模型：与 `paint` 同一走法摊平（跳过无行块），记录每行顶部、行高、
 /// 文本左缘与**逐字符** x 起点/宽（命中与选区精确到字符）。
@@ -1424,8 +1456,8 @@ mod tests {
         );
     }
 
-    /// 报修 4：点击链接产出 open-url 消息（href 从排版期贯通到点击）；
-    /// 只给回调不开链接时，点链接不得落成光标/选区。
+    /// 报修 4 / review R1：点击链接在**抬起**产出 open-url 消息（href 从排版
+    /// 期贯通到点击）；按下不得开链（否则抢掉从链接起点的拖选）。
     #[test]
     fn click_link_emits_open_url() {
         #[derive(Debug, PartialEq)]
@@ -1444,17 +1476,33 @@ mod tests {
             )
         };
         let link_x = x0 + starts[0] + widths[0] * 0.5;
+        let p = Point::new(link_x, y);
         let mut msgs = MsgQueue::new();
-        let result = md.event(
+        let pressed = md.event(
             &Event::MouseInput {
                 button: MouseButton::Left,
                 pressed: true,
-                position: Point::new(link_x, y),
+                position: p,
             },
             area,
             &mut msgs,
         );
-        assert_eq!(result, EventResult::Consumed, "点链接必须消费事件");
+        assert_eq!(pressed, EventResult::Consumed, "按下链接必须消费事件");
+        assert!(
+            !msgs.iter().any(|m| m.downcast_ref::<Open>().is_some()),
+            "按下不得开链（拖选要先于开链）"
+        );
+        // 同点抬起：开链。
+        let released = md.event(
+            &Event::MouseInput {
+                button: MouseButton::Left,
+                pressed: false,
+                position: p,
+            },
+            area,
+            &mut msgs,
+        );
+        assert_eq!(released, EventResult::Consumed, "抬起链接必须消费事件");
         let url = msgs
             .iter()
             .find_map(|m| m.downcast_ref::<Open>().map(|o| o.0.clone()));
@@ -1464,6 +1512,57 @@ mod tests {
             "URL 应原样产出"
         );
         assert!(md.selected_text().is_none(), "点链接不得把按下点落成选区");
+    }
+
+    /// review R1：从链接起点按下后拖动 → 进入选区、不开链（浏览器不会被
+    /// 提前拉起）。旧实现按下即发 URL，此测须红。
+    #[test]
+    fn dragging_from_a_link_selects_instead_of_opening() {
+        #[derive(Debug, PartialEq)]
+        struct Open(String);
+        let mut md = Markdown::new("[链](https://example.com) 后文").on_open_link(Open);
+        let mut texts = TextBatch::new();
+        let size = md.layout(Constraints::loose(Size::new(400.0, 200.0)), &mut texts);
+        let area = Rect::from_xywh(0.0, 0.0, size.width, size.height);
+        let (x0, y, starts, widths) = {
+            let row = &md.rows[0];
+            (
+                row.x0,
+                row.top + row.height * 0.5,
+                row.starts.clone(),
+                row.widths.clone(),
+            )
+        };
+        let link_x = x0 + starts[0] + widths[0] * 0.5;
+        // 拖到行尾最后一个字符（「文」）上。
+        let end_x = x0
+            + starts.last().copied().unwrap_or(0.0)
+            + widths.last().copied().unwrap_or(0.0) * 0.5;
+        let mut msgs = MsgQueue::new();
+        md.event(
+            &Event::MouseInput {
+                button: MouseButton::Left,
+                pressed: true,
+                position: Point::new(link_x, y),
+            },
+            area,
+            &mut msgs,
+        );
+        md.event(&Event::CursorMoved(Point::new(end_x, y)), area, &mut msgs);
+        md.event(
+            &Event::MouseInput {
+                button: MouseButton::Left,
+                pressed: false,
+                position: Point::new(end_x, y),
+            },
+            area,
+            &mut msgs,
+        );
+        assert!(
+            !msgs.iter().any(|m| m.downcast_ref::<Open>().is_some()),
+            "拖选不得开链"
+        );
+        assert!(md.selected_text().is_some(), "从链接起点拖选应正常产生选区");
     }
 
     /// 报修 2：表格按组件可用宽铺满，正文仍按 `prose_width` 收窄。
