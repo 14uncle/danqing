@@ -1900,7 +1900,7 @@ fn segmented_card(t: &LightTheme) -> impl Widget + 'static {
                 .segment("周")
                 .segment("月")
                 .active(0)
-                .on_change(|i| Msg::SegChanged(i)),
+                .on_change(Msg::SegChanged),
         )
         .child(echo)
         .child(

@@ -22,8 +22,9 @@ pub struct TextStyle {
     pub italic: bool,
     /// 等宽。
     pub mono: bool,
-    /// 链接（调用方着色用）。
-    pub link: bool,
+    /// 链接 id（0 = 非链接；n = [`RenderDoc::link_urls`] 第 n-1 条，2026-12-08
+    /// 报修 4 二段：点击链接要开对 URL，href 必须从排版期贯通到命中）。
+    pub link_id: u16,
     /// 代码 token 类别（代码块着色；普通文本恒 [`TokenClass::Plain`]）。
     pub class: TokenClass,
 }
@@ -35,9 +36,14 @@ impl TextStyle {
         bold: false,
         italic: false,
         mono: false,
-        link: false,
+        link_id: 0,
         class: TokenClass::Plain,
     };
+
+    /// 是否链接样式。
+    pub fn is_link(&self) -> bool {
+        self.link_id != 0
+    }
 }
 
 /// 块语义（背景/装饰绘制用）。
@@ -68,11 +74,13 @@ pub struct Metrics {
     pub line_height: f32,
 }
 
-/// 排版产物：一份文档的块序列 + 样式表。
+/// 排版产物：一份文档的块序列 + 样式表 + 链接表。
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderDoc {
     /// 样式表（span 的 `style` 为下标）。
     pub styles: Vec<TextStyle>,
+    /// 链接 URL 表（[`TextStyle::link_id`] 减一即本表下标；按出现次序登记）。
+    pub link_urls: Vec<String>,
     /// 块序列。
     pub blocks: Vec<RenderBlock>,
 }
@@ -231,6 +239,7 @@ pub fn render_markdown_capped(
 ) -> RenderDoc {
     let mut ctx = Ctx {
         styles: Vec::new(),
+        link_urls: Vec::new(),
         measure,
     };
     let mut blocks = Vec::new();
@@ -248,13 +257,16 @@ pub fn render_markdown_capped(
     );
     RenderDoc {
         styles: ctx.styles,
+        link_urls: ctx.link_urls,
         blocks,
     }
 }
 
-/// 排版上下文：样式表 interning + 测量回调。
+/// 排版上下文：样式表 interning + 链接表 + 测量回调。
 struct Ctx<'a> {
     styles: Vec<TextStyle>,
+    /// 链接 URL 表（与 `RenderDoc::link_urls` 同源）。
+    link_urls: Vec<String>,
     measure: &'a mut dyn FnMut(char, TextStyle) -> f32,
 }
 
@@ -266,6 +278,15 @@ impl Ctx<'_> {
         }
         self.styles.push(style);
         self.styles.len() - 1
+    }
+
+    /// 链接登记：同 URL 复用 id（id = 表下标 + 1，0 保留给非链接）。
+    fn intern_link(&mut self, href: &str) -> u16 {
+        if let Some(i) = self.link_urls.iter().position(|u| u == href) {
+            return (i + 1) as u16;
+        }
+        self.link_urls.push(href.to_string());
+        u16::try_from(self.link_urls.len()).unwrap_or(u16::MAX)
     }
 
     /// 文本像素宽。
@@ -304,7 +325,7 @@ fn render_blocks(
                     bold: true,
                     italic: false,
                     mono: false,
-                    link: false,
+                    link_id: 0,
                     class: TokenClass::Plain,
                 };
                 let idx = ctx.style(base);
@@ -756,8 +777,10 @@ fn flatten(
                 let idx = ctx.style(s);
                 out.push((idx, t.clone()));
             }
-            Inline::Link { label, href: _ } => {
-                let s = TextStyle { link: true, ..base };
+            Inline::Link { label, href } => {
+                // href 进链接表：命中点击要开对 URL（2026-12-08 报修 4 二段）。
+                let link_id = ctx.intern_link(href);
+                let s = TextStyle { link_id, ..base };
                 let idx = ctx.style(s);
                 flatten(label, s, idx, ctx, out);
             }

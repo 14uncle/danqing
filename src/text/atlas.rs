@@ -448,10 +448,10 @@ mod tests {
         let data = vec![255u8; 10 * 10];
         let info = atlas.get_or_insert_mask(1, 10, 10, 10, &data).unwrap();
         let (min_x, min_y, max_x, max_y) = atlas.take_dirty().expect("掩码插入必须有脏区");
-        assert!(min_x <= info.uv_min.0 - 1);
-        assert!(min_y <= info.uv_min.1 - 1);
-        assert!(max_x >= info.uv_max.0 + 1);
-        assert!(max_y >= info.uv_max.1 + 1);
+        assert!(min_x < info.uv_min.0);
+        assert!(min_y < info.uv_min.1);
+        assert!(max_x > info.uv_max.0);
+        assert!(max_y > info.uv_max.1);
     }
 
     #[test]

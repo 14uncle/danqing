@@ -29,6 +29,11 @@ pub enum ScrollAxis {
 /// 用有限大值代替 `f32::INFINITY`,避免 Flow 等布局算法在分配 Fill 权重时溢出。
 const MAX_CONTENT_SIZE: f32 = 1_000_000.0;
 
+/// 大纲导轨宽（右缘短横手柄所在列，2026-12-09 走查 2）。
+const OUTLINE_RAIL_W: f32 = 22.0;
+/// 导轨与正文 / 滚动条之间的间距。
+const OUTLINE_RAIL_GAP: f32 = 6.0;
+
 /// 可见性区间绑定闭包: 每帧从应用状态读取 (revision, top, height)。
 ///
 /// 语义见 [`Scrollable::bind_visible`]。
@@ -52,6 +57,7 @@ struct ScrollableColors {
     track_color: Color,
     thumb_color: Color,
     outline_bg: Color,
+    outline_border: Color,
     outline_hover_bg: Color,
     outline_text: Color,
     outline_accent: Color,
@@ -63,7 +69,11 @@ impl ScrollableColors {
         Self {
             track_color: theme.divider(),
             thumb_color: theme.text_secondary(),
-            outline_bg: theme.surface(),
+            // 大纲面板是**浮在正文之上**的卡：底色必须不透明。`surface` 是玻璃色
+            // （alpha 0.72），直接画会让底下正文透出来——2026-12-09 走查 3 实录
+            // 「面板穿透了，和底下文本重叠」。先按页面底色合成到 alpha 1。
+            outline_bg: crate::theme::composite_over(theme.surface(), theme.background()),
+            outline_border: theme.border(),
             outline_hover_bg: theme.surface_variant(),
             outline_text: theme.text_secondary(),
             outline_accent: theme.accent(),
@@ -115,14 +125,17 @@ pub struct Scrollable {
     drag_grab: f32,
     /// 右侧大纲开关（条 9，产品侧 `.outline()` 打开）。
     outline: bool,
-    /// 本帧是否已为大纲让出右侧宽度（layout 回填；短内容/内容变化帧为 false）。
-    outline_reserved: bool,
+    /// 导轨（收起态）悬停：hover 右缘短横手柄即浮出详情面板（2026-12-08 报修 5）。
+    outline_rail_hover: Cell<bool>,
+    /// 面板展开态（指针在导轨或面板内）。
+    outline_open: Cell<bool>,
     /// 大纲条目字号。
     outline_px: u16,
     /// 大纲面板圆角。
     outline_radius: f32,
-    /// 大纲面板底色 / 悬停条底色 / 文字色 / 当前条目强调色。
+    /// 大纲面板底色（不透明）/ 描边 / 悬停条底色 / 文字色 / 当前条目强调色。
     outline_bg: Color,
+    outline_border: Color,
     outline_hover_bg: Color,
     outline_text: Color,
     outline_accent: Color,
@@ -163,10 +176,12 @@ impl Scrollable {
             drag_vertical: true,
             drag_grab: 0.0,
             outline: false,
-            outline_reserved: false,
+            outline_rail_hover: Cell::new(false),
+            outline_open: Cell::new(false),
             outline_px: theme.font_size_small(),
             outline_radius: theme.radius_md(),
             outline_bg: colors.outline_bg,
+            outline_border: colors.outline_border,
             outline_hover_bg: colors.outline_hover_bg,
             outline_text: colors.outline_text,
             outline_accent: colors.outline_accent,
@@ -209,11 +224,13 @@ impl Scrollable {
         self
     }
 
-    /// 开启右侧大纲导航（2026-12-08 条 9）。
+    /// 开启右侧大纲导航（2026-12-08 条 9；2026-12-09 走查 2 改「导轨占宽」）。
     ///
     /// 子组件经 [`Widget::anchors`] 给出条目（如 Markdown 标题）；内容有
-    /// ≥2 个锚点且超出视口时，右缘浮动绘制条目列表：常态次级色、悬停与
-    /// 当前条目 accent 高亮，点击滚动定位。特性落在框架，产品只开关本方法。
+    /// ≥2 个锚点且超出视口时，右缘常驻一列**短横导轨**——开启大纲即从正文
+    /// 宽度里让出导轨槽（导轨不浮在正文上，参考元宝的缩略导航）；悬停导轨
+    /// 浮出不透明详情面板：常态次级色、悬停与当前条目 accent 高亮，点击条目
+    /// 滚动定位。特性落在框架，产品只开关本方法。
     pub fn outline(mut self) -> Self {
         self.outline = true;
         self
@@ -397,12 +414,48 @@ impl Scrollable {
         ))
     }
 
-    /// 大纲面板几何：(面板矩形, 显示条目数)。未开启 / 锚点不足 / 内容
-    /// 未超视口 / 视口过窄 → None。
+    /// 右缘导轨几何（短横手柄的悬浮区）。未开启 / 锚点不足 / 内容未超视口 /
+    /// 视口过窄 → None。
+    ///
+    /// 导轨落在 [`Self::outline_reserve`] 让出的槽内：右侧顺序为「正文 |
+    /// 导轨 22 | 滚动条」，与元宝的缩略导航同形制（2026-12-09 走查 2）。
+    fn outline_rail(&self, area: Rect) -> Option<Rect> {
+        if !self.outline {
+            return None;
+        }
+        if self.child.anchors().len() < 2 {
+            return None;
+        }
+        if self.child_size.height <= self.viewport_size.height + 1.0 {
+            return None;
+        }
+        if area.size.width < 200.0 {
+            return None;
+        }
+        let w = OUTLINE_RAIL_W;
+        let h = 88.0;
+        Some(Rect::from_xywh(
+            area.origin.x + area.size.width - self.track_width - OUTLINE_RAIL_GAP - w,
+            area.origin.y + (area.size.height - h) * 0.5,
+            w,
+            h,
+        ))
+    }
+
+    /// 大纲让出的右侧槽宽（导轨 + 两侧间距）。开启大纲即生效——布局不随
+    /// 锚点/溢出的出现消失而抖动。
+    fn outline_reserve(&self) -> f32 {
+        if self.outline {
+            OUTLINE_RAIL_W + OUTLINE_RAIL_GAP * 2.0
+        } else {
+            0.0
+        }
+    }
+
+    /// 大纲详情面板几何（展开态）：(面板矩形, 显示条目数)。
+    /// 只在 `outline_open`（悬停导轨/面板）时给出。
     fn outline_geometry(&self, area: Rect) -> Option<(Rect, usize)> {
-        // 只在 layout 已让出右侧宽度的帧出面板（review D1）：短内容不缩宽，
-        // 内容变化帧不出面板——面板与正文永不重叠。
-        if !self.outline || !self.outline_reserved {
+        if !self.outline || !self.outline_open.get() {
             return None;
         }
         let n = self.child.anchors().len();
@@ -484,6 +537,18 @@ impl Scrollable {
             }
             return Some(EventResult::Consumed);
         }
+        // 面板内非条目处按压：同样吞掉——否则会穿到面板底下的正文触发
+        // 文本拖选（2026-12-09 走查 3 的「穿透」不只视觉）。
+        if self
+            .outline_geometry(area)
+            .is_some_and(|(rect, _)| rect.contains(p))
+        {
+            return Some(EventResult::Consumed);
+        }
+        // 导轨按压：不让点击穿到正文触发拖选；面板已因悬停展开。
+        if self.outline_rail(area).is_some_and(|r| r.contains(p)) {
+            return Some(EventResult::Consumed);
+        }
         None
     }
 
@@ -518,13 +583,49 @@ impl Scrollable {
         self.follow_pinned = self.scroll_offset.y >= self.max_offset().y - 0.5;
     }
 
+    /// 导轨（收起态）绘制：右缘一列短横手柄；悬停/展开时转 accent 色。
+    fn draw_outline_rail(&self, area: Rect, rects: &mut RectBatch) {
+        let Some(rail) = self.outline_rail(area) else {
+            return;
+        };
+        let active = self.outline_open.get() || self.outline_rail_hover.get();
+        let color = if active {
+            self.outline_accent
+        } else {
+            self.outline_text
+        };
+        // 四根短横（10×2 圆角），竖向等距排布在导轨区中部。
+        let dash_w = 10.0;
+        let dash_h = 2.0;
+        let gap = 6.0;
+        let total = dash_h * 4.0 + gap * 3.0;
+        let x = rail.origin.x + (rail.size.width - dash_w) * 0.5;
+        let y0 = rail.origin.y + (rail.size.height - total) * 0.5;
+        for i in 0..4 {
+            rects.push_rect(
+                Rect::from_xywh(x, y0 + i as f32 * (dash_h + gap), dash_w, dash_h),
+                color,
+                1.0,
+            );
+        }
+    }
+
     /// 大纲面板绘制（覆盖在内容与滚动条之上，右侧浮动）。
     fn draw_outline(&self, area: Rect, rects: &mut RectBatch, texts: &mut TextBatch) {
+        // 导轨常驻；面板只在展开态覆盖绘制。
+        self.draw_outline_rail(area, rects);
         let Some((panel, rows)) = self.outline_geometry(area) else {
             return;
         };
         let anchors = self.child.anchors();
+        // 面板开**新渲染层**（2026-12-09 第二次走查「文本还是重叠」的根因）：
+        // 同层里文本批恒在矩形批之后绘制——面板底矩形挡不住正文本帧的文本，
+        // 正文会透到面板之上。只有跨层（矩形→文本整层叠放）才盖得住。
+        rects.push_layer();
+        texts.push_layer();
+        // 不透明底 + 细描边：面板是浮卡，底下正文不得透出。
         rects.push_rect(panel, self.outline_bg, self.outline_radius);
+        rects.push_rounded_border(panel, self.outline_border, self.outline_radius, 1.0);
         texts.push_clip(panel);
         let row_h = self.outline_row_h();
         let hover = self.outline_hover.get();
@@ -655,6 +756,7 @@ impl Widget for Scrollable {
             self.track_color = c.track_color;
             self.thumb_color = c.thumb_color;
             self.outline_bg = c.outline_bg;
+            self.outline_border = c.outline_border;
             self.outline_hover_bg = c.outline_hover_bg;
             self.outline_text = c.outline_text;
             self.outline_accent = c.outline_accent;
@@ -685,25 +787,14 @@ impl Widget for Scrollable {
 
     fn layout(&mut self, constraints: Constraints, texts: &mut TextBatch) -> Size {
         self.viewport_size = constraints.max();
-        // 大纲缩宽（review D1）：只在「内容确实超视口（上一帧高度）且有
-        // 锚点」时让出面板宽——短文档不得被永久压窄；内容变化帧 anchors
-        // 为空 → 本题全宽，面板也不画（避免面板盖正文一帧）。
-        let mut shrink = self.outline
-            && self.axis == ScrollAxis::Vertical
-            && self.child.anchors().len() >= 2
-            && self.child_size.height > self.viewport_size.height + 1.0;
-        let mut content_w = self.viewport_size.width;
-        if shrink {
-            let panel_w = (self.viewport_size.width * 0.30).clamp(150.0, 260.0);
-            if self.viewport_size.width >= panel_w + 160.0 {
-                content_w = (self.viewport_size.width - panel_w - self.track_width - 14.0).max(1.0);
-            } else {
-                shrink = false;
-            }
-        }
+        // 2026-12-09 走查 2：大纲导轨**占宽**——开启大纲时正文宽度让出右缘
+        // 导轨槽（导轨不再浮在正文上）。其余页/无大纲容器不受影响。
         self.child_size = self.child.layout(
             match self.axis {
-                ScrollAxis::Vertical => Constraints::loose(Size::new(content_w, MAX_CONTENT_SIZE)),
+                ScrollAxis::Vertical => {
+                    let content_w = (self.viewport_size.width - self.outline_reserve()).max(1.0);
+                    Constraints::loose(Size::new(content_w, MAX_CONTENT_SIZE))
+                }
                 ScrollAxis::Horizontal => {
                     Constraints::loose(Size::new(MAX_CONTENT_SIZE, self.viewport_size.height))
                 }
@@ -715,15 +806,6 @@ impl Widget for Scrollable {
             },
             texts,
         );
-        // 内容缩到一屏内：撤销本帧缩宽，恢复全宽（否则会留一条无面板的窄列）。
-        if shrink && self.child_size.height <= self.viewport_size.height + 1.0 {
-            self.child_size = self.child.layout(
-                Constraints::loose(Size::new(self.viewport_size.width, MAX_CONTENT_SIZE)),
-                texts,
-            );
-            shrink = false;
-        }
-        self.outline_reserved = shrink && self.child_size.height > self.viewport_size.height + 1.0;
         // 跟随底部：内容高度已定, 此刻吸附才是真正的最底部 (sync 时尺寸还旧)。
         // 只有钉着才吸——用户上滚后新内容到达不得拽回（2026-12-07 条 16）。
         if self.follow_pending {
@@ -777,6 +859,14 @@ impl Widget for Scrollable {
                 // 否则从视口内移到视口外（如消息区 → 输入框）子件的 hover
                 // 永不解除，编辑钮/图标钮常亮（2026-12-08 review）。
                 self.scrollbar_hover.set(self.scrollbar_hit(area, *p));
+                // 报修 5：悬停右缘导轨/面板 → 展开；离开两者 → 收起。
+                let rail_hit = self.outline_rail(area).is_some_and(|r| r.contains(*p));
+                let panel_hit = self
+                    .outline_geometry(area)
+                    .is_some_and(|(r, _)| r.contains(*p));
+                self.outline_rail_hover.set(rail_hit);
+                // 面板几何只在展开态有效，因此 panel_hit 隐含「原本已展开」。
+                self.outline_open.set(rail_hit || panel_hit);
                 self.outline_hover.set(self.outline_entry_at(area, *p));
                 // 拖动滑块（条 4）：拖动中指针事件优先，不再下传给子件
                 //（否则会误启动文本拖选）。指针移出视口（留 24px 余量）即
@@ -801,6 +891,8 @@ impl Widget for Scrollable {
             Event::CursorLeft => {
                 self.scrollbar_hover.set(false);
                 self.outline_hover.set(None);
+                self.outline_rail_hover.set(false);
+                self.outline_open.set(false);
                 self.dragging_thumb = false;
                 self.child.event(event, child_area, msgs);
                 return EventResult::Ignored;
@@ -854,6 +946,12 @@ impl Widget for Scrollable {
 
     fn hit_area(&self) -> Option<Rect> {
         Some(self.area.get())
+    }
+
+    /// 导轨/大纲面板（可点）→ 手型光标。
+    fn cursor_icon(&self) -> Option<crate::CursorIcon> {
+        (self.outline_rail_hover.get() || self.outline_hover.get().is_some())
+            .then_some(crate::CursorIcon::Pointer)
     }
 }
 
@@ -1392,7 +1490,7 @@ mod tests {
         );
     }
 
-    /// 2026-12-08 条 9：大纲面板绘制并可点击定位到锚点。
+    /// 2026-12-08 条 9 / 报修 5：悬停导轨浮出面板，点击条目定位到锚点。
     #[test]
     fn outline_click_scrolls_to_anchor() {
         let mut scroll = Scrollable::new(AnchorProbe {
@@ -1406,14 +1504,19 @@ mod tests {
         .outline();
         let area = Rect::from_xywh(0.0, 0.0, 400.0, 200.0);
         let mut texts = TextBatch::new();
-        // 首帧不知溢出（全宽不出面板），次帧才缩宽并出面板。
         scroll.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
-        scroll.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
-        let (panel, rows) = scroll.outline_geometry(area).expect("应有大纲面板");
+        let mut msgs = MsgQueue::new();
+        // 悬停导轨 → 面板展开。
+        let rail = scroll.outline_rail(area).expect("溢出内容应有导轨");
+        scroll.event(
+            &Event::CursorMoved(Point::new(rail.origin.x + 4.0, rail.origin.y + 4.0)),
+            area,
+            &mut msgs,
+        );
+        let (panel, rows) = scroll.outline_geometry(area).expect("悬停导轨后应有面板");
         assert_eq!(rows, 3);
         let row_h = scroll.outline_row_h();
         let p = Point::new(panel.origin.x + 20.0, panel.origin.y + 10.0 + row_h * 2.5);
-        let mut msgs = MsgQueue::new();
         assert_eq!(
             scroll.event(
                 &Event::MouseInput {
@@ -1430,6 +1533,12 @@ mod tests {
             (scroll.scroll_offset.y - 800.0).abs() < 1.0,
             "点击第三条应滚到锚点 y=800（实际 {}）",
             scroll.scroll_offset.y
+        );
+        // 指针离开导轨与面板 → 收起。
+        scroll.event(&Event::CursorMoved(Point::new(10.0, 10.0)), area, &mut msgs);
+        assert!(
+            scroll.outline_geometry(area).is_none(),
+            "离开导轨/面板后面板应收起"
         );
     }
 
@@ -1467,38 +1576,132 @@ mod tests {
         }
     }
 
-    /// review D1：短内容即使有锚点也不得缩宽（否则右侧空白且无面板）；
-    /// 长内容首帧全宽、次帧缩宽并出面板。
+    /// 2026-12-09 走查 2：大纲导轨**占宽**——开启大纲后正文宽度让出右缘导轨槽
+    /// （导轨不浮在正文上，参考元宝缩略导航）；导轨落在让出的槽内。未开大纲
+    /// 的容器不受影响，正文仍全宽。
     #[test]
-    fn outline_reserves_width_only_when_content_overflows() {
+    fn outline_reserves_rail_gutter() {
         let area = Rect::from_xywh(0.0, 0.0, 400.0, 200.0);
         let mut texts = TextBatch::new();
-        // 短内容：高度不足一屏。
-        let short_seen = Rc::new(RefCell::new(0.0));
-        let mut short = Scrollable::new(WidthProbe {
-            anchors: vec![("甲".into(), 0.0), ("乙".into(), 40.0)],
-            height: 100.0,
-            seen: Rc::clone(&short_seen),
-        })
-        .outline();
-        short.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
-        assert_eq!(*short_seen.borrow(), 400.0, "短内容不得缩宽");
-        assert!(short.outline_geometry(area).is_none(), "短内容不出面板");
-
-        // 长内容：首帧全宽，次帧缩宽。
-        let long_seen = Rc::new(RefCell::new(0.0));
-        let mut long = Scrollable::new(WidthProbe {
+        let seen = Rc::new(RefCell::new(0.0));
+        let mut scroll = Scrollable::new(WidthProbe {
             anchors: vec![("甲".into(), 0.0), ("乙".into(), 400.0)],
             height: 1000.0,
-            seen: Rc::clone(&long_seen),
+            seen: Rc::clone(&seen),
         })
         .outline();
-        long.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
-        assert_eq!(*long_seen.borrow(), 400.0, "首帧全宽（尚未知溢出）");
-        assert!(long.outline_geometry(area).is_none(), "首帧不出面板");
-        long.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
-        assert!(*long_seen.borrow() < 400.0, "溢出后应让出面板宽");
-        assert!(long.outline_geometry(area).is_some(), "溢出后出面板");
+        scroll.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
+        let reserve = OUTLINE_RAIL_W + OUTLINE_RAIL_GAP * 2.0;
+        assert_eq!(*seen.borrow(), 400.0 - reserve, "正文宽度应让出导轨槽");
+        let rail = scroll.outline_rail(area).expect("溢出内容应有导轨");
+        assert!(
+            rail.origin.x >= area.origin.x + 400.0 - reserve,
+            "导轨必须落在让出的槽内（rail.x={}）",
+            rail.origin.x
+        );
+        // 面板仍只在悬停后出现。
+        assert!(scroll.outline_geometry(area).is_none(), "收起态不出面板");
+
+        // 未开大纲：正文全宽、无导轨槽。
+        let plain_seen = Rc::new(RefCell::new(0.0));
+        let mut plain = Scrollable::new(WidthProbe {
+            anchors: vec![("甲".into(), 0.0), ("乙".into(), 400.0)],
+            height: 1000.0,
+            seen: Rc::clone(&plain_seen),
+        });
+        plain.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
+        assert_eq!(*plain_seen.borrow(), 400.0, "未开大纲的容器正文全宽");
+        assert!(plain.outline_rail(area).is_none(), "未开大纲不出导轨");
+    }
+
+    /// 2026-12-09 走查 3：大纲面板底色必须不透明——`surface` 是玻璃色，
+    /// 直接画会让底下正文透出来（「面板穿透了，和底下文本重叠」）。
+    #[test]
+    fn outline_panel_background_is_opaque() {
+        let mut scroll = Scrollable::new(AnchorProbe {
+            anchors: vec![("甲".into(), 0.0), ("乙".into(), 400.0)],
+            height: 1000.0,
+        })
+        .outline();
+        let mut texts = TextBatch::new();
+        scroll.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
+        assert!(
+            (scroll.outline_bg.a - 1.0).abs() < f32::EPSILON,
+            "面板底色 alpha 必须为 1（实际 {}）",
+            scroll.outline_bg.a
+        );
+    }
+
+    /// 2026-12-09 走查 3：面板内非条目处的按压也要被滚动容器吞掉，不得穿到
+    /// 面板底下的正文触发文本拖选。
+    #[test]
+    fn outline_panel_swallows_clicks_off_rows() {
+        let area = Rect::from_xywh(0.0, 0.0, 400.0, 200.0);
+        let mut scroll = Scrollable::new(AnchorProbe {
+            anchors: vec![("甲".into(), 0.0), ("乙".into(), 400.0)],
+            height: 1000.0,
+        })
+        .outline();
+        let mut texts = TextBatch::new();
+        scroll.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
+        let rail = scroll.outline_rail(area).expect("溢出内容应有导轨");
+        let mut msgs = MsgQueue::new();
+        scroll.event(
+            &Event::CursorMoved(Point::new(rail.origin.x + 4.0, rail.origin.y + 4.0)),
+            area,
+            &mut msgs,
+        );
+        let (panel, _rows) = scroll.outline_geometry(area).expect("悬停导轨后应有面板");
+        // 面板顶部 10px 内边距：在面板内、但不在任何条目行上。
+        let p = Point::new(panel.origin.x + 10.0, panel.origin.y + 4.0);
+        assert_eq!(
+            scroll.event(
+                &Event::MouseInput {
+                    button: MouseButton::Left,
+                    pressed: true,
+                    position: p,
+                },
+                area,
+                &mut msgs
+            ),
+            EventResult::Consumed,
+            "面板内按压不得穿到正文"
+        );
+    }
+
+    /// 2026-12-09 第二次走查（「导航面板文本还是重叠」）：面板必须开**新渲染
+    /// 层**——同层里文本批恒在矩形批之后绘制，面板底矩形挡不住正文文本；跨层
+    /// 才盖得住。矩形/文本两批的层数必须配对（渲染器 debug_assert 口径）。
+    #[test]
+    fn outline_panel_opens_its_own_layer() {
+        let mut scroll = Scrollable::new(AnchorProbe {
+            anchors: vec![("甲".into(), 0.0), ("乙".into(), 400.0)],
+            height: 1000.0,
+        })
+        .outline();
+        let area = Rect::from_xywh(0.0, 0.0, 400.0, 200.0);
+        let mut texts = TextBatch::new();
+        scroll.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
+        let rail = scroll.outline_rail(area).expect("溢出内容应有导轨");
+        let mut msgs = MsgQueue::new();
+        scroll.event(
+            &Event::CursorMoved(Point::new(rail.origin.x + 4.0, rail.origin.y + 4.0)),
+            area,
+            &mut msgs,
+        );
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        scroll.paint(area, &mut rects, &mut texts);
+        assert!(
+            rects.layer_spans().len() >= 2,
+            "面板应开新层（实际 {} 层）",
+            rects.layer_spans().len()
+        );
+        assert_eq!(
+            rects.layer_spans().len(),
+            texts.layer_spans().len(),
+            "矩形/文本层数必须配对"
+        );
     }
 
     /// review D2：Both 轴内容必须能横向溢出（曾退化为只纵向滚）。
@@ -1516,7 +1719,7 @@ mod tests {
         );
     }
 
-    /// 大纲只在「内容超视口且锚点 ≥2」时出现。
+    /// 导轨只在「内容超视口且锚点 ≥2」时出现。
     #[test]
     fn outline_hidden_without_scroll_or_anchors() {
         // 内容不足一屏。
@@ -1529,7 +1732,7 @@ mod tests {
         short.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
         assert!(
             short
-                .outline_geometry(Rect::from_xywh(0.0, 0.0, 400.0, 200.0))
+                .outline_rail(Rect::from_xywh(0.0, 0.0, 400.0, 200.0))
                 .is_none()
         );
         // 锚点不足。
@@ -1540,7 +1743,7 @@ mod tests {
         .outline();
         one.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
         assert!(
-            one.outline_geometry(Rect::from_xywh(0.0, 0.0, 400.0, 200.0))
+            one.outline_rail(Rect::from_xywh(0.0, 0.0, 400.0, 200.0))
                 .is_none()
         );
     }

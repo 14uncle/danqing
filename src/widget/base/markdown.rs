@@ -30,6 +30,8 @@ type ContentBinding = Box<dyn Fn(&dyn Any) -> String>;
 
 /// 代码块复制消息工厂（点击时携带代码原文产出一条应用消息）。
 type CopyCodeFactory = Box<dyn Fn(String) -> Box<dyn Any>>;
+/// 链接点击回调工厂：URL → 应用消息（2026-12-08 报修 4 二段）。
+type OpenLinkFactory = Box<dyn Fn(String) -> Box<dyn Any>>;
 
 /// 行模型（命中/选区/复制共用）：顶部 y、行高、行左缘（含列表缩进与代码内边距）、
 /// 渲染文本、每个字符的起点 x 与宽（精确字符定位，2026-12-08 条 8——
@@ -70,8 +72,9 @@ pub struct Markdown {
     cached: Option<(f32, RenderDoc)>,
     /// 行模型缓存（与排版缓存同步重建）。
     rows: Vec<Row>,
-    /// 链接字符区间（与 `rows` 一一对应，行内字符下标）；hover 指针用。
-    link_ranges: Vec<Vec<(usize, usize)>>,
+    /// 链接字符区间（与 `rows` 一一对应，行内字符下标 + 链接 id）；
+    /// hover 指针与点击开链用。
+    link_ranges: Vec<LinkRanges>,
     /// 当前选区（拖选中/已选）。
     selection: Option<TextSelection>,
     /// 拖选进行中。
@@ -90,6 +93,8 @@ pub struct Markdown {
     area: Cell<Rect>,
     /// 代码块复制回调（None = 不画按钮）。
     on_copy_code: Option<CopyCodeFactory>,
+    /// 链接点击回调（None = 点击退化为选区起点，不开链）。
+    on_open_link: Option<OpenLinkFactory>,
 }
 
 impl Markdown {
@@ -125,6 +130,7 @@ impl Markdown {
             hover_link: Cell::new(false),
             area: Cell::new(Rect::default()),
             on_copy_code: None,
+            on_open_link: None,
         }
     }
 
@@ -160,6 +166,13 @@ impl Markdown {
     /// 消息；未注册回调则不画按钮（交互必有动作）。
     pub fn on_copy_code<M: 'static>(mut self, f: impl Fn(String) -> M + 'static) -> Self {
         self.on_copy_code = Some(Box::new(move |code| Box::new(f(code))));
+        self
+    }
+
+    /// 链接点击回调（2026-12-08 报修 4 二段）：点击链接产出携带 URL 的应用
+    /// 消息；未注册回调则点击退化为选区起点（既有行为）。
+    pub fn on_open_link<M: 'static>(mut self, f: impl Fn(String) -> M + 'static) -> Self {
+        self.on_open_link = Some(Box::new(move |url| Box::new(f(url))));
         self
     }
 
@@ -233,20 +246,19 @@ impl Markdown {
         self.hit_test(area, pos).is_some()
     }
 
-    /// 命中位置是否落在链接文字上（2026-12-08 报修 4：链接悬停出可点击
-    /// 手型，而不是 I 型文本指针）。
-    fn hit_link(&self, area: Rect, pos: Point) -> bool {
-        let Some((row, byte)) = self.hit_test(area, pos) else {
-            return false;
-        };
-        let Some(line) = self.rows.get(row as usize) else {
-            return false;
-        };
-        let Some(ranges) = self.link_ranges.get(row as usize) else {
-            return false;
-        };
+    /// 命中位置的链接 URL（2026-12-08 报修 4）：悬停出可点击手型，点击
+    /// 经 [`Self::on_open_link`] 开链——href 从排版期链接表贯通到命中。
+    fn link_at(&self, area: Rect, pos: Point) -> Option<&str> {
+        let (row, byte) = self.hit_test(area, pos)?;
+        let line = self.rows.get(row as usize)?;
+        let ranges = self.link_ranges.get(row as usize)?;
         let idx = line.text[..byte.min(line.text.len())].chars().count();
-        ranges.iter().any(|&(s, e)| idx >= s && idx < e)
+        let id = ranges
+            .iter()
+            .find(|(s, e, _)| idx >= *s && idx < *e)
+            .map(|(_, _, id)| *id)?;
+        let urls = &self.cached.as_ref()?.1.link_urls;
+        urls.get(id.checked_sub(1)? as usize).map(String::as_str)
     }
 
     /// 清除本件选区（产品层开始新一次选择前调用：多行各持一个 Markdown，
@@ -394,7 +406,7 @@ impl Markdown {
             TokenClass::String => self.danger_color,
             TokenClass::Keyword => self.accent_color,
             TokenClass::Plain => {
-                if style.link || (style.mono && !in_code) {
+                if style.is_link() || (style.mono && !in_code) {
                     self.accent_color
                 } else {
                     self.text_color
@@ -653,7 +665,7 @@ impl Widget for Markdown {
                         // faux-bold：同字形错位双绘（单字体现实）。
                         texts.push_text(&span.text, x + 0.5, baseline, px, color);
                     }
-                    if style.link {
+                    if style.is_link() {
                         rects.push_rect(
                             Rect::from_xywh(x, baseline + 1.5, span.width, 1.0),
                             self.accent_color,
@@ -735,6 +747,17 @@ impl Widget for Markdown {
                         }
                     }
                 }
+                // 链接点击开链（2026-12-08 报修 4 二段）：命中链接即产出
+                // URL 消息，不再落成选区起点。
+                if self.on_open_link.is_some()
+                    && let Some(url) = self.link_at(area, pos)
+                {
+                    let url = url.to_string();
+                    if let Some(f) = &self.on_open_link {
+                        msgs.push(f(url));
+                    }
+                    return EventResult::Consumed;
+                }
                 // 双击选词（2026-12-07 条 18）：300ms / 4px 内二次按下按分词取段。
                 // 只对**真实文字**生效（2026-12-08 条 8：空白/行间隙双击不选词）。
                 let double = self.last_press.is_some_and(|(at, p)| {
@@ -779,7 +802,7 @@ impl Widget for Markdown {
                 // 转手型（报修 4，优先级高于 I 型）。
                 self.hover_text
                     .set(self.hit_test(area, *position).is_some());
-                self.hover_link.set(self.hit_link(area, *position));
+                self.hover_link.set(self.link_at(area, *position).is_some());
                 if self.dragging {
                     if let Some((row, col)) = self.drag_hit(area, *position)
                         && let Some(sel) = &mut self.selection
@@ -827,14 +850,17 @@ impl Widget for Markdown {
     }
 }
 
+/// 行内链接命中段：`(起点字节, 终点字节, 链接 id)`。
+type LinkRanges = Vec<(usize, usize, u16)>;
+
 /// 行模型：与 `paint` 同一走法摊平（跳过无行块），记录每行顶部、行高、
 /// 文本左缘与**逐字符** x 起点/宽（命中与选区精确到字符）。
 fn build_rows(
     doc: &RenderDoc,
     measure: &mut dyn FnMut(char, TextStyle) -> f32,
-) -> (Vec<Row>, Vec<Vec<(usize, usize)>>) {
+) -> (Vec<Row>, Vec<LinkRanges>) {
     let mut rows = Vec::new();
-    let mut links: Vec<Vec<(usize, usize)>> = Vec::new();
+    let mut links: Vec<LinkRanges> = Vec::new();
     let mut y = 0.0;
     for block in &doc.blocks {
         y += block.gap_before;
@@ -873,8 +899,8 @@ fn build_rows(
                     text.push(ch);
                     chars += 1;
                 }
-                if style.link && chars > span_start {
-                    row_links.push((span_start, chars));
+                if style.link_id != 0 && chars > span_start {
+                    row_links.push((span_start, chars, style.link_id));
                 }
             }
             rows.push(Row {
@@ -1396,6 +1422,48 @@ mod tests {
             Some(CursorIcon::Text),
             "普通正文仍是 I 型"
         );
+    }
+
+    /// 报修 4：点击链接产出 open-url 消息（href 从排版期贯通到点击）；
+    /// 只给回调不开链接时，点链接不得落成光标/选区。
+    #[test]
+    fn click_link_emits_open_url() {
+        #[derive(Debug, PartialEq)]
+        struct Open(String);
+        let mut md = Markdown::new("[链](https://example.com) 后文").on_open_link(Open);
+        let mut texts = TextBatch::new();
+        let size = md.layout(Constraints::loose(Size::new(400.0, 200.0)), &mut texts);
+        let area = Rect::from_xywh(0.0, 0.0, size.width, size.height);
+        let (x0, y, starts, widths) = {
+            let row = &md.rows[0];
+            (
+                row.x0,
+                row.top + row.height * 0.5,
+                row.starts.clone(),
+                row.widths.clone(),
+            )
+        };
+        let link_x = x0 + starts[0] + widths[0] * 0.5;
+        let mut msgs = MsgQueue::new();
+        let result = md.event(
+            &Event::MouseInput {
+                button: MouseButton::Left,
+                pressed: true,
+                position: Point::new(link_x, y),
+            },
+            area,
+            &mut msgs,
+        );
+        assert_eq!(result, EventResult::Consumed, "点链接必须消费事件");
+        let url = msgs
+            .iter()
+            .find_map(|m| m.downcast_ref::<Open>().map(|o| o.0.clone()));
+        assert_eq!(
+            url.as_deref(),
+            Some("https://example.com"),
+            "URL 应原样产出"
+        );
+        assert!(md.selected_text().is_none(), "点链接不得把按下点落成选区");
     }
 
     /// 报修 2：表格按组件可用宽铺满，正文仍按 `prose_width` 收窄。
