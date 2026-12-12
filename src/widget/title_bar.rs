@@ -45,6 +45,11 @@ pub enum LogoKind {
 }
 
 /// 内嵌槽的横向放置方式。
+///
+/// 两种放置下内嵌子件的命中/绘制矩形都按**子件自然宽**收窄 (2026-12-12
+/// 围炉走查: 槽全宽会把子件拉成通栏绘制, 且整段吞按下——槽内空白既不能
+/// 拖窗也不支持双击最大化)。子件想占满整槽就自报满宽 (如 danqing-log 的
+/// 搜索条返回约束上限, 行为与收窄前一致)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EmbedAlign {
     /// 紧跟标题文字之后 (默认) —— 搜索框 / 过滤条这类从属控件。
@@ -859,8 +864,13 @@ impl Widget for TitleBar {
                     let y = slot.origin.y + (slot.size.height - child_size.height).max(0.0) / 2.0;
                     // 居中模式: 槽宽按「标题右缘 ~ 三键左缘」的余宽, 子节点宽度取
                     // 自身自然宽, 水平居中放置 —— 其余空白留给拖窗 (点击不落槽)。
+                    // AfterTitle 同样按子件自然宽收窄 (2026-12-12 围炉走查: 槽全宽
+                    // 会把子件拉成通栏绘制, 且整段吞按下——槽内空白既不能拖窗也不
+                    // 支持双击最大化; 收窄后空白区回归标题栏原生拖拽/双击最大化)。
                     let (x, w) = match self.embed_align {
-                        EmbedAlign::AfterTitle => (slot.origin.x, slot.size.width),
+                        EmbedAlign::AfterTitle => {
+                            (slot.origin.x, child_size.width.min(slot.size.width))
+                        }
                         EmbedAlign::Center => {
                             let w = child_size.width.min(slot.size.width);
                             (slot.origin.x + (slot.size.width - w) / 2.0, w)
@@ -2191,6 +2201,74 @@ mod tests {
         assert!(
             slot.origin.x + slot.size.width <= min_btn_x + f32::EPSILON,
             "槽右缘应止于按钮区左: slot={slot:?} btn_left={min_btn_x:.1}"
+        );
+    }
+
+    /// AfterTitle 内嵌矩形按子件自然宽收窄 (2026-12-12 围炉走查: 槽全宽会把
+    /// 子件拉成通栏绘制)。Text("x") 自然宽很小, 命中矩形不得铺满整段余宽。
+    #[test]
+    fn after_title_embed_hugs_child_natural_width() {
+        let mut bar =
+            TitleBar::themed(&LightTheme, "丹青日志 POC").embed(crate::widget::Text::new("x"));
+        let mut texts = TextBatch::new();
+        let area = Rect::from_xywh(0.0, 0.0, 400.0, bar.height);
+        bar.layout(Constraints::tight(area.size), &mut texts);
+        let slot = bar.embed_area;
+        assert!(
+            slot.size.width > 0.0 && slot.size.width < 32.0,
+            "内嵌矩形应按子件自然宽收窄: {slot:?}"
+        );
+    }
+
+    /// 槽内空白回归标题栏原生行为 (2026-12-12 围炉走查): 内嵌子件右侧空白
+    /// 单击 = 拖窗, 300ms 内再按 = 双击最大化/还原——不得被内嵌槽整段吞掉。
+    #[test]
+    fn press_beyond_after_title_embed_drags_then_double_click_maximizes() {
+        let got = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut bar = TitleBar::themed(&LightTheme, "丹青日志 POC")
+            .embed(MouseRecorder {
+                got,
+                pressed_center: std::rc::Rc::new(std::cell::Cell::new(false)),
+            })
+            .on_drag(|| WindowAction::Drag)
+            .on_maximize(|| WindowAction::MaximizeOrRestore);
+        let mut texts = TextBatch::new();
+        let area = Rect::from_xywh(0.0, 0.0, 400.0, bar.height);
+        bar.layout(Constraints::tight(area.size), &mut texts);
+        // 取点: 内嵌矩形右缘之外、最左窗口按钮之左的空白中点。
+        let gap_left = bar.embed_area.origin.x + bar.embed_area.size.width;
+        let min_btn_x = bar.button_rect(area, ButtonRole::Minimize).origin.x;
+        let p = Point::new((gap_left + min_btn_x) * 0.5, area.size.height * 0.5);
+        assert!(
+            p.x > gap_left && p.x < min_btn_x,
+            "取点应落在槽内空白: p={p:?} gap={gap_left:.1} btn={min_btn_x:.1}"
+        );
+        let mut msgs = MsgQueue::new();
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                bar.event(
+                    &Event::MouseInput {
+                        button: MouseButton::Left,
+                        pressed,
+                        position: p,
+                    },
+                    area,
+                    &mut msgs,
+                );
+            }
+        }
+        let actions: Vec<std::boxed::Box<dyn std::any::Any>> = msgs.drain(..).collect();
+        assert!(
+            actions
+                .iter()
+                .any(|m| m.downcast_ref::<WindowAction>() == Some(&WindowAction::Drag)),
+            "空白单击应发起拖窗"
+        );
+        assert!(
+            actions
+                .iter()
+                .any(|m| m.downcast_ref::<WindowAction>() == Some(&WindowAction::MaximizeOrRestore)),
+            "空白双击应最大化/还原"
         );
     }
 
