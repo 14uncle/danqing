@@ -395,16 +395,14 @@ fn render_blocks(
                         String::new()
                     };
                     let body = ctx.style(TextStyle::BODY);
-                    // 无序标记是矢量圆点（不含字形），advance 只留 1× 字号——
-                    // 原来按 "● " 字宽算 2× 字号，圆点与正文之间的空隙过大
-                    // （2026-12-07 用户实拍）。
-                    // 有序标记同理：`N.` 后不再带空格字符（CJK 字体空格全宽
-                    // ≈1×字号），改固定 0.3×字号标点间隙（2026-12-07 条 15）。
-                    let marker_w = if *ordered {
-                        ctx.width_of(&marker, TextStyle::BODY) + metrics.text_size * 0.3
-                    } else {
-                        metrics.text_size
-                    };
+                    // 标记列宽以有序为准（2026-12-12 用户定）：无序圆点列与有序
+                    // `N.` 同列宽，两种列表正文左缘对齐（旧 1× 字号列偏窄
+                    // 0.3× 字号，混排左缘参差）；圆点仍绘在 `N.` 字形区中点
+                    // （观感与改前一致，见 markdown.rs 圆点绘制），加宽只作用于
+                    // 悬挂列。`N.` 后的 0.3× 字号标点间隙沿 2026-12-07 条 15。
+                    let marker_text = if *ordered { marker.as_str() } else { "1." };
+                    let marker_w =
+                        ctx.width_of(marker_text, TextStyle::BODY) + metrics.text_size * 0.3;
                     // 按 item.blocks 顺序流式产出：段落成行块（首块带标记、
                     // 其余悬挂 padding），嵌套块就地加深缩进递归——保视觉序
                     // （[Para, List, Para] 不得倒成段落全前置）。
@@ -898,7 +896,8 @@ mod tests {
         let marker = &out.blocks[0].lines[0].spans[0];
         assert!(marker.bullet, "无序标记应为矢量圆点位");
         assert!(marker.text.is_empty(), "矢量标记不带文本");
-        assert_eq!(marker.width, 10.0, "圆点 advance = 1× 字号");
+        // 列宽以有序为准（2026-12-12）：与 `N.` 同宽，两种列表正文左缘对齐。
+        assert_eq!(marker.width, 23.0, "圆点 advance = 有序 `N.` 标准列宽");
         let doc = parse_markdown("1. 甲");
         let out = render_markdown(&doc, metrics(), 400.0, &mut fixed);
         let marker = &out.blocks[0].lines[0].spans[0];
@@ -922,13 +921,13 @@ mod tests {
         let first = &items[0].lines[0].spans;
         assert!(first[0].bullet, "无序标记应为矢量圆点位");
         assert!(first[0].text.is_empty(), "矢量标记不带文本");
-        assert_eq!(first[0].width, 10.0, "圆点 advance = 1× 字号");
+        assert_eq!(first[0].width, 23.0, "圆点 advance = 有序 `N.` 标准列宽");
         assert_eq!(first[1].text, "甲");
         // 次项：软换行断行，续行带同宽 padding 占位段（非 bullet）。
         assert_eq!(items[1].lines.len(), 2);
         let cont = &items[1].lines[1].spans;
         assert!(cont[0].text.is_empty() && !cont[0].bullet);
-        assert_eq!(cont[0].width, 10.0);
+        assert_eq!(cont[0].width, 23.0);
         assert_eq!(cont[1].text, "乙续");
         // 嵌套项：顶层列表 1× 字号 + 嵌套 2× 字号。
         assert_eq!(items[2].indent, 30.0);
@@ -978,10 +977,10 @@ mod tests {
 
     #[test]
     fn wrap_budget_subtracts_indent_and_marker() {
-        // 可用 50 = 列表缩进 10 + 圆点 advance 10 + 正文 30 → 每行 3 字，
+        // 可用 63 = 列表缩进 10 + 圆点列 23（以有序为准）+ 正文 30 → 每行 3 字，
         // 8 字折 3 行；续行悬挂对齐。
         let doc = parse_markdown("- 甲甲甲甲甲甲甲甲");
-        let out = render_markdown(&doc, metrics(), 50.0, &mut fixed);
+        let out = render_markdown(&doc, metrics(), 63.0, &mut fixed);
         let item = &out.blocks[0];
         assert_eq!(item.lines.len(), 3);
         assert_eq!(item.lines[0].spans.len(), 2);
@@ -989,8 +988,8 @@ mod tests {
         assert_eq!(item.lines[1].spans[0].text, "");
         assert_eq!(item.lines[1].spans[1].text, "甲甲甲");
         assert_eq!(item.lines[2].spans[1].text, "甲甲");
-        // 行宽 = 标记 10 + 正文 30（块缩进由绘制侧施加，不计入行宽）。
-        assert_eq!(item.lines[0].width, 40.0);
+        // 行宽 = 标记 23 + 正文 30（块缩进由绘制侧施加，不计入行宽）。
+        assert_eq!(item.lines[0].width, 53.0);
     }
 
     #[test]

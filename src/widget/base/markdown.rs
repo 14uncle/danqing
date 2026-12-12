@@ -650,8 +650,10 @@ impl Widget for Markdown {
                     if span.bullet {
                         // 矢量圆点（无序列表标记）：圆角方块 ≈ 字身 1/4 见方，
                         // 色随正文 token——不依赖字形（现役字体缺 •，● 亦嫌重）。
+                        // 圆点锚在「N.」字形区中点（扣掉列宽里 0.3× 字号的标点
+                        // 间隙）——列宽以有序为准加宽后圆点不随列漂移（2026-12-12）。
                         let side = (f32::from(px) * 0.25).max(2.0);
-                        let cx = x + span.width * 0.5;
+                        let cx = x + (span.width - f32::from(px) * 0.3) * 0.5;
                         let cy = baseline - f32::from(px) * 0.35;
                         rects.push_rounded_rect(
                             Rect::from_xywh(cx - side / 2.0, cy - side / 2.0, side, side),
@@ -923,17 +925,23 @@ fn build_rows(
                 }
                 let style = doc.styles[span.style];
                 let span_start = chars;
+                // 逐字起点 = span 起点 + span 内逐字步进；span 整体按 span.width
+                // 推进——与 paint 完全同走法（2026-12-12 报修：有序标记列宽含
+                // 0.3× 字号无字形间隙，行模型若按逐字量测推进会让列表正文的
+                // 命中/选区整体左漂间隙宽，双击选词切进前半个字）。
+                let mut pen = 0.0f32;
                 for ch in span.text.chars() {
-                    starts.push(x);
+                    starts.push(x + pen);
                     let w = measure(ch, style);
                     widths.push(w);
-                    x += w;
+                    pen += w;
                     text.push(ch);
                     chars += 1;
                 }
                 if style.link_id != 0 && chars > span_start {
                     row_links.push((span_start, chars, style.link_id));
                 }
+                x += span.width;
             }
             rows.push(Row {
                 top: y,
@@ -1310,6 +1318,26 @@ mod tests {
         assert_eq!(row_x_of(&row, 0), 0.0);
         assert_eq!(row_x_of(&row, 1), 10.0);
         assert_eq!(row_x_of(&row, 4), 30.0, "行尾取末字符右缘");
+    }
+
+    /// 2026-12-12 报修：双击选词在列表正文里错半字——有序标记列宽含 0.3× 字号
+    /// 无字形间隙，行模型逐字起点必须与绘制同走法（span 整体按 span.width
+    /// 推进），否则命中/选区整体左漂一个间隙宽。
+    #[test]
+    fn row_geometry_advances_spans_by_painted_width() {
+        fn fixed(_: char, _: TextStyle) -> f32 {
+            10.0
+        }
+        let metrics = Metrics {
+            text_size: 10.0,
+            line_height: 16.0,
+        };
+        let doc = parse_markdown("1. 甲");
+        let out = crate::markdown::render_markdown(&doc, metrics, 400.0, &mut fixed);
+        let (rows, _) = build_rows(&out, &mut fixed);
+        // '1' '.' '甲'：'甲' 起点 = 标记列宽 23（2 字符 20 + 间隙 3），
+        // 不能是逐字量测和 20——差值即选区左漂量（双击选词错半字）。
+        assert_eq!(rows[0].starts, vec![0.0, 10.0, 23.0]);
     }
 
     #[test]
