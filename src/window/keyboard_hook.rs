@@ -95,6 +95,20 @@ impl CtrlVCombo {
         Self::default()
     }
 
+    /// 诊断快照: (ctrl, shift, alt, win) 各修饰键是否按下 + 是否处于吞键配对中。
+    ///
+    /// 只读, 不改状态; 供钩子侧把组合键状态机的内部状态随诊断队列上报,
+    /// 定位「某个修饰键的抬起事件丢失导致状态卡死」类故障 (2026-12-12 实机)。
+    pub fn debug_state(&self) -> (bool, bool, bool, bool, bool) {
+        (
+            self.ctrl.down(),
+            self.shift.down(),
+            self.alt.down(),
+            self.win.down(),
+            self.armed,
+        )
+    }
+
     /// 消费一个键事件, 返回裁决建议。
     pub fn feed(&mut self, key: &HookKey) -> ComboEvent {
         if key.injected {
@@ -174,7 +188,8 @@ impl CtrlVCombo {
 
 // ===== Win32 安装层 (副作用集中在本段) =====
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -201,6 +216,36 @@ const REARM_INTERVAL_MS: u32 = 60_000;
 type HookHandler = Box<dyn Fn(HookKey) -> HookDecision + Send>;
 
 static HANDLER: Mutex<Option<HookHandler>> = Mutex::new(None);
+
+/// 回调进入时刻 (毫秒, 0 = 当前不在回调中), 由看门狗识别永久卡死。
+///
+/// 诊断依据 (2026-12-09 实机): 回调若卡在 Win32 调用或锁上永不返回, 钩子线程
+/// 消息泵随之停摆, 定时重装也永远不会执行——表现与「系统静默摘钩」完全相同,
+/// 只能靠独立线程观测进入时刻来区分。
+static CALLBACK_ENTERED_MS: AtomicU64 = AtomicU64::new(0);
+/// 看门狗最近一次告警时刻, 防止每 500ms 刷屏。
+static STALL_LAST_REPORT_MS: AtomicU64 = AtomicU64::new(0);
+
+/// 进程内单调毫秒 (与系统时间调整无关)。
+fn monotonic_ms() -> u64 {
+    use std::sync::OnceLock;
+    static BASE: OnceLock<std::time::Instant> = OnceLock::new();
+    BASE.get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
+}
+
+/// 回调卡死告警的纯判定: 阻塞超过 200ms 视为异常, 至多每 5s 报一次。
+///
+/// 阈值必须低于系统摘钩线 (LowLevelHooksTimeout ~300ms): 2026-12-09 首次
+/// 诊断把阈值设成 2s, 恰好漏掉了真正致命的 300ms 级卡顿, 全链路静音。
+fn stall_report_due(entered_ms: u64, now_ms: u64, last_report_ms: u64) -> bool {
+    const STALL_THRESHOLD_MS: u64 = 200;
+    const REPORT_INTERVAL_MS: u64 = 5_000;
+    entered_ms != 0
+        && now_ms.saturating_sub(entered_ms) > STALL_THRESHOLD_MS
+        && (last_report_ms == 0 || now_ms.saturating_sub(last_report_ms) > REPORT_INTERVAL_MS)
+}
 
 /// 清除全局 handler。
 ///
@@ -326,29 +371,68 @@ fn hook_thread(tx: std::sync::mpsc::Sender<Result<u32, String>>) {
         let mut msg: MSG = std::mem::zeroed();
         PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
         let _ = tx.send(Ok(thread_id));
+        // 卡死看门狗: 独立线程观测回调进入时刻。回调一旦永不返回, 本线程的消息泵
+        // 停摆, 定时重装无法执行——只有看门狗还能留下证据。
+        let watching = Arc::new(AtomicBool::new(true));
+        let watchdog_flag = Arc::clone(&watching);
+        let watchdog = std::thread::Builder::new()
+            .name("danqing-hook-watchdog".into())
+            .spawn(move || {
+                while watchdog_flag.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    let entered = CALLBACK_ENTERED_MS.load(Ordering::Relaxed);
+                    let now = monotonic_ms();
+                    let last = STALL_LAST_REPORT_MS.load(Ordering::Relaxed);
+                    if stall_report_due(entered, now, last)
+                        && STALL_LAST_REPORT_MS
+                            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                            .is_ok()
+                    {
+                        log::warn!(
+                            "键盘钩子回调已阻塞 {}ms, 系统可能已静默摘钩且重装停摆",
+                            now.saturating_sub(entered)
+                        );
+                    }
+                }
+            });
+        if watchdog.is_err() {
+            log::warn!("钩子看门狗线程启动失败, 回调卡死将无诊断");
+        }
         // 定时重装窗口: 系统摘钩不会发出任何通知, 只能周期性重新武装。
         // 先装新钩再摘旧钩: 极短重叠窗口内 Pass 键可能被同一处理器看到两次,
         // 处理器必须对重复事件幂等 (本模块的按键状态机满足)。
         let timer = SetTimer(std::ptr::null_mut(), 0, REARM_INTERVAL_MS, None);
+        log::info!("键盘钩子重装定时器已启动: id={timer}");
         // 消息泵: 低级钩子事件在本线程消息检索期间被投递
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             if is_rearm_timer(&msg, timer) {
+                // 心跳 (临时诊断): 到点与完成各一行。若「到点」后没有「完成」,
+                // 说明 SetWindowsHookExW 本身卡住, 即消息泵停摆的真正位置。
+                log::info!("键盘钩子重装周期到点 (timer={timer})");
                 let rearmed = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), hmod, 0);
                 if rearmed.is_null() {
                     // 保留旧钩子, 下个周期再试。
-                    log::debug!(
+                    log::warn!(
                         "键盘钩子重装失败, 保留旧钩子: {}",
                         std::io::Error::last_os_error()
                     );
                 } else {
                     let old = std::mem::replace(&mut hook, rearmed);
-                    if UnhookWindowsHookEx(old) == 0 {
-                        log::debug!("旧键盘钩子注销失败: {}", std::io::Error::last_os_error());
+                    if old == rearmed {
+                        // 系统摘钩后句柄值可能被新钩复用: 此时注销 old 会杀掉刚装的钩子。
+                        log::info!("键盘钩子句柄复用 (旧钩子已被摘除), 保留重装后的钩子");
+                    } else {
+                        let old_alive = UnhookWindowsHookEx(old) != 0;
+                        log::info!(
+                            "键盘钩子重装完成 (旧钩子{}存活)",
+                            if old_alive { "" } else { "已不" }
+                        );
                     }
                 }
             }
             // LL 钩子无窗口消息需要 Dispatch, 泵本身即投递机制
         }
+        watching.store(false, Ordering::Relaxed);
         if timer != 0 {
             KillTimer(std::ptr::null_mut(), timer);
         }
@@ -366,6 +450,7 @@ unsafe extern "system" fn hook_proc(n_code: i32, w_param: usize, l_param: isize)
                 down,
                 injected: kb.flags & LLKHF_INJECTED != 0,
             };
+            CALLBACK_ENTERED_MS.store(monotonic_ms(), Ordering::Relaxed);
             let decision = HANDLER.lock().ok().and_then(|guard| {
                 guard.as_ref().and_then(|handler| {
                     // handler panic 不得穿越 extern "system" 边界 (会 abort 进程),
@@ -373,6 +458,7 @@ unsafe extern "system" fn hook_proc(n_code: i32, w_param: usize, l_param: isize)
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(key))).ok()
                 })
             });
+            CALLBACK_ENTERED_MS.store(0, Ordering::Relaxed);
             if matches!(decision, Some(HookDecision::Swallow)) {
                 return 1;
             }
@@ -391,6 +477,22 @@ mod tests {
             down,
             injected: false,
         }
+    }
+
+    /// 回调卡死判定: 未在回调中 / 阻塞未超阈值 / 刚报过一律不报。
+    #[test]
+    fn stall_report_requires_threshold_and_interval() {
+        assert!(!stall_report_due(0, 10_000, 0), "不在回调中不报");
+        assert!(!stall_report_due(1_000, 1_150, 0), "阻塞未超 200ms 不报");
+        assert!(stall_report_due(1_000, 1_250, 0), "超 200ms 且从未报过应报");
+        assert!(
+            !stall_report_due(1_000, 3_000, 1_000),
+            "距上次告警不足 5s 不报"
+        );
+        assert!(
+            stall_report_due(1_000, 6_500, 1_000),
+            "距上次告警超 5s 应报"
+        );
     }
 
     /// 重装定时器判定锁定 Win32 语义: 线程定时器 `hwnd = NULL`、`wParam = timer id`。
