@@ -215,6 +215,10 @@ pub struct TitleBar {
     embed: Option<Node>,
     /// 内嵌槽横向放置方式 (默认紧跟标题)。
     embed_align: EmbedAlign,
+    /// 指针是否在内嵌矩形内（悬停卫生）：移出矩形但仍在窗口内时，子件收不到
+    /// 任何事件，hover/pressed 会残留——用这个边沿补发一次合成 `CursorLeft`
+    /// （2026-12-12 围炉走查二修: 记一笔钮移开后背景色不回落）。
+    embed_cursor_in: bool,
     /// 内嵌槽的布局区域 (layout 计算, paint/event 用; 无 embed 为默认)。
     /// 高度按子节点自身高度竖直居中于标题栏, 宽度取标题右三键左之间的余宽。
     embed_area: Rect,
@@ -318,6 +322,7 @@ impl TitleBar {
             maximized_binding: None,
             embed: None,
             embed_align: EmbedAlign::default(),
+            embed_cursor_in: false,
             embed_area: Rect::default(),
         }
     }
@@ -1328,9 +1333,18 @@ impl Widget for TitleBar {
                 for role in ButtonRole::ALL {
                     self.buttons[role.index()].hovered = hit == Some(role);
                 }
+                let in_embed = self.in_embed(area, *p);
+                // 悬停卫生（2026-12-12 围炉走查二修）: 指针移出内嵌矩形但仍在
+                // 窗口内时, 子件收不到任何事件, hover/pressed 会残留——补发一次
+                // 合成 CursorLeft 清状态（旧的槽全宽语义靠整段转发歪打正着,
+                // 收窄后必须显式补）。
+                if self.embed_cursor_in && !in_embed {
+                    self.forward_embed(&Event::CursorLeft, area, msgs);
+                }
+                self.embed_cursor_in = in_embed;
                 if hit.is_some() {
                     EventResult::Consumed
-                } else if self.in_embed(area, *p) {
+                } else if in_embed {
                     // 槽内悬停: 转发给内嵌子节点 (如输入框 hover/指针状态)。
                     self.forward_embed(event, area, msgs)
                         .unwrap_or(EventResult::Ignored)
@@ -1346,6 +1360,7 @@ impl Widget for TitleBar {
                 self.last_left_press = None;
                 // 子节点仍在: 补发 CursorLeft 复位其 hover 状态。
                 self.forward_embed(event, area, msgs);
+                self.embed_cursor_in = false;
                 EventResult::Ignored
             }
             Event::MouseInput {
@@ -2270,6 +2285,61 @@ mod tests {
                 .any(|m| m.downcast_ref::<WindowAction>() == Some(&WindowAction::MaximizeOrRestore)),
             "空白双击应最大化/还原"
         );
+    }
+
+    /// 悬停卫生（2026-12-12 围炉走查二修）：指针移出内嵌矩形（仍在窗口内）时
+    /// 必须给子件补发一次合成 `CursorLeft`——否则子件 hover/pressed 残留
+    /// （记一笔钮移开后背景色不回落的根因）。
+    #[test]
+    fn leaving_embed_rect_synthesizes_cursor_left_for_child() {
+        struct LeaveProbe {
+            leaves: std::rc::Rc<std::cell::Cell<usize>>,
+        }
+        impl Widget for LeaveProbe {
+            fn sync(&mut self, _: &dyn Any) {}
+            fn layout(&mut self, c: Constraints, _: &mut TextBatch) -> Size {
+                c.constrain(Size::new(120.0, 32.0))
+            }
+            fn paint(&self, _: Rect, _: &mut RectBatch, _: &mut TextBatch) {}
+            fn event(&mut self, event: &Event, _: Rect, _: &mut MsgQueue) -> EventResult {
+                if matches!(event, Event::CursorLeft) {
+                    self.leaves.set(self.leaves.get() + 1);
+                }
+                EventResult::Ignored
+            }
+            fn children(&self) -> &[Node] {
+                &[]
+            }
+            fn children_mut(&mut self) -> &mut [Node] {
+                &mut []
+            }
+        }
+
+        let leaves = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut bar = TitleBar::themed(&LightTheme, "丹青日志 POC").embed(LeaveProbe {
+            leaves: std::rc::Rc::clone(&leaves),
+        });
+        let mut texts = TextBatch::new();
+        let area = Rect::from_xywh(0.0, 0.0, 400.0, bar.height);
+        bar.layout(Constraints::tight(area.size), &mut texts);
+        let inside = Point::new(
+            bar.embed_area.origin.x + bar.embed_area.size.width * 0.5,
+            bar.embed_area.origin.y + bar.embed_area.size.height * 0.5,
+        );
+        let gap_left = bar.embed_area.origin.x + bar.embed_area.size.width;
+        let min_btn_x = bar.button_rect(area, ButtonRole::Minimize).origin.x;
+        let outside = Point::new((gap_left + min_btn_x) * 0.5, area.size.height * 0.5);
+        let mut msgs = MsgQueue::new();
+
+        bar.event(&Event::CursorMoved(inside), area, &mut msgs);
+        assert_eq!(leaves.get(), 0, "移入内嵌矩形不产 CursorLeft");
+        bar.event(&Event::CursorMoved(outside), area, &mut msgs);
+        assert_eq!(leaves.get(), 1, "移出内嵌矩形应补发一次合成 CursorLeft");
+        bar.event(&Event::CursorMoved(outside), area, &mut msgs);
+        assert_eq!(leaves.get(), 1, "矩形外持续移动不重复补发");
+        bar.event(&Event::CursorMoved(inside), area, &mut msgs);
+        bar.event(&Event::CursorMoved(outside), area, &mut msgs);
+        assert_eq!(leaves.get(), 2, "再进出一轮应再补发一次");
     }
 
     // ── embed 槽鼠标转发 (T3) ──
