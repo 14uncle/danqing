@@ -44,6 +44,30 @@ pub enum OutlineSide {
     Left,
 }
 
+/// 导轨短横布局（收起态手柄；2026-12-13 优化——原固定 4 条）：**一目一横**，
+/// 按实际条目数排布——默认 6px 节奏、条目多时压向 2px 下限、装不下封顶
+/// （保底间距不破）；整体在轨内居中。返回各短横矩形（10×2）。
+fn outline_rail_dashes(count: usize, rail: Rect) -> Vec<Rect> {
+    const DASH_W: f32 = 10.0;
+    const DASH_H: f32 = 2.0;
+    const GAP_MAX: f32 = 6.0;
+    const GAP_MIN: f32 = 2.0;
+    let h = rail.size.height;
+    let cap = (((h + GAP_MIN) / (DASH_H + GAP_MIN)).floor() as usize).max(1);
+    let n = count.clamp(1, cap);
+    let gap = if n <= 1 {
+        0.0
+    } else {
+        ((h - n as f32 * DASH_H) / (n - 1) as f32).clamp(GAP_MIN, GAP_MAX)
+    };
+    let total = n as f32 * DASH_H + (n as f32 - 1.0) * gap;
+    let x = rail.origin.x + (rail.size.width - DASH_W) * 0.5;
+    let y0 = rail.origin.y + (h - total) * 0.5;
+    (0..n)
+        .map(|i| Rect::from_xywh(x, y0 + i as f32 * (DASH_H + gap), DASH_W, DASH_H))
+        .collect()
+}
+
 /// 可见性区间绑定闭包: 每帧从应用状态读取 (revision, top, height)。
 ///
 /// 语义见 [`Scrollable::bind_visible`]。
@@ -648,19 +672,9 @@ impl Scrollable {
         } else {
             self.outline_text
         };
-        // 四根短横（10×2 圆角），竖向等距排布在导轨区中部。
-        let dash_w = 10.0;
-        let dash_h = 2.0;
-        let gap = 6.0;
-        let total = dash_h * 4.0 + gap * 3.0;
-        let x = rail.origin.x + (rail.size.width - dash_w) * 0.5;
-        let y0 = rail.origin.y + (rail.size.height - total) * 0.5;
-        for i in 0..4 {
-            rects.push_rect(
-                Rect::from_xywh(x, y0 + i as f32 * (dash_h + gap), dash_w, dash_h),
-                color,
-                1.0,
-            );
+        // 短横手柄：一目一横、按实际条目数排布（2026-12-13 优化——原固定 4 条）。
+        for dash in outline_rail_dashes(self.child.anchors().len(), rail) {
+            rects.push_rect(dash, color, 1.0);
         }
     }
 
@@ -1692,6 +1706,49 @@ mod tests {
             area.origin.x - scroll.scroll_offset.x,
             "右缘正文不横移（让宽只缩宽）"
         );
+    }
+
+    /// 缩略导航短横按实际条目数显示（2026-12-13 优化）：一目一横——默认
+    /// 6px 节奏、多条目压向 2px 下限、装不下封顶保底间距；4 条目与旧固定
+    /// 4 杠几何逐像素一致（回归锁）。
+    #[test]
+    fn outline_rail_dashes_follow_entry_count() {
+        let rail = Rect::from_xywh(0.0, 0.0, 22.0, 88.0);
+        // 旧固定 4 杠的几何逐像素回归锁（10×2 居中、6px 节奏）。
+        let d4 = outline_rail_dashes(4, rail);
+        assert_eq!(d4.len(), 4);
+        for (i, r) in d4.iter().enumerate() {
+            assert_eq!(r.origin.x, 6.0);
+            assert_eq!(r.origin.y, 31.0 + i as f32 * 8.0);
+            assert_eq!(r.size.width, 10.0);
+            assert_eq!(r.size.height, 2.0);
+        }
+        // 两条目：同节奏。
+        let d2 = outline_rail_dashes(2, rail);
+        assert_eq!(d2.len(), 2);
+        assert!((d2[1].origin.y - d2[0].origin.y - 8.0).abs() < 0.01);
+        // 十条目：节奏仍 6px（88 高装得下）。
+        let d10 = outline_rail_dashes(10, rail);
+        assert_eq!(d10.len(), 10);
+        assert!((d10[1].origin.y - d10[0].origin.y - 8.0).abs() < 0.01);
+        // 二十条目：间距压向 2px 下限，不重叠、不越界。
+        let d20 = outline_rail_dashes(20, rail);
+        assert_eq!(d20.len(), 20);
+        let step20 = d20[1].origin.y - d20[0].origin.y;
+        assert!(
+            (4.0..=8.0).contains(&step20),
+            "间距压缩在 2..6 横距：{step20}"
+        );
+        assert!(d20[19].origin.y + 2.0 <= 88.0 + 0.01);
+        // 超载封顶：保底间距不破。
+        let d100 = outline_rail_dashes(100, rail);
+        assert!(d100.len() <= 22, "封顶：{}", d100.len());
+        let step100 = d100[1].origin.y - d100[0].origin.y;
+        assert!(step100 >= 3.99, "保底 2px 横距 + 2px 横高：{step100}");
+        // 居中：首尾到轨缘等距。
+        let top = d100[0].origin.y;
+        let bottom = 88.0 - (d100[d100.len() - 1].origin.y + 2.0);
+        assert!((top - bottom).abs() < 0.5, "整体居中：{top} vs {bottom}");
     }
 
     /// 记录布局宽度的子件（review D1 用）。
