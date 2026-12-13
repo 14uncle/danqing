@@ -34,6 +34,16 @@ const OUTLINE_RAIL_W: f32 = 22.0;
 /// 导轨与正文 / 滚动条之间的间距。
 const OUTLINE_RAIL_GAP: f32 = 6.0;
 
+/// 大纲导轨侧位（SPEC-question-nav：问答面左缘 / 台账面右缘维持默认）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OutlineSide {
+    /// 右缘（默认；台账大纲现状——右缘顺序「正文 | 导轨 | 滚动条」）。
+    #[default]
+    Right,
+    /// 左缘（元宝同款提问导轨——左缘顺序「导轨 | 正文 | 滚动条」）。
+    Left,
+}
+
 /// 可见性区间绑定闭包: 每帧从应用状态读取 (revision, top, height)。
 ///
 /// 语义见 [`Scrollable::bind_visible`]。
@@ -123,8 +133,10 @@ pub struct Scrollable {
     drag_vertical: bool,
     /// 按下点相对滑块起点的偏移（拖动跟随，避免滑块跳到指针下）。
     drag_grab: f32,
-    /// 右侧大纲开关（条 9，产品侧 `.outline()` 打开）。
+    /// 大纲开关（条 9，产品侧 `.outline()` 打开；侧位见 `outline_side`）。
     outline: bool,
+    /// 导轨侧位（SPEC-question-nav；默认右缘）。
+    outline_side: OutlineSide,
     /// 导轨（收起态）悬停：hover 右缘短横手柄即浮出详情面板（2026-12-08 报修 5）。
     outline_rail_hover: Cell<bool>,
     /// 面板展开态（指针在导轨或面板内）。
@@ -176,6 +188,7 @@ impl Scrollable {
             drag_vertical: true,
             drag_grab: 0.0,
             outline: false,
+            outline_side: OutlineSide::default(),
             outline_rail_hover: Cell::new(false),
             outline_open: Cell::new(false),
             outline_px: theme.font_size_small(),
@@ -224,7 +237,8 @@ impl Scrollable {
         self
     }
 
-    /// 开启右侧大纲导航（2026-12-08 条 9；2026-12-09 走查 2 改「导轨占宽」）。
+    /// 开启大纲导轨（2026-12-08 条 9；2026-12-09 走查 2 改「导轨占宽」；
+    /// 侧位默认右缘、可选左缘，见 [`OutlineSide`]）。
     ///
     /// 子组件经 [`Widget::anchors`] 给出条目（如 Markdown 标题）；内容有
     /// ≥2 个锚点且超出视口时，右缘常驻一列**短横导轨**——开启大纲即从正文
@@ -233,6 +247,15 @@ impl Scrollable {
     /// 滚动定位。特性落在框架，产品只开关本方法。
     pub fn outline(mut self) -> Self {
         self.outline = true;
+        self
+    }
+
+    /// 导轨侧位（SPEC-question-nav）：默认 [`OutlineSide::Right`]（台账大纲
+    /// 现状零回归）；[`OutlineSide::Left`] 时导轨槽从正文**左侧**让出——
+    /// 左缘顺序「导轨 22 | 正文 | 滚动条」（竖向滚动条恒右缘不动），悬停
+    /// 面板/点击定位/可见性条件两缘同款。
+    pub fn outline_side(mut self, side: OutlineSide) -> Self {
+        self.outline_side = side;
         self
     }
 
@@ -312,9 +335,19 @@ impl Scrollable {
     /// 2026-09-12 修此 bug 时前后两版写法都错过, 全过程记在 `tasks/todo-dropdown.md`
     /// T6 —— 抽成函数就是为了让「逐字一致」成为函数级保证, 而不是注释级约定。
     fn child_area(&self, area: Rect) -> Rect {
+        // 左缘导轨槽从正文左侧让出：内容右移一个让宽（右缘只缩宽不横移；
+        // SPEC-question-nav）。让宽只在纵向 + 开大纲时生效，与 layout 同口径。
+        let x_off = if self.outline
+            && self.outline_side == OutlineSide::Left
+            && self.axis == ScrollAxis::Vertical
+        {
+            self.outline_reserve()
+        } else {
+            0.0
+        };
         Rect::new(
             Point::new(
-                area.origin.x - self.scroll_offset.x,
+                area.origin.x + x_off - self.scroll_offset.x,
                 area.origin.y - self.scroll_offset.y,
             ),
             self.child_size,
@@ -414,11 +447,12 @@ impl Scrollable {
         ))
     }
 
-    /// 右缘导轨几何（短横手柄的悬浮区）。未开启 / 锚点不足 / 内容未超视口 /
-    /// 视口过窄 → None。
+    /// 导轨几何（短横手柄的悬浮区，侧位跟随 `outline_side`）。未开启 /
+    /// 锚点不足 / 内容未超视口 / 视口过窄 → None。
     ///
-    /// 导轨落在 [`Self::outline_reserve`] 让出的槽内：右侧顺序为「正文 |
-    /// 导轨 22 | 滚动条」，与元宝的缩略导航同形制（2026-12-09 走查 2）。
+    /// 导轨落在 [`Self::outline_reserve`] 让出的槽内：右缘顺序「正文 |
+    /// 导轨 22 | 滚动条」、左缘「导轨 22 | 正文 | 滚动条」，与元宝的缩略
+    /// 导航同形制（2026-12-09 走查 2）。
     fn outline_rail(&self, area: Rect) -> Option<Rect> {
         // 大纲只服务纵向滚动（让宽也只在 Vertical 布局里做）：横向/双向
         // 容器挂 `.outline()` 时一律不画、不命中（review Optional）。
@@ -436,15 +470,22 @@ impl Scrollable {
         }
         let w = OUTLINE_RAIL_W;
         let h = 88.0;
+        let x = match self.outline_side {
+            OutlineSide::Right => {
+                area.origin.x + area.size.width - self.track_width - OUTLINE_RAIL_GAP - w
+            }
+            OutlineSide::Left => area.origin.x + OUTLINE_RAIL_GAP,
+        };
         Some(Rect::from_xywh(
-            area.origin.x + area.size.width - self.track_width - OUTLINE_RAIL_GAP - w,
+            x,
             area.origin.y + (area.size.height - h) * 0.5,
             w,
             h,
         ))
     }
 
-    /// 大纲让出的右侧槽宽（导轨 + 两侧间距）。开启大纲即生效——布局不随
+    /// 大纲让出的槽宽（导轨 + 两侧间距；右缘/左缘同值——右缘缩宽不横移，
+    /// 左缘缩宽并右移，见 [`Self::child_area`]）。开启大纲即生效——布局不随
     /// 锚点/溢出的出现消失而抖动。
     fn outline_reserve(&self) -> f32 {
         if self.outline {
@@ -478,7 +519,12 @@ impl Scrollable {
         let max_rows = (((area.size.height - 44.0) / row_h).floor() as usize).max(1);
         let rows = n.min(max_rows);
         let panel_h = rows as f32 * row_h + 20.0;
-        let x = area.origin.x + area.size.width - self.track_width - 14.0 - panel_w;
+        let x = match self.outline_side {
+            OutlineSide::Right => {
+                area.origin.x + area.size.width - self.track_width - 14.0 - panel_w
+            }
+            OutlineSide::Left => area.origin.x + 14.0,
+        };
         let y = area.origin.y + 12.0 + ((area.size.height - 24.0 - panel_h) * 0.5).max(0.0);
         Some((Rect::from_xywh(x, y, panel_w, panel_h), rows))
     }
@@ -590,7 +636,8 @@ impl Scrollable {
         self.follow_pinned = self.scroll_offset.y >= self.max_offset().y - 0.5;
     }
 
-    /// 导轨（收起态）绘制：右缘一列短横手柄；悬停/展开时转 accent 色。
+    /// 导轨（收起态）绘制：一列短横手柄（侧位跟随 `outline_side`）；
+    /// 悬停/展开时转 accent 色。
     fn draw_outline_rail(&self, area: Rect, rects: &mut RectBatch) {
         let Some(rail) = self.outline_rail(area) else {
             return;
@@ -617,7 +664,7 @@ impl Scrollable {
         }
     }
 
-    /// 大纲面板绘制（覆盖在内容与滚动条之上，右侧浮动）。
+    /// 大纲面板绘制（覆盖在内容与滚动条之上，浮卡位置侧位跟随）。
     fn draw_outline(&self, area: Rect, rects: &mut RectBatch, texts: &mut TextBatch) {
         // 导轨常驻；面板只在展开态覆盖绘制。
         self.draw_outline_rail(area, rects);
@@ -668,11 +715,13 @@ impl Scrollable {
             } else {
                 self.outline_text
             };
-            let mut label = anchor.0.clone();
-            let max_w = (panel.size.width - 26.0).max(1.0);
-            while !label.is_empty() && texts.measure(&label, px) > max_w {
-                label.pop();
-            }
+            // 截断走规范助手（`fit::ellipsize_tail`，截断补 `…`）——替换原
+            // 手写逐字裁剪环；与 topic_list/toast 同一口径（review O2）。
+            let label = crate::text::fit::ellipsize_tail(
+                &anchor.0,
+                (panel.size.width - 26.0).max(1.0),
+                |s| texts.measure(s, px),
+            );
             texts.push_text(
                 &label,
                 panel.origin.x + 14.0,
@@ -840,7 +889,7 @@ impl Widget for Scrollable {
 
         // 绘制滚动条(在裁剪区外,不需要再裁剪)。
         self.draw_scrollbar(area, rects);
-        // 右侧大纲（条 9）。
+        // 大纲导轨（条 9；侧位跟随 `outline_side`）。
         self.draw_outline(area, rects, texts);
     }
 
@@ -1551,6 +1600,97 @@ mod tests {
         assert!(
             scroll.outline_geometry(area).is_none(),
             "离开导轨/面板后面板应收起"
+        );
+    }
+
+    /// SPEC-question-nav T1：左缘导轨镜像——导轨贴左槽、正文让宽右移、
+    /// 悬停面板贴左、条目点击滚动定位（命中逻辑两缘共用）。
+    #[test]
+    fn outline_left_mirrors_rail_panel_and_content_offset() {
+        let mut scroll = Scrollable::new(AnchorProbe {
+            anchors: vec![
+                ("甲".into(), 0.0),
+                ("乙".into(), 400.0),
+                ("丙".into(), 800.0),
+            ],
+            height: 1000.0,
+        })
+        .outline()
+        .outline_side(OutlineSide::Left);
+        let area = Rect::from_xywh(0.0, 0.0, 400.0, 200.0);
+        let mut texts = TextBatch::new();
+        scroll.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
+        // 导轨贴左槽（右缘版贴右）。
+        let rail = scroll.outline_rail(area).expect("溢出内容应有导轨");
+        assert_eq!(rail.origin.x, OUTLINE_RAIL_GAP, "左缘导轨贴左槽");
+        // 正文让宽右移（child_area 是 paint/event 共用真源）。
+        let reserve = OUTLINE_RAIL_W + OUTLINE_RAIL_GAP * 2.0;
+        assert_eq!(
+            scroll.child_area(area).origin.x,
+            area.origin.x + reserve,
+            "左缘正文应右移让出导轨槽"
+        );
+        // 悬停左缘导轨 → 面板贴左展开。
+        let mut msgs = MsgQueue::new();
+        scroll.event(
+            &Event::CursorMoved(Point::new(rail.origin.x + 4.0, rail.origin.y + 4.0)),
+            area,
+            &mut msgs,
+        );
+        let (panel, rows) = scroll.outline_geometry(area).expect("悬停导轨后应有面板");
+        assert_eq!(rows, 3);
+        assert!(
+            panel.origin.x <= area.origin.x + reserve,
+            "左缘面板应贴左（panel.x={}）",
+            panel.origin.x
+        );
+        // 条目点击滚动定位（与右缘同一条代码路径）。
+        let row_h = scroll.outline_row_h();
+        let p = Point::new(panel.origin.x + 20.0, panel.origin.y + 10.0 + row_h * 2.5);
+        assert_eq!(
+            scroll.event(
+                &Event::MouseInput {
+                    button: MouseButton::Left,
+                    pressed: true,
+                    position: p,
+                },
+                area,
+                &mut msgs
+            ),
+            EventResult::Consumed
+        );
+        assert!(
+            (scroll.scroll_offset.y - 800.0).abs() < 1.0,
+            "点击第三条应滚到锚点 y=800（实际 {}）",
+            scroll.scroll_offset.y
+        );
+    }
+
+    /// SPEC-question-nav T1：默认右缘回归锁——不调 `.outline_side()` 时
+    /// 导轨位置/正文让宽与现状逐项一致（台账大纲零回归）。
+    #[test]
+    fn outline_default_right_stays_put() {
+        let mut scroll = Scrollable::new(AnchorProbe {
+            anchors: vec![("甲".into(), 0.0), ("乙".into(), 400.0)],
+            height: 1000.0,
+        })
+        .outline();
+        let area = Rect::from_xywh(0.0, 0.0, 400.0, 200.0);
+        let mut texts = TextBatch::new();
+        scroll.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
+        let rail = scroll.outline_rail(area).expect("溢出内容应有导轨");
+        assert_eq!(
+            rail.origin.x,
+            area.origin.x + area.size.width
+                - scroll.track_width
+                - OUTLINE_RAIL_GAP
+                - OUTLINE_RAIL_W,
+            "默认右缘导轨位置不变"
+        );
+        assert_eq!(
+            scroll.child_area(area).origin.x,
+            area.origin.x - scroll.scroll_offset.x,
+            "右缘正文不横移（让宽只缩宽）"
         );
     }
 

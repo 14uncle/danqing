@@ -28,7 +28,8 @@ pub use form::{
 pub use layout::{Box, Center, Column, CrossAlign, DragArea, Padding, ReachArea, Row, Stack};
 pub use title_bar::{EmbedAlign, LogoKind, TitleBar, TitleBarStyle};
 pub use view::{
-    ContextMenu, EmptyState, MenuItem, MultiPanel, Overlay, ScrollAxis, Scrollable, Tabs,
+    ContextMenu, EmptyState, MenuItem, MultiPanel, OutlineSide, Overlay, ScrollAxis, Scrollable,
+    Tabs,
 };
 
 use std::any::Any;
@@ -196,8 +197,9 @@ pub trait Widget {
 
     /// 内容锚点（大纲导航，2026-12-08 条 9）：(显示文字, 内容坐标系 y)。
     ///
-    /// 容器经 [`crate::widget::Scrollable::outline`] 读取子件的锚点，绘制右侧
-    /// 大纲并按点击滚动定位——特性下沉在框架，产品只开关 `.outline()`。
+    /// 容器经 [`crate::widget::Scrollable::outline`] 读取子件的锚点，绘制大纲
+    /// 导轨并按点击滚动定位（侧位可选，见 `OutlineSide`）——特性下沉在框架，
+    /// 产品只开关 `.outline()`。
     fn anchors(&self) -> Vec<(String, f32)> {
         Vec::new()
     }

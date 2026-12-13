@@ -14,5 +14,5 @@ pub use context_menu::{ContextMenu, MenuItem};
 pub use empty_state::EmptyState;
 pub use multi_panel::MultiPanel;
 pub use overlay::Overlay;
-pub use scrollable::{ScrollAxis, Scrollable};
+pub use scrollable::{OutlineSide, ScrollAxis, Scrollable};
 pub use tabs::Tabs;
