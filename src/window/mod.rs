@@ -19,6 +19,8 @@
 //! - `tray`       托盘菜单项 ID + 快捷键 label 单一来源 + 跨平台托盘
 //! - `handler`    ApplicationHandler 实现 (本模块最大，单独拆出)
 
+mod edge_resize;
+pub use edge_resize::EDGE_RESIZE_BAND;
 mod event;
 mod file_drag;
 mod file_icon;
@@ -150,6 +152,19 @@ pub struct WindowConfig {
     /// 置顶层级: true = 恒在普通窗口之上 (桌面常驻陪伴形态); 默认 `false`。
     /// 运行时可经 [`WindowEventSender::set_topmost`] 切换。
     pub topmost: bool,
+    /// 无边框窗口的**边缘拖拽缩放** (SPEC-window-resize): 6px 边条带
+    /// ([`EDGE_RESIZE_BAND`]) + 8px 角落, 悬停变缩放光标, 按下交 winit
+    /// `drag_resize_window`。默认 `false` = 存量产品行为零变化。
+    ///
+    /// 开启后:
+    /// - 窗户外圈 6px / 角落 8px **不再分发任何控件事件** —— 产品不得把可交互
+    ///   内容贴边 (滚动条/按钮等须按 [`EDGE_RESIZE_BAND`] 留空, review F1 实证);
+    /// - 「点外收起弹层」在窗缘一圈出现例外 (按下被吞, 不关弹层也不触发控件);
+    /// - 平台: 拖拽本体 Windows / X11 / Wayland 可用; **macOS / iOS / Android
+    ///   winit 恒返回 NotSupported** (仅光标反馈, 按下退常规路径)。
+    ///
+    /// 与系统级 resizable / 最大化 / 贴边分屏无关 (那些本就可用, 不受本位影响)。
+    pub edge_resize: bool,
     /// 全局热键声明集合：空 = 不注册不启动热键线程。
     /// 默认沿袭首个消费者 (番茄钟) 的 Ctrl+Shift+P/S/Q;
     /// 新产品必须显式声明自己的热键，否则与番茄钟冲突 (后注册者失败)。
@@ -174,6 +189,7 @@ impl Default for WindowConfig {
             mode: WindowMode::OnDemand,
             placement: ShowPlacement::Center,
             topmost: false,
+            edge_resize: false,
             hotkeys: vec![
                 GlobalHotkey::ctrl_shift(hotkey_ids::TOGGLE_VISIBLE, 0x50), // P
                 GlobalHotkey::ctrl_shift(hotkey_ids::START_PAUSE, 0x53),    // S

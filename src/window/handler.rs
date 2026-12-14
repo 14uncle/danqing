@@ -22,14 +22,14 @@ use winit::{
     event_loop::{ActiveEventLoop, ControlFlow},
     keyboard::{KeyCode, ModifiersState, PhysicalKey},
     window::{
-        CursorIcon as WinitCursorIcon, Window as WinitWindow, WindowAttributes, WindowId,
-        WindowLevel,
+        CursorIcon as WinitCursorIcon, ResizeDirection, Window as WinitWindow, WindowAttributes,
+        WindowId, WindowLevel,
     },
 };
 
 use crate::app::{AnimationCtx, App};
 use crate::clipboard::ClipSource;
-use crate::event::{CursorIcon, Event, ImeEvent, Key, NamedKey, WindowAction};
+use crate::event::{CursorIcon, Event, ImeEvent, Key, MouseButton, NamedKey, WindowAction};
 use crate::render::{Context, ImageBatch, RectBatch, TextBatch};
 use crate::widget::{
     FocusManager, MsgQueue, Node, dismiss_popup_at, dispatch_popup_event, event_at_path,
@@ -37,6 +37,7 @@ use crate::widget::{
 };
 use crate::{Point, Rect, Size};
 
+use super::edge_resize;
 use super::event::{WindowAppEvent, convert_event};
 #[cfg(target_os = "windows")]
 use super::icon::apply_windows_undecorated_style;
@@ -137,6 +138,10 @@ pub(super) struct Handler<'a, A: App> {
     force_title_frames: u8,
     /// 上次同步到窗口的指针形状 (与标题同理: 只在变化时调系统 API)。
     last_cursor: CursorIcon,
+    /// 指针当前是否在窗口内 (CursorMoved → true, CursorLeft → false)。
+    /// SPEC-window-resize (review O1): 出窗后 `cursor` 缓存不可信, 边缘判定跳过;
+    /// 初值 false 顺带杀掉「启动首帧按 (0,0) 判 NW」的闪光标。
+    cursor_inside: bool,
 }
 
 impl<'a, A: App> Handler<'a, A> {
@@ -194,6 +199,7 @@ impl<'a, A: App> Handler<'a, A> {
             last_window_title,
             force_title_frames: 0,
             last_cursor: CursorIcon::default(),
+            cursor_inside: false,
         }
     }
 }
@@ -208,6 +214,17 @@ fn tab_traverse_allowed(has_os_focus: bool) -> bool {
     has_os_focus
 }
 
+/// 缩放方向 → 框架指针形状 (SPEC-window-resize D3)。边→单轴, 角→对角。
+fn resize_cursor(dir: ResizeDirection) -> CursorIcon {
+    use ResizeDirection::*;
+    match dir {
+        West | East => CursorIcon::EwResize,
+        North | South => CursorIcon::NsResize,
+        NorthWest | SouthEast => CursorIcon::NwseResize,
+        NorthEast | SouthWest => CursorIcon::NeswResize,
+    }
+}
+
 /// 框架指针形状 → winit 指针形状。映射只此一处 (平台适配层的职责,
 /// `event` 模块明写不依赖 winit, 见 [`CursorIcon`] 的文档)。
 fn winit_cursor(icon: CursorIcon) -> WinitCursorIcon {
@@ -215,6 +232,11 @@ fn winit_cursor(icon: CursorIcon) -> WinitCursorIcon {
         CursorIcon::Default => WinitCursorIcon::Default,
         CursorIcon::Pointer => WinitCursorIcon::Pointer,
         CursorIcon::Text => WinitCursorIcon::Text,
+        // SPEC-window-resize D3: 边缘缩放形 (变体名与 winit 一一对应)。
+        CursorIcon::EwResize => WinitCursorIcon::EwResize,
+        CursorIcon::NsResize => WinitCursorIcon::NsResize,
+        CursorIcon::NwseResize => WinitCursorIcon::NwseResize,
+        CursorIcon::NeswResize => WinitCursorIcon::NeswResize,
     }
 }
 
@@ -681,12 +703,47 @@ impl<A: App> Handler<'_, A> {
         let Some(window) = self.window.as_ref() else {
             return;
         };
-        let icon = crate::widget::cursor_at(&self.tree, self.cursor).unwrap_or_default();
+        // SPEC-window-resize D3: 边缘缩放形**优先于**控件光标 —— 条带内恒显示
+        // 缩放形 (交互反馈硬规则); 门禁 (配置关/最大化) 都在纯函数里。
+        let icon = self
+            .edge_direction_at(window)
+            .map(resize_cursor)
+            .or_else(|| crate::widget::cursor_at(&self.tree, self.cursor))
+            .unwrap_or_default();
         if icon == self.last_cursor {
             return;
         }
         window.set_cursor(winit_cursor(icon));
         self.last_cursor = icon;
+    }
+
+    /// 光标当前所在的边缘缩放方向 (SPEC-window-resize D1/D4)。判定委托
+    /// [`edge_resize::edge_direction`] 纯函数。
+    ///
+    /// - 未开启**短路**返回 —— 不取 `is_maximized` 的窗口锁, 存量产品零成本
+    ///   (review O3/N4: 原实现每次先求 `is_maximized` 再让纯函数门禁, 与
+    ///   「未开启不可达」的措辞不符);
+    /// - **指针不在窗内** (`cursor_inside` 由 CursorMoved / CursorLeft 维护) 时
+    ///   不判 —— 指针出窗后的陈旧坐标 (窗口在静止指针下出现) 会把首帧或一次
+    ///   点击误判成边缘 (review O1); winit 0.30 无 `cursor_position()` 公共 API,
+    ///   「窗口在静止指针下被 Win+← 贴边移动」的残余陈旧窗口记账接受 (不可修,
+    ///   下一次 CursorMoved 自愈);
+    /// - 尺寸取 `last_real_size` 经 [`crate::render::logical_viewport`] (与布局
+    ///   同一把尺, review Optional 7 消掉手抄除式)。
+    fn edge_direction_at(&self, window: &WinitWindow) -> Option<ResizeDirection> {
+        if !self.config.edge_resize || !self.cursor_inside {
+            return None;
+        }
+        let scale = self.scale;
+        if scale <= 0.0 {
+            return None;
+        }
+        let (width, height) = crate::render::logical_viewport(
+            self.last_real_size.width,
+            self.last_real_size.height,
+            scale,
+        );
+        edge_resize::edge_direction(self.cursor, width, height, window.is_maximized(), true)
     }
 
     /// 渲染一帧并 present (RedrawRequested 与启动预渲染共用)。
@@ -940,6 +997,12 @@ impl<A: App> ApplicationHandler for Handler<'_, A> {
                 (position.x / self.scale) as f32,
                 (position.y / self.scale) as f32,
             );
+            self.cursor_inside = true;
+        }
+        if let WindowEvent::CursorLeft { .. } = event {
+            // SPEC-window-resize (review O1): 指针出窗后坐标不再可信 —— 边缘判定
+            // 遇此跳过, 免得窗口在静止指针下出现/移动时按陈旧坐标误入缩放。
+            self.cursor_inside = false;
         }
         if let WindowEvent::ModifiersChanged(mods) = event {
             self.modifiers = mods.state();
@@ -985,6 +1048,27 @@ impl<A: App> ApplicationHandler for Handler<'_, A> {
         ) {
             // 鼠标事件
             if let Some(internal) = convert_event(&event, self.cursor, self.modifiers, self.scale) {
+                // SPEC-window-resize D1: 左键按在边缘条带 → 交 OS 拖拽缩放, 整事件
+                // 吞掉 (不分发树、不关弹层 —— 缩放手势不是应用交互); 失败退常规路径。
+                if let (
+                    Event::MouseInput {
+                        pressed: true,
+                        button: MouseButton::Left,
+                        ..
+                    },
+                    Some(window),
+                ) = (&internal, self.window.as_ref())
+                {
+                    if let Some(dir) = self.edge_direction_at(window) {
+                        match window.drag_resize_window(dir) {
+                            Ok(()) => {
+                                Self::note_activity(self.config.mode, &mut self.last_activity);
+                                return;
+                            }
+                            Err(err) => log::warn!("拖拽缩放发起失败：{err}"),
+                        }
+                    }
+                }
                 Self::note_activity(self.config.mode, &mut self.last_activity);
                 // 指针捕获配对: 抬起重定向到捕获的按下坐标, 保证消费按下的
                 // 组件收到配对抬起 (按下态不泄漏; 布局剧变属可接受近似)
@@ -1722,6 +1806,52 @@ mod tests {
         match mode {
             WindowMode::OnDemand if !is_visible && !has_animation => ControlFlow::Wait,
             _ => ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod cursor_map_tests {
+    use super::{CursorIcon, ResizeDirection, WinitCursorIcon, resize_cursor, winit_cursor};
+
+    /// SPEC-window-resize D3: CursorIcon 四缩放变体 → winit 同名形 (映射只此一处)。
+    #[test]
+    fn cursor_icon_variants_map_to_winit() {
+        assert_eq!(
+            winit_cursor(CursorIcon::EwResize),
+            WinitCursorIcon::EwResize
+        );
+        assert_eq!(
+            winit_cursor(CursorIcon::NsResize),
+            WinitCursorIcon::NsResize
+        );
+        assert_eq!(
+            winit_cursor(CursorIcon::NwseResize),
+            WinitCursorIcon::NwseResize
+        );
+        assert_eq!(
+            winit_cursor(CursorIcon::NeswResize),
+            WinitCursorIcon::NeswResize
+        );
+    }
+
+    /// review N1: 8 向 → 光标形状全表 —— 对角线配对写反 = 用户看到反向箭头,
+    /// `cursor_icon_variants_map_to_winit` 全绿也照样漏, 故单锁方向映射。
+    #[test]
+    fn resize_direction_maps_all_eight_to_cursors() {
+        use ResizeDirection::*;
+        let table = [
+            (West, CursorIcon::EwResize),
+            (East, CursorIcon::EwResize),
+            (North, CursorIcon::NsResize),
+            (South, CursorIcon::NsResize),
+            (NorthWest, CursorIcon::NwseResize),
+            (SouthEast, CursorIcon::NwseResize),
+            (NorthEast, CursorIcon::NeswResize),
+            (SouthWest, CursorIcon::NeswResize),
+        ];
+        for (dir, want) in table {
+            assert_eq!(resize_cursor(dir), want, "{dir:?}");
         }
     }
 }

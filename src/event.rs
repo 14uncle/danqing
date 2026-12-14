@@ -49,6 +49,14 @@ pub enum CursorIcon {
     Pointer,
     /// 文本选择 (I 型)。
     Text,
+    /// 水平缩放 (窗口西/东边条带, SPEC-window-resize D3)。
+    EwResize,
+    /// 垂直缩放 (窗口北/南边条带)。
+    NsResize,
+    /// 对角缩放 (西北–东南)。
+    NwseResize,
+    /// 对角缩放 (东北–西南)。
+    NeswResize,
 }
 
 /// 逻辑按键 (M1: 字符 + 常用具名键)。

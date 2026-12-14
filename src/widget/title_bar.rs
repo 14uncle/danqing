@@ -2272,7 +2272,7 @@ mod tests {
                 );
             }
         }
-        let actions: Vec<std::boxed::Box<dyn std::any::Any>> = msgs.drain(..).collect();
+        let actions: Vec<std::boxed::Box<dyn std::any::Any>> = std::mem::take(&mut msgs);
         assert!(
             actions
                 .iter()
