@@ -36,6 +36,32 @@ pub enum FontError {
     Parse(String),
 }
 
+/// 字体字族: 等宽(代码/日志)与比例(正文阅读)两张内嵌脸分流。
+///
+/// 默认恒 [`FontFamily::Mono`] —— 日志产品行为零变化; 正文阅读面
+/// 显式选 [`FontFamily::Reading`] (SPEC-reading-font-2026-12-14)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FontFamily {
+    /// 等宽(Sarasa Mono SC 子集): 代码块/日志对齐与可辨。
+    Mono,
+    /// 比例(Sarasa Gothic SC Regular 子集): 长文阅读。
+    Reading,
+}
+
+impl FontFamily {
+    /// 正文阅读行高倍率下限(1.6×字号; CSS line-height 口径)。
+    pub const READING_LINE_HEIGHT_MUL: f32 = 1.6;
+
+    /// 行高倍率下限: [`FontFamily::Reading`] 需要松行距提升长文可读性;
+    /// [`FontFamily::Mono`] 无下限, 取字体自然行高。
+    pub fn line_height_min_mul(self) -> Option<f32> {
+        match self {
+            FontFamily::Mono => None,
+            FontFamily::Reading => Some(Self::READING_LINE_HEIGHT_MUL),
+        }
+    }
+}
+
 /// 已加载的字体(fontdue 句柄 + 来源描述)。
 pub struct Font {
     inner: fontdue::Font,
@@ -151,6 +177,45 @@ impl Font {
     }
 }
 
+/// 双字族字体集: 等宽脸 + 正文比例脸。
+///
+/// 等宽脸沿用 [`Font::load`] 策略(内嵌优先,系统兜底);正文脸只走内嵌
+/// ——解析失败降级等宽并记 error,不加载系统字体(系统 CJK 展开 ~160MB,
+/// 见模块文档),不 panic。
+pub struct FontSet {
+    mono: Font,
+    reading: Option<Font>,
+}
+
+impl FontSet {
+    /// 加载双字族字体集。
+    pub fn load() -> Self {
+        Self {
+            mono: Font::load(),
+            reading: Self::resolve_reading(Font::try_embedded_reading()),
+        }
+    }
+
+    /// 正文脸解析结果归一: 失败降级 [`None`] 并记 error(测试注入口)。
+    fn resolve_reading(reading: Result<Font, FontError>) -> Option<Font> {
+        match reading {
+            Ok(font) => Some(font),
+            Err(e) => {
+                log::error!("内嵌正文字体解析失败({e}),正文降级等宽字体");
+                None
+            }
+        }
+    }
+
+    /// 取指定字族字体;正文脸不可用时回退等宽脸。
+    pub fn get(&self, family: FontFamily) -> &Font {
+        match family {
+            FontFamily::Mono => &self.mono,
+            FontFamily::Reading => self.reading.as_ref().unwrap_or(&self.mono),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,5 +296,48 @@ mod tests {
         let font = Font::load();
         assert_ne!(font.inner.lookup_glyph_index('你'), 0);
         assert!(font.line_height(16.0) > 16.0);
+    }
+
+    #[test]
+    fn fontset_load_yields_mono_and_reading_faces() {
+        let set = FontSet::load();
+        let mono = set.get(FontFamily::Mono);
+        let reading = set.get(FontFamily::Reading);
+        for (name, font) in [("mono", mono), ("reading", reading)] {
+            assert_ne!(
+                font.inner.lookup_glyph_index('你'),
+                0,
+                "{name} 必须覆盖中文"
+            );
+        }
+        // 等宽脸 W/i 同宽; 比例脸 W/i 异宽 —— 两脸真的不同
+        let mono_w = mono.inner.metrics('W', 16.0).advance_width;
+        let mono_i = mono.inner.metrics('i', 16.0).advance_width;
+        assert!((mono_w - mono_i).abs() < 0.01, "等宽脸 W/i 应同宽");
+        let rw = reading.inner.metrics('W', 16.0).advance_width;
+        let ri = reading.inner.metrics('i', 16.0).advance_width;
+        assert!((rw - ri).abs() > 0.5, "正文脸 W/i 应异宽: {rw} vs {ri}");
+    }
+
+    #[test]
+    fn fontset_reading_failure_degrades_to_mono_without_panic() {
+        let degraded = FontSet::resolve_reading(Err(FontError::Parse("坏字节".into())));
+        assert!(degraded.is_none(), "解析失败必须降级 None");
+        let set = FontSet {
+            mono: Font::embedded_mono(),
+            reading: degraded,
+        };
+        assert_eq!(
+            set.get(FontFamily::Reading).source(),
+            set.get(FontFamily::Mono).source(),
+            "阅读脸不可用时 get(Reading) 必须回退等宽脸"
+        );
+    }
+
+    #[test]
+    fn reading_line_height_min_mul_is_1_6_and_mono_has_no_floor() {
+        assert_eq!(FontFamily::READING_LINE_HEIGHT_MUL, 1.6);
+        assert_eq!(FontFamily::Reading.line_height_min_mul(), Some(1.6));
+        assert_eq!(FontFamily::Mono.line_height_min_mul(), None);
     }
 }

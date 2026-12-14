@@ -10,6 +10,8 @@ use std::collections::HashMap;
 
 use etagere::{BucketedAtlasAllocator, size2};
 
+use super::font::FontFamily;
+
 /// 单个字形在图集中的信息。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GlyphInfo {
@@ -115,8 +117,8 @@ pub struct GlyphAtlas {
     width: u32,
     /// 行主序 alpha 位图。
     pixels: Vec<u8>,
-    /// (字符，像素字号) → 图集信息。
-    glyphs: HashMap<(char, u16), GlyphInfo>,
+    /// (字族，字符，像素字号) → 图集信息。
+    glyphs: HashMap<(FontFamily, char, u16), GlyphInfo>,
     /// (图标 id，物理像素边长) → 图集信息。
     masks: HashMap<(u16, u16), GlyphInfo>,
     /// 尚未上传 GPU 的脏区域 (min_x, min_y, max_x, max_y), 纹素坐标。
@@ -153,14 +155,18 @@ impl GlyphAtlas {
 
     /// 取字形信息; 未缓存则栅格化并放入图集。
     ///
+    /// 缓存键含字族(`SPEC-reading-font`): 同字同号两族各缓存一条,
+    /// 防止正文比例字形与等宽字形串脸。`font` 必须与 `family` 对应脸一致。
+    ///
     /// 返回的字形信息 Copy 出图集借用，避免与后续 &mut 调用冲突。
     pub fn get_or_rasterize(
         &mut self,
+        family: FontFamily,
         font: &fontdue::Font,
         ch: char,
         px: u16,
     ) -> Result<GlyphInfo, AtlasError> {
-        let key = (ch, px);
+        let key = (family, ch, px);
         if let Some(info) = self.glyphs.get(&key) {
             return Ok(*info);
         }
@@ -333,8 +339,12 @@ mod tests {
     fn two_glyphs_no_overlap() {
         let font = test_font();
         let mut atlas = GlyphAtlas::new();
-        let a = atlas.get_or_rasterize(&font, '你', 16).unwrap();
-        let b = atlas.get_or_rasterize(&font, '好', 16).unwrap();
+        let a = atlas
+            .get_or_rasterize(FontFamily::Mono, &font, '你', 16)
+            .unwrap();
+        let b = atlas
+            .get_or_rasterize(FontFamily::Mono, &font, '好', 16)
+            .unwrap();
         // 矩形不相交
         let overlap = a.uv_min.0 < b.uv_max.0
             && b.uv_min.0 < a.uv_max.0
@@ -348,12 +358,45 @@ mod tests {
     fn cache_hit_rasterizes_once() {
         let font = test_font();
         let mut atlas = GlyphAtlas::new();
-        let first = atlas.get_or_rasterize(&font, '世', 16).unwrap();
-        let second = atlas.get_or_rasterize(&font, '世', 16).unwrap();
+        let first = atlas
+            .get_or_rasterize(FontFamily::Mono, &font, '世', 16)
+            .unwrap();
+        let second = atlas
+            .get_or_rasterize(FontFamily::Mono, &font, '世', 16)
+            .unwrap();
         assert_eq!(first, second);
         assert_eq!(atlas.glyph_count(), 1);
         // 不同字号是不同缓存项
-        atlas.get_or_rasterize(&font, '世', 24).unwrap();
+        atlas
+            .get_or_rasterize(FontFamily::Mono, &font, '世', 24)
+            .unwrap();
+        assert_eq!(atlas.glyph_count(), 2);
+    }
+
+    #[test]
+    fn family_keyed_cache_keeps_faces_apart() {
+        // 同一字形、同一字号, 两族必须各缓存一条 —— 键漏族会让正文串回等宽脸。
+        let mono = Font::embedded_mono().inner().clone();
+        let reading = Font::embedded_reading().inner().clone();
+        let mut atlas = GlyphAtlas::new();
+        let m = atlas
+            .get_or_rasterize(FontFamily::Mono, &mono, 'W', 16)
+            .unwrap();
+        let r = atlas
+            .get_or_rasterize(FontFamily::Reading, &reading, 'W', 16)
+            .unwrap();
+        assert_eq!(atlas.glyph_count(), 2, "两族各一条缓存");
+        assert!(
+            (m.advance - r.advance).abs() > 0.5,
+            "两族 W 前进宽应不同: mono {} vs reading {}",
+            m.advance,
+            r.advance
+        );
+        // 同族再取是缓存命中, 不新增
+        let again = atlas
+            .get_or_rasterize(FontFamily::Reading, &reading, 'W', 16)
+            .unwrap();
+        assert_eq!(again, r);
         assert_eq!(atlas.glyph_count(), 2);
     }
 
@@ -362,7 +405,9 @@ mod tests {
         let font = test_font();
         let mut atlas = GlyphAtlas::new();
         assert_eq!(atlas.take_dirty(), None);
-        let a = atlas.get_or_rasterize(&font, '你', 16).unwrap();
+        let a = atlas
+            .get_or_rasterize(FontFamily::Mono, &font, '你', 16)
+            .unwrap();
         let dirty = atlas.take_dirty().expect("栅格化后必须有脏区域");
         assert!(dirty.0 <= a.uv_min.0 && dirty.2 >= a.uv_max.0);
         assert_eq!(atlas.take_dirty(), None, "脏区域取走后必须清空");
@@ -372,7 +417,7 @@ mod tests {
     fn atlas_full_reports_error() {
         let font = test_font();
         let mut atlas = GlyphAtlas::with_size(8); // 微型图集
-        let result = atlas.get_or_rasterize(&font, '你', 16);
+        let result = atlas.get_or_rasterize(FontFamily::Mono, &font, '你', 16);
         assert!(matches!(result, Err(AtlasError::Full { .. })));
     }
 
@@ -380,7 +425,9 @@ mod tests {
     fn space_glyph_uses_no_atlas_space() {
         let font = test_font();
         let mut atlas = GlyphAtlas::new();
-        let info = atlas.get_or_rasterize(&font, ' ', 16).unwrap();
+        let info = atlas
+            .get_or_rasterize(FontFamily::Mono, &font, ' ', 16)
+            .unwrap();
         assert_eq!(info.width, 0);
         assert!(info.advance > 0.0, "空格必须有前进宽度");
         assert_eq!(atlas.take_dirty(), None, "无位图字形不产生脏区域");
@@ -390,7 +437,9 @@ mod tests {
     fn glyph_bearing_y_points_to_bitmap_top() {
         let font = test_font();
         let mut atlas = GlyphAtlas::new();
-        let info = atlas.get_or_rasterize(&font, 'A', 16).unwrap();
+        let info = atlas
+            .get_or_rasterize(FontFamily::Mono, &font, 'A', 16)
+            .unwrap();
         let (metrics, _) = font.rasterize('A', 16.0);
         assert_eq!(
             info.bearing_y,

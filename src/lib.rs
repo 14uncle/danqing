@@ -56,8 +56,8 @@ pub use render::{
     RenderError, ScaleMode, TextBatch,
 };
 pub use text::{
-    AtlasError, Font, FontError, GlyphAtlas, GlyphInfo, Line, RunLine, RunSpan, break_lines,
-    break_runs, to_crlf, to_lf,
+    AtlasError, Font, FontError, FontFamily, FontSet, GlyphAtlas, GlyphInfo, Line, RunLine,
+    RunSpan, break_lines, break_runs, to_crlf, to_lf,
 };
 pub use text::{fit, selection};
 pub use theme::{

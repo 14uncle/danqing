@@ -11,7 +11,7 @@ use std::ops::Range;
 use crate::Color;
 use crate::render::DrawTarget;
 use crate::render::LinearRgba;
-use crate::text::{Font, GlyphAtlas};
+use crate::text::{FontFamily, FontSet, GlyphAtlas};
 
 /// 无裁剪时使用的极大安全矩形 (像素坐标)。
 const NO_CLIP_MIN: [f32; 2] = [-1_000_000.0; 2];
@@ -37,11 +37,11 @@ struct GlyphInstance {
     clip_max: [f32; 2],
 }
 
-/// 文本收集器：字体 + 图集 + 一帧内的字形实例。
+/// 文本收集器：字族字体集 + 图集 + 一帧内的字形实例。
 ///
 /// 持久存在 (字体与图集跨帧复用); 每帧 [`Self::clear`] 清空实例列表。
 pub struct TextBatch {
-    font: Font,
+    fonts: FontSet,
     atlas: GlyphAtlas,
     instances: Vec<GlyphInstance>,
     /// 裁剪矩形栈;`None` 表示当前裁剪区为空 (完全裁剪)。
@@ -59,10 +59,10 @@ pub struct TextBatch {
 }
 
 impl TextBatch {
-    /// 新建：按策略加载字体 (内嵌黑体优先，系统兜底), 建默认图集。
+    /// 新建：加载双字族字体集 (等宽 + 正文比例), 建默认图集。
     pub fn new() -> Self {
         Self {
-            font: Font::load(),
+            fonts: FontSet::load(),
             atlas: GlyphAtlas::new(),
             instances: Vec::new(),
             clip_stack: Vec::new(),
@@ -145,26 +145,65 @@ impl TextBatch {
         self.clip_stack.iter().rev().find_map(|r| *r)
     }
 
-    /// 字体来源描述 (诊断用)。
+    /// 字体来源描述 (诊断用; 默认等宽脸)。
     pub fn font_source(&self) -> &str {
-        self.font.source()
+        self.fonts.get(FontFamily::Mono).source()
     }
 
-    /// 建议行高 (**逻辑像素**; `px` 为逻辑字号, 预期整数值 —— 主题字号档皆整数;
-    /// 分数值在 s=1.0 下会经 phys_px 取整, 与引入前行为不等价)。
-    pub fn line_height(&self, px: f32) -> f32 {
-        self.font.line_height(self.phys_px(px)) / self.scale
+    /// 字体来源描述 (诊断用; 指定字族)。
+    pub fn font_source_in(&self, family: FontFamily) -> &str {
+        self.fonts.get(family).source()
     }
 
-    /// 指定逻辑字号下的 ascent(基线到行顶的距离, **逻辑像素**; `px` 预期整数值, 同 [`Self::line_height`])。
-    pub fn ascent(&self, px: f32) -> f32 {
+    /// 字族自然行高 (无行距下限, **逻辑像素**)。
+    fn natural_line_height(&self, family: FontFamily, px: f32) -> f32 {
+        self.fonts.get(family).line_height(self.phys_px(px)) / self.scale
+    }
+
+    /// 字族自然 ascent(字体度量原值, **逻辑像素**)。
+    fn natural_ascent(&self, family: FontFamily, px: f32) -> f32 {
         let phys = self.phys_px(px);
-        self.font
+        self.fonts
+            .get(family)
             .inner()
             .horizontal_line_metrics(phys)
             .map(|m| m.ascent)
             .unwrap_or(phys * 0.8)
             / self.scale
+    }
+
+    /// 指定字族的建议行高 (**逻辑像素**; `px` 为逻辑字号, 预期整数值 —— 主题字号档皆整数;
+    /// 分数值在 s=1.0 下会经 phys_px 取整, 与引入前行为不等价)。
+    ///
+    /// [`FontFamily::Reading`] 带 1.6× 字号的行距下限 (`FontFamily::READING_LINE_HEIGHT_MUL`,
+    /// CSS line-height 口径): 长文阅读的行间呼吸, 靠它而非字体自带度量。
+    /// [`FontFamily::Mono`] 无下限, 取字体自然行高 (日志对齐行为不变)。
+    pub fn line_height_in(&self, family: FontFamily, px: f32) -> f32 {
+        let natural = self.natural_line_height(family, px);
+        match family.line_height_min_mul() {
+            Some(mul) => natural.max(px * mul),
+            None => natural,
+        }
+    }
+
+    /// 建议行高 (默认等宽字族; **逻辑像素**, 同 [`Self::line_height_in`])。
+    pub fn line_height(&self, px: f32) -> f32 {
+        self.line_height_in(FontFamily::Mono, px)
+    }
+
+    /// 指定字族下基线相对行盒顶的偏移 (**逻辑像素**; `px` 预期整数值, 同 [`Self::line_height_in`])。
+    ///
+    /// 行高被字族下限抬高时 (如 Reading 的 1.6×), 多余行距对半分到基线上下
+    /// (CSS half-leading 口径) —— 文字落行盒中带, 不贴顶。
+    pub fn ascent_in(&self, family: FontFamily, px: f32) -> f32 {
+        let natural = self.natural_ascent(family, px);
+        let leading = self.line_height_in(family, px) - self.natural_line_height(family, px);
+        natural + leading / 2.0
+    }
+
+    /// 指定逻辑字号下的 ascent(默认等宽字族; **逻辑像素**; `px` 预期整数值, 同 [`Self::line_height`])。
+    pub fn ascent(&self, px: f32) -> f32 {
+        self.ascent_in(FontFamily::Mono, px)
     }
 
     /// 单行文本在高度 `box_h` 的盒子里**垂直居中**时, 基线相对盒子顶的偏移
@@ -193,7 +232,8 @@ impl TextBatch {
     /// 指定逻辑字号下的 descent(基线到行底的距离, **逻辑像素**; `px` 预期整数值, 同 [`Self::line_height`])。
     pub fn descent(&self, px: f32) -> f32 {
         let phys = self.phys_px(px);
-        self.font
+        self.fonts
+            .get(FontFamily::Mono)
             .inner()
             .horizontal_line_metrics(phys)
             .map(|m| m.descent.abs())
@@ -201,12 +241,15 @@ impl TextBatch {
             / self.scale
     }
 
-    /// 测量单行文本宽度 (**逻辑像素**; 逐字前进宽度之和 ÷scale; 顺带预热图集缓存)。
-    pub fn measure(&mut self, text: &str, px: u16) -> f32 {
+    /// 测量单行文本宽度 (指定字族; **逻辑像素**; 逐字前进宽度之和 ÷scale; 顺带预热图集缓存)。
+    pub fn measure_in(&mut self, family: FontFamily, text: &str, px: u16) -> f32 {
         let phys = self.phys_px(f32::from(px)) as u16;
         let mut width = 0.0;
         for ch in text.chars() {
-            match self.atlas.get_or_rasterize(self.font.inner(), ch, phys) {
+            match self
+                .atlas
+                .get_or_rasterize(family, self.fonts.get(family).inner(), ch, phys)
+            {
                 Ok(info) => width += info.advance,
                 Err(err) => log::warn!("测量时栅格化失败，按 0 宽计：{err}"),
             }
@@ -214,25 +257,42 @@ impl TextBatch {
         width / self.scale
     }
 
-    /// 按字排版一段单行文本：从 (x, baseline) 起逐字放置 (**逻辑像素**坐标)。
+    /// 测量单行文本宽度 (默认等宽字族; **逻辑像素**, 同 [`Self::measure_in`])。
+    pub fn measure(&mut self, text: &str, px: u16) -> f32 {
+        self.measure_in(FontFamily::Mono, text, px)
+    }
+
+    /// 按字排版一段单行文本 (指定字族)：从 (x, baseline) 起逐字放置 (**逻辑像素**坐标)。
     ///
     /// 内部 ×scale 转物理域: 按 `round(px×scale)` 物理字号栅格化、
     /// 落点吸附物理像素格。排版失败的字形 (如图集已满) 记录日志并跳过，不中断整行。
-    pub fn push_text(&mut self, text: &str, x: f32, baseline: f32, px: u16, color: Color) {
+    pub fn push_text_in(
+        &mut self,
+        family: FontFamily,
+        text: &str,
+        x: f32,
+        baseline: f32,
+        px: u16,
+        color: Color,
+    ) {
         let phys = self.phys_px(f32::from(px)) as u16;
         let mut pen_x = x * self.scale;
         let baseline = baseline * self.scale;
         let atlas_size = self.atlas.size() as f32;
         for ch in text.chars() {
-            let info = match self.atlas.get_or_rasterize(self.font.inner(), ch, phys) {
-                Ok(info) => info,
-                Err(err) => {
-                    // err 必须带上: 图集已满 (AtlasError::Full) 与 fontdue 栅格化失败
-                    // 在日志里靠它区分, 与 measure 路径对称 (R1 预警线, 2026-09-22 评审)。
-                    log::warn!("字形栅格化失败，跳过：{ch:?} ({phys}px 物理)：{err}");
-                    continue;
-                }
-            };
+            let info =
+                match self
+                    .atlas
+                    .get_or_rasterize(family, self.fonts.get(family).inner(), ch, phys)
+                {
+                    Ok(info) => info,
+                    Err(err) => {
+                        // err 必须带上: 图集已满 (AtlasError::Full) 与 fontdue 栅格化失败
+                        // 在日志里靠它区分, 与 measure 路径对称 (R1 预警线, 2026-09-22 评审)。
+                        log::warn!("字形栅格化失败，跳过：{ch:?} ({phys}px 物理)：{err}");
+                        continue;
+                    }
+                };
             if info.width > 0 {
                 // 字形落点吸附整数像素: dst 矩形与物理像素格对齐后, 线性采样
                 // 退化为逐纹素取值 —— 分数位置会让每个字形向邻像素渗色,
@@ -277,6 +337,11 @@ impl TextBatch {
             }
             pen_x += info.advance;
         }
+    }
+
+    /// 按字排版一段单行文本 (默认等宽字族; **逻辑像素**坐标, 同 [`Self::push_text_in`])。
+    pub fn push_text(&mut self, text: &str, x: f32, baseline: f32, px: u16, color: Color) {
+        self.push_text_in(FontFamily::Mono, text, x, baseline, px, color)
     }
 
     /// 按逻辑矩形绘制一个图标掩码（IconPark A8）。
@@ -729,6 +794,71 @@ mod tests {
         assert_eq!(c.a, 1.0, "alpha 不参与色彩空间转换");
     }
 
+    // ---- 字族（FontFamily: 等宽 / 正文比例）----
+
+    #[test]
+    fn mono_family_matches_legacy_api_verbatim() {
+        // 旧 API = Mono 薄包装, 必须逐值不变（日志产品零回退）。
+        let mut batch = TextBatch::new();
+        assert_eq!(
+            batch.measure("你好Ab", 15),
+            batch.measure_in(FontFamily::Mono, "你好Ab", 15)
+        );
+        assert_eq!(
+            batch.line_height(15.0),
+            batch.line_height_in(FontFamily::Mono, 15.0)
+        );
+        assert_eq!(batch.ascent(15.0), batch.ascent_in(FontFamily::Mono, 15.0));
+
+        let mut legacy = TextBatch::new();
+        legacy.push_text("你A", 1.0, 20.0, 15, Color::BLACK);
+        let mut explicit = TextBatch::new();
+        explicit.push_text_in(FontFamily::Mono, "你A", 1.0, 20.0, 15, Color::BLACK);
+        assert_eq!(legacy.instance_rects(), explicit.instance_rects());
+    }
+
+    #[test]
+    fn reading_line_height_floors_at_1_6x() {
+        let batch = TextBatch::new();
+        for px in [12.0_f32, 16.0, 20.0] {
+            assert!(
+                batch.line_height_in(FontFamily::Reading, px) >= px * 1.55,
+                "阅读行高 {}@{px}px 必须 ≥1.55×字号",
+                batch.line_height_in(FontFamily::Reading, px)
+            );
+        }
+    }
+
+    #[test]
+    fn reading_ascent_splits_extra_leading_half() {
+        // 行高被 1.6× 下限抬高时, 多余行距对半分到基线上下（CSS line-height 口径）。
+        let batch = TextBatch::new();
+        let px = 16.0;
+        let lh = batch.line_height_in(FontFamily::Reading, px);
+        let natural = batch.natural_line_height(FontFamily::Reading, px);
+        let extra = lh - natural;
+        assert!(extra > 0.0, "16px 应触发 1.6× 下限, 才测得到半行距");
+        let expected = batch.natural_ascent(FontFamily::Reading, px) + extra / 2.0;
+        assert!(
+            (batch.ascent_in(FontFamily::Reading, px) - expected).abs() < 0.01,
+            "半行距应对分到基线上下"
+        );
+    }
+
+    #[test]
+    fn push_text_in_reading_uses_proportional_face() {
+        let mut mono = TextBatch::new();
+        mono.push_text_in(FontFamily::Mono, "W", 0.0, 20.0, 16, Color::BLACK);
+        let mut reading = TextBatch::new();
+        reading.push_text_in(FontFamily::Reading, "W", 0.0, 20.0, 16, Color::BLACK);
+        let mw = mono.instance_rects()[0].size.width;
+        let rw = reading.instance_rects()[0].size.width;
+        assert!(
+            (mw - rw).abs() > 0.5,
+            "同字两族字形宽应不同: mono {mw} vs reading {rw}"
+        );
+    }
+
     fn test_mask() -> Vec<u8> {
         let mut mask = vec![0u8; 64 * 64];
         for y in 16..48 {
@@ -895,7 +1025,8 @@ mod tests {
         let batch = TextBatch::new();
         let d = batch.descent(16.0);
         let expected = batch
-            .font
+            .fonts
+            .get(FontFamily::Mono)
             .inner()
             .horizontal_line_metrics(16.0)
             .unwrap()

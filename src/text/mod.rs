@@ -15,5 +15,5 @@ pub mod selection;
 pub(crate) use atlas::resize_alpha;
 pub use atlas::{AtlasError, GlyphAtlas, GlyphInfo};
 pub use crlf::{to_crlf, to_lf};
-pub use font::{Font, FontError};
+pub use font::{Font, FontError, FontFamily, FontSet};
 pub use line_layout::{Line, RunLine, RunSpan, break_lines, break_runs};
