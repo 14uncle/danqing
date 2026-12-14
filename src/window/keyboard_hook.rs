@@ -71,6 +71,34 @@ impl ModState {
     fn down(&self) -> bool {
         self.generic || self.left || self.right
     }
+
+    /// 用组级物理真值重设三路簿记 (系统同步自愈用)。
+    ///
+    /// 三路同置同一真值: 组级状态只能回答「这组键是否在按」, 不区分左右;
+    /// 调用方在每次同步后紧接着喂入本事件, 单侧抬起事件随后只影响其本侧。
+    fn from_truth(down: bool) -> Self {
+        Self {
+            generic: down,
+            left: down,
+            right: down,
+        }
+    }
+}
+
+/// 修饰键物理状态快照 (组级, 左右合并)。
+///
+/// 由 [`physical_modifiers`] 从系统 `GetAsyncKeyState` 读取, 是校正事件簿记的
+/// **真值源**: 事件流里丢失的 key-up 从事件本身看不出来, 只能借这份快照发现。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ModifierState {
+    /// Ctrl 组任一键按下
+    pub ctrl: bool,
+    /// Shift 组任一键按下
+    pub shift: bool,
+    /// Alt 组任一键按下
+    pub alt: bool,
+    /// Win 组任一键按下
+    pub win: bool,
 }
 
 /// 物理 `Ctrl+V` (不含 Shift/Alt/Win) 匹配器。
@@ -107,6 +135,21 @@ impl CtrlVCombo {
             self.win.down(),
             self.armed,
         )
+    }
+
+    /// 用系统物理真值覆盖修饰键簿记 (key-up 丢失自愈)。
+    ///
+    /// 为什么: 钩子收不到的 key-up (锁屏/安全桌面切换期间、第三方钩子先行吞掉、
+    /// 注入事件标记不对称) 会让某组簿记永久停在「按下」, 组合键从此永不命中——
+    /// 表现为 Ctrl+V 静默失效, 直到同键再按一次或重启 (2026-12-14 实机: 诊断行
+    /// `win=true` 持续数十分钟, 同期 `GetAsyncKeyState` 已是抬起)。
+    /// 做法: 调用方在每个键事件喂入**之前**以 [`physical_modifiers`] 快照覆盖一次;
+    /// 两次同步之间的事件簿记照常增量生效, 同步不吞任何真实按键。
+    pub fn sync_modifiers(&mut self, state: ModifierState) {
+        self.ctrl = ModState::from_truth(state.ctrl);
+        self.shift = ModState::from_truth(state.shift);
+        self.alt = ModState::from_truth(state.alt);
+        self.win = ModState::from_truth(state.win);
     }
 
     /// 消费一个键事件, 返回裁决建议。
@@ -193,11 +236,31 @@ use std::sync::{Arc, Mutex};
 
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, KBDLLHOOKSTRUCT, KillTimer, LLKHF_INJECTED, MSG, PM_NOREMOVE,
     PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx,
     WH_KEYBOARD_LL, WM_KEYDOWN, WM_QUIT, WM_SYSKEYDOWN, WM_TIMER,
 };
+
+/// 当前物理修饰键状态 (系统真值, 组级)。
+///
+/// 为什么单独提供: [`CtrlVCombo`] 的修饰键全靠事件簿记, 事件不完整就失真——
+/// 一旦某个 key-up 没到钩子手里 (安全桌面/锁屏切换、第三方钩子先行吞掉、
+/// 注入事件标记不对称), 簿记就永久卡在「按下」。`GetAsyncKeyState` 读的是
+/// 系统维护的物理状态, 与事件投递路径无关, 是校正的唯一真值源。
+/// 成本: 每次 5 次 `GetAsyncKeyState` 无锁快调用, 可在钩子回调内每事件使用。
+pub fn physical_modifiers() -> ModifierState {
+    fn down(vk: u32) -> bool {
+        unsafe { (GetAsyncKeyState(vk as i32) as u16) & 0x8000 != 0 }
+    }
+    ModifierState {
+        ctrl: down(VK_CONTROL),
+        shift: down(VK_SHIFT),
+        alt: down(VK_MENU),
+        win: down(VK_LWIN) || down(VK_RWIN),
+    }
+}
 
 /// 低级钩子重装周期。
 ///
@@ -556,6 +619,39 @@ mod tests {
         let mut combo = CtrlVCombo::new();
         assert!(matches!(combo.feed(&key(VK_V, true)), ComboEvent::None));
         assert!(matches!(combo.feed(&key(VK_V, false)), ComboEvent::None));
+    }
+
+    /// 2026-12-14 实机故障回归: Win 的 key-up 丢失后, 系统真值同步必须让 Ctrl+V 复原。
+    #[test]
+    fn sync_modifiers_heals_lost_key_up() {
+        let mut combo = CtrlVCombo::new();
+        // 簿记看到 Win 按下; 其 key-up 被安全桌面/第三方钩子吞掉, 再也不会到达
+        combo.feed(&key(VK_LWIN, true));
+        assert!(matches!(combo.feed(&key(VK_V, true)), ComboEvent::None));
+        // 钩子每事件前同步系统真值: Win 实际已抬起 → 自愈
+        combo.sync_modifiers(ModifierState::default());
+        combo.feed(&key(VK_CONTROL, true));
+        assert!(matches!(combo.feed(&key(VK_V, true)), ComboEvent::Matched));
+    }
+
+    /// 同步是校正不是清空: 真实按住的修饰键必须保留匹配/排除语义。
+    #[test]
+    fn sync_modifiers_respects_physically_held_keys() {
+        // Ctrl 真实按住 → 仍命中
+        let mut combo = CtrlVCombo::new();
+        combo.sync_modifiers(ModifierState {
+            ctrl: true,
+            ..Default::default()
+        });
+        assert!(matches!(combo.feed(&key(VK_V, true)), ComboEvent::Matched));
+        // Win 真实按住 → Ctrl+Win+V 仍排除
+        let mut combo = CtrlVCombo::new();
+        combo.sync_modifiers(ModifierState {
+            ctrl: true,
+            win: true,
+            ..Default::default()
+        });
+        assert!(matches!(combo.feed(&key(VK_V, true)), ComboEvent::None));
     }
 
     #[test]
