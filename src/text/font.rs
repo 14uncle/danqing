@@ -179,20 +179,23 @@ impl Font {
 
 /// 双字族字体集: 等宽脸 + 正文比例脸。
 ///
-/// 等宽脸沿用 [`Font::load`] 策略(内嵌优先,系统兜底);正文脸只走内嵌
-/// ——解析失败降级等宽并记 error,不加载系统字体(系统 CJK 展开 ~160MB,
-/// 见模块文档),不 panic。
+/// 等宽脸沿用 [`Font::load`] 策略(内嵌优先,系统兜底);正文脸**懒加载**
+/// ——首次 `get(FontFamily::Reading)` 才解析(2026-12-15 基线对照: eager
+/// 解析让不读正文的产品白付 +140ms 解析 + ~39MB fontdue 展开)。解析失败
+/// 降级等宽并记 error,不加载系统字体(系统 CJK 展开 ~160MB,见模块文档),
+/// 不 panic。
 pub struct FontSet {
     mono: Font,
-    reading: Option<Font>,
+    /// `None` = 尚未解析(懒); `Some(None)` = 已尝试但降级(缓存失败,不重试)。
+    reading: std::sync::OnceLock<Option<Font>>,
 }
 
 impl FontSet {
-    /// 加载双字族字体集。
+    /// 加载等宽脸;正文脸延迟到首次使用再解析。
     pub fn load() -> Self {
         Self {
             mono: Font::load(),
-            reading: Self::resolve_reading(Font::try_embedded_reading()),
+            reading: std::sync::OnceLock::new(),
         }
     }
 
@@ -207,11 +210,15 @@ impl FontSet {
         }
     }
 
-    /// 取指定字族字体;正文脸不可用时回退等宽脸。
+    /// 取指定字族字体;正文脸首次取用才解析,不可用时回退等宽脸。
     pub fn get(&self, family: FontFamily) -> &Font {
         match family {
             FontFamily::Mono => &self.mono,
-            FontFamily::Reading => self.reading.as_ref().unwrap_or(&self.mono),
+            FontFamily::Reading => self
+                .reading
+                .get_or_init(|| Self::resolve_reading(Font::try_embedded_reading()))
+                .as_ref()
+                .unwrap_or(&self.mono),
         }
     }
 }
@@ -325,12 +332,40 @@ mod tests {
         assert!(degraded.is_none(), "解析失败必须降级 None");
         let set = FontSet {
             mono: Font::embedded_mono(),
-            reading: degraded,
+            reading: std::sync::OnceLock::from(degraded),
         };
         assert_eq!(
             set.get(FontFamily::Reading).source(),
             set.get(FontFamily::Mono).source(),
             "阅读脸不可用时 get(Reading) 必须回退等宽脸"
+        );
+    }
+
+    /// T4 出口回归锁（2026-12-15 基线对照）：FontSet 构造**不得**解析正文脸
+    /// ——eager 双脸解析曾让 showcase 付出 +140ms 解析 + ~39MB fontdue 展开。
+    /// 懒加载后不碰 Reading 的产品（showcase/日志线）零增量。
+    #[test]
+    fn fontset_reading_face_parses_lazily_on_first_get() {
+        let set = FontSet::load();
+        assert!(
+            set.reading.get().is_none(),
+            "load 后正文脸必须未解析（懒加载）"
+        );
+        let _ = set.get(FontFamily::Mono);
+        assert!(set.reading.get().is_none(), "get(Mono) 不得触发正文脸解析");
+        let first = set.get(FontFamily::Reading);
+        assert!(
+            set.reading.get().is_some(),
+            "首次 get(Reading) 必须触发解析"
+        );
+        assert!(
+            matches!(set.reading.get(), Some(Some(_))),
+            "内嵌正文脸应解析成功"
+        );
+        assert_eq!(
+            first.source(),
+            set.get(FontFamily::Reading).source(),
+            "解析结果必须缓存，不重复解析"
         );
     }
 
