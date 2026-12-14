@@ -21,6 +21,7 @@ use crate::markdown::{
     TokenClass, parse_markdown, render_markdown_capped,
 };
 use crate::render::{RectBatch, TextBatch};
+use crate::text::FontFamily;
 use crate::text::selection::{self, TextSelection};
 use crate::widget::{EventResult, IconKind, MsgQueue, Widget};
 use crate::{Color, Constraints, LightTheme, Point, Rect, Size, Theme};
@@ -57,6 +58,8 @@ pub struct Markdown {
     content: String,
     binding: Option<ContentBinding>,
     base_px: u16,
+    /// 正文字族（`SPEC-reading-font`）：prose 用所选族排版，代码恒 [`FontFamily::Mono`]。
+    font_family: FontFamily,
     text_color: Color,
     secondary_color: Color,
     accent_color: Color,
@@ -115,6 +118,7 @@ impl Markdown {
             content: content.into(),
             binding: None,
             base_px: theme.font_size_body(),
+            font_family: FontFamily::Mono,
             text_color: theme.text_primary(),
             secondary_color: theme.text_secondary(),
             accent_color: theme.accent(),
@@ -146,6 +150,19 @@ impl Markdown {
         self.base_px = size;
         self.cached = None;
         self
+    }
+
+    /// 设置正文字族（`SPEC-reading-font`）：prose 按所选族排版，
+    /// 代码块/行内代码恒 [`FontFamily::Mono`]。默认 [`FontFamily::Mono`]（行为不变）。
+    pub fn font_family(mut self, family: FontFamily) -> Self {
+        self.font_family = family;
+        self.cached = None;
+        self
+    }
+
+    /// 样式 → 字族：等宽样式（行内码/代码 token）恒 Mono，其余 prose 用所选族。
+    fn family_of(&self, style: TextStyle) -> FontFamily {
+        family_of(self.font_family, style)
     }
 
     /// 设置正文换行预算（px）。段落/标题/列表/代码按此宽换行；**表格仍按
@@ -324,10 +341,11 @@ impl Markdown {
     /// 排版缓存 + 行模型/代码块几何一起重建（重排时调用一次）。
     fn rebuild_caches(&mut self, rendered: RenderDoc, width: f32, texts: &mut TextBatch) {
         let base_px = self.base_px;
+        let family = self.font_family;
         let (rows, links) = build_rows(&rendered, &mut |ch, style| {
             let px = (style.size * f32::from(base_px)).round().max(1.0) as u16;
             // 栈缓冲编码，避免逐字符 String 分配（review O7）。
-            texts.measure(ch.encode_utf8(&mut [0u8; 4]), px)
+            texts.measure_in(family_of(family, style), ch.encode_utf8(&mut [0u8; 4]), px)
         });
         self.rows = rows;
         self.link_ranges = links;
@@ -423,6 +441,17 @@ impl Markdown {
     }
 }
 
+/// 样式 → 字族（`SPEC-reading-font`）：等宽样式（行内码/代码 token）恒 Mono，
+/// 其余 prose 用文档所选族。measure / paint / 行模型三方共用，防止几何与
+/// 绘制各走一族（选区漂移病灶）。
+fn family_of(doc_family: FontFamily, style: TextStyle) -> FontFamily {
+    if style.mono {
+        FontFamily::Mono
+    } else {
+        doc_family
+    }
+}
+
 /// 块纵向走位（paint 与代码块几何的**单一真源**）：每块顶部 y（相对块序列
 /// 起点）。空行块（分割线）只占半行高。
 fn block_tops(rendered: &RenderDoc) -> Vec<f32> {
@@ -498,12 +527,16 @@ impl Widget for Markdown {
                 let doc = parse_markdown(&self.content);
                 let metrics = Metrics {
                     text_size: f32::from(self.base_px),
-                    line_height: texts.line_height(f32::from(self.base_px)),
+                    line_height: texts.line_height_in(self.font_family, f32::from(self.base_px)),
                 };
                 let text_w = self.prose_width.unwrap_or(width);
                 let rendered =
                     render_markdown_capped(&doc, metrics, width, text_w, &mut |ch, style| {
-                        texts.measure(ch.encode_utf8(&mut [0u8; 4]), self.px_of(style))
+                        texts.measure_in(
+                            self.family_of(style),
+                            ch.encode_utf8(&mut [0u8; 4]),
+                            self.px_of(style),
+                        )
                     });
                 self.rebuild_caches(rendered, width, texts);
             }
@@ -516,14 +549,20 @@ impl Widget for Markdown {
             let doc = parse_markdown(&self.content);
             let metrics = Metrics {
                 text_size: f32::from(self.base_px),
-                line_height: texts.line_height(f32::from(self.base_px)),
+                line_height: texts.line_height_in(self.font_family, f32::from(self.base_px)),
             };
             let rendered = render_markdown_capped(
                 &doc,
                 metrics,
                 f32::INFINITY,
                 f32::INFINITY,
-                &mut |ch, style| texts.measure(ch.encode_utf8(&mut [0u8; 4]), self.px_of(style)),
+                &mut |ch, style| {
+                    texts.measure_in(
+                        self.family_of(style),
+                        ch.encode_utf8(&mut [0u8; 4]),
+                        self.px_of(style),
+                    )
+                },
             );
             self.rebuild_caches(rendered, f32::INFINITY, texts);
         }
@@ -636,7 +675,9 @@ impl Widget for Markdown {
                     .first()
                     .map(|s| self.px_of(rendered.styles[s.style]))
                     .unwrap_or(self.base_px);
-                let ascent = texts.ascent(f32::from(line_px));
+                // 行基线取**文档字族**的 half-leading（行盒高 = metrics.line_height
+                // 同源取自本族）——同段混排内联码共享基线; Mono 文档退化为旧 ascent。
+                let ascent = texts.ascent_in(self.font_family, f32::from(line_px));
                 // 表格行高大于字高：文字纵向居中（元宝表格的呼吸感）。
                 let baseline = if block.kind == BlockKind::Table {
                     ty + (block.line_height - f32::from(line_px)) * 0.5 + ascent
@@ -669,10 +710,11 @@ impl Widget for Markdown {
                         continue;
                     }
                     let color = self.color_of(style, in_code);
-                    texts.push_text(&span.text, x, baseline, px, color);
+                    let fam = family_of(self.font_family, style);
+                    texts.push_text_in(fam, &span.text, x, baseline, px, color);
                     if style.bold {
                         // faux-bold：同字形错位双绘（单字体现实）。
-                        texts.push_text(&span.text, x + 0.5, baseline, px, color);
+                        texts.push_text_in(fam, &span.text, x + 0.5, baseline, px, color);
                     }
                     if style.is_link() {
                         rects.push_rect(
@@ -1649,5 +1691,139 @@ mod tests {
         md.event(&press, area, &mut msgs);
         md.event(&release, area, &mut msgs);
         assert!(md.selected_text().is_none());
+    }
+
+    // ---- 字族（SPEC-reading-font）：正文比例 / 代码恒等宽 ----
+
+    /// 默认字族 = Mono：不调 `font_family` 与显式 Mono 逐值一致
+    ///（布局尺寸、逐字几何、字形落点全同——「默认 Mono 逐值不变」回归锁）。
+    #[test]
+    fn default_family_is_mono_and_layouts_verbatim() {
+        let content = "段落`码`行";
+        let mut def = Markdown::new(content);
+        let mut mono = Markdown::new(content).font_family(FontFamily::Mono);
+        let (mut td, mut tm) = (TextBatch::new(), TextBatch::new());
+        let sd = def.layout(Constraints::loose(Size::new(300.0, 900.0)), &mut td);
+        let sm = mono.layout(Constraints::loose(Size::new(300.0, 900.0)), &mut tm);
+        assert_eq!(sd, sm, "布局尺寸必须逐值一致");
+        assert_eq!(
+            def.rows[0].widths, mono.rows[0].widths,
+            "逐字几何必须逐值一致"
+        );
+        let (mut rd, mut rm) = (RectBatch::new(), RectBatch::new());
+        def.paint(
+            Rect::from_xywh(0.0, 0.0, sd.width, sd.height),
+            &mut rd,
+            &mut td,
+        );
+        mono.paint(
+            Rect::from_xywh(0.0, 0.0, sm.width, sm.height),
+            &mut rm,
+            &mut tm,
+        );
+        assert_eq!(
+            td.instance_rects(),
+            tm.instance_rects(),
+            "字形落点必须逐值一致"
+        );
+    }
+
+    /// 逐字几何按字族路由：prose 用 Reading 度量，行内码恒 Mono。
+    #[test]
+    fn reading_family_routes_prose_and_code_measures() {
+        let mut md = Markdown::new("W `W` W").font_family(FontFamily::Reading);
+        let mut texts = TextBatch::new();
+        md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut texts);
+        let px = md.base_px;
+        let w_read = texts.measure_in(FontFamily::Reading, "W", px);
+        let w_mono = texts.measure_in(FontFamily::Mono, "W", px);
+        assert!((w_read - w_mono).abs() > 0.5, "前提: 两族 W 前进宽应不同");
+        let row = &md.rows[0];
+        assert_eq!(row.text, "W W W");
+        assert_eq!(row.widths[0], w_read, "首字 prose 按 Reading 度量");
+        assert_eq!(row.widths[2], w_mono, "行内码按 Mono 度量");
+        assert_eq!(row.widths[4], w_read, "尾字 prose 按 Reading 度量");
+    }
+
+    /// Reading 行高带 1.6× 下限随文档行盒走；Mono 行高不变。
+    #[test]
+    fn reading_rows_carry_family_line_height() {
+        let mut texts = TextBatch::new();
+        let mut md = Markdown::new("甲甲").font_family(FontFamily::Reading);
+        md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut texts);
+        let lh = md.rows[0].height;
+        assert_eq!(
+            lh,
+            texts.line_height_in(FontFamily::Reading, f32::from(md.base_px)),
+            "行盒高取 Reading 行高"
+        );
+        assert!(lh >= 1.55 * f32::from(md.base_px), "阅读行高 ≥1.55×字号");
+        let mut mono = Markdown::new("甲甲");
+        mono.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut texts);
+        assert_eq!(
+            mono.rows[0].height,
+            texts.line_height(f32::from(mono.base_px)),
+            "Mono 行高取自然度量"
+        );
+    }
+
+    /// 字形落点按族路由：prose 用比例脸位图、行内码恒等宽脸位图。
+    #[test]
+    fn paint_routes_glyph_faces_by_style() {
+        fn first_glyph(content: &str, family: Option<FontFamily>) -> Rect {
+            let mut md = Markdown::new(content);
+            if let Some(f) = family {
+                md = md.font_family(f);
+            }
+            let mut texts = TextBatch::new();
+            let size = md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut texts);
+            let mut rects = RectBatch::new();
+            md.paint(
+                Rect::from_xywh(0.0, 0.0, size.width, size.height),
+                &mut rects,
+                &mut texts,
+            );
+            texts.instance_rects()[0]
+        }
+        // prose "W"：两族位图宽不同（比例 vs 等宽字面）。
+        let p_read = first_glyph("W", Some(FontFamily::Reading));
+        let p_mono = first_glyph("W", Some(FontFamily::Mono));
+        assert!(
+            (p_read.size.width - p_mono.size.width).abs() > 0.5,
+            "prose 位图宽应随族变化"
+        );
+        // 行内码 "`W`"：两族位图完全一致（恒 Mono）。
+        let c_read = first_glyph("`W`", Some(FontFamily::Reading));
+        let c_mono = first_glyph("`W`", Some(FontFamily::Mono));
+        assert_eq!(c_read.size, c_mono.size, "代码字形必须恒等宽脸");
+        assert_eq!(c_mono.size, p_mono.size, "代码字形与 Mono prose 同脸");
+    }
+
+    /// Reading 基线带 half-leading：字形 y == 行顶 + ascent_in(Reading) − bearing。
+    #[test]
+    fn reading_paint_baseline_uses_family_ascent() {
+        let mut md = Markdown::new("你").font_family(FontFamily::Reading);
+        let mut texts = TextBatch::new();
+        let size = md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut texts);
+        let mut rects = RectBatch::new();
+        let mut painted = TextBatch::new();
+        md.paint(
+            Rect::from_xywh(0.0, 0.0, size.width, size.height),
+            &mut rects,
+            &mut painted,
+        );
+        let inst = painted.instance_rects()[0];
+        let px = f32::from(md.base_px);
+        let baseline = md.rows[0].top + texts.ascent_in(FontFamily::Reading, px);
+        let font = crate::text::Font::embedded_reading();
+        let m = font.inner().metrics('你', px);
+        let bearing = (m.ymin + m.height as i32) as f32;
+        let expect_y = (baseline - bearing).round();
+        assert!(
+            (inst.origin.y - expect_y).abs() <= 0.5,
+            "Reading 基线应含 half-leading: 实得 y={} 期望 {}",
+            inst.origin.y,
+            expect_y
+        );
     }
 }

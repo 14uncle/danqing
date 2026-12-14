@@ -215,6 +215,23 @@ pub trait Theme: Clone + Copy + std::fmt::Debug {
         120
     }
 
+    /// 阅读正文字号 (长文阅读面的正文基准字号; SPEC-reading-font)。
+    ///
+    /// 与 [`Theme::font_size_body`] 分开: 界面文案用 body, 连续阅读的
+    /// 回答/笔记正文用本档 (默认 16, 比 body 大一号)。
+    fn font_size_reading(&self) -> u16 {
+        16
+    }
+
+    /// 阅读正文行高倍率 (行高 ≥ 字号 × 本值; SPEC-reading-font)。
+    ///
+    /// 与 `FontFamily::READING_LINE_HEIGHT_MUL` 同源常量; 行高实际生效点
+    /// 在 `TextBatch::line_height_in(FontFamily::Reading, ..)`, 本 token 供
+    /// 产品侧派生间距共用同一口径。
+    fn line_height_reading(&self) -> f32 {
+        crate::text::FontFamily::READING_LINE_HEIGHT_MUL
+    }
+
     /// 标准控件高度 (按钮、输入框等单行表单控件)。
     ///
     /// 保证同类控件并排时默认对齐; 产品层可按需覆盖。
@@ -1530,6 +1547,30 @@ mod tests {
         assert_eq!(theme.radius_xl(), light.radius_xl());
         assert_eq!(theme.scrim(), light.scrim());
         assert_eq!(theme.easing_standard(), light.easing_standard());
+    }
+
+    #[test]
+    fn reading_tokens_default_and_align_with_font_family() {
+        // 带默认实现: 现有实现方（Light/Dark/Scene）零改动即得 16 / 1.6。
+        assert_eq!(LightTheme.font_size_reading(), 16);
+        assert_eq!(DarkTheme.font_size_reading(), 16);
+        assert_eq!(
+            SceneTheme::new(sample_dark_palette()).font_size_reading(),
+            16
+        );
+        for theme in [
+            LightTheme.line_height_reading(),
+            DarkTheme.line_height_reading(),
+        ] {
+            assert!((theme - 1.6).abs() < 1e-6, "行高倍率默认 1.6, 实得 {theme}");
+        }
+        // 与 FontFamily::READING_LINE_HEIGHT_MUL 同一口径, 防两处漂移。
+        assert_eq!(
+            LightTheme.line_height_reading(),
+            crate::text::FontFamily::Reading
+                .line_height_min_mul()
+                .unwrap()
+        );
     }
 
     #[test]
