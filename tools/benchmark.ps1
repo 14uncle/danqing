@@ -18,7 +18,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$exe = "..\.cargo-target\release\examples\$Example.exe"  # shared farm target (see .cargo/config.toml)
+$exe = "target\release\examples\$Example.exe"  # 本仓独立 target (2026-09-10 共享 .cargo-target 已废弃)
 
 if (-not (Test-Path $exe)) {
     Write-Host "building $Example (release)..."
