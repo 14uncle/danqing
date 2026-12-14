@@ -379,6 +379,10 @@ impl Scrollable {
     }
 
     fn handle_wheel(&mut self, delta: (f32, f32)) {
+        // 暂态越界（SPEC-block-polish T3）：滚动不放大越界——上界顶在滚动前
+        // 位置，上滚平滑回合法区后再照常限幅。
+        let max = self.max_offset();
+        let ceiling = max.y.max(self.scroll_offset.y);
         match self.axis {
             ScrollAxis::Vertical => {
                 self.scroll_offset.y -= delta.1 * self.scroll_speed;
@@ -394,9 +398,11 @@ impl Scrollable {
                 }
             }
         }
-        self.clamp_offset();
+        self.scroll_offset.x = self.scroll_offset.x.clamp(0.0, max.x);
+        self.scroll_offset.y = self.scroll_offset.y.clamp(0.0, ceiling);
         // 贴底跟随：滚离底部解钉、滚回底部再钉上（见 `bind_follow_bottom`）。
-        self.follow_pinned = self.scroll_offset.y >= self.max_offset().y - 0.5;
+        // 在底（|偏移-底| ≤ 0.5）才算钉底——越过底的暂态越界不判钉。
+        self.follow_pinned = (self.scroll_offset.y - max.y).abs() <= 0.5;
     }
 
     /// 垂直滚动条轨道矩形（内容超高才有；宽由调用者给——hit 用基础宽、
@@ -657,7 +663,8 @@ impl Scrollable {
             self.scroll_offset.x = (left / travel) * self.max_offset().x;
         }
         self.clamp_offset();
-        self.follow_pinned = self.scroll_offset.y >= self.max_offset().y - 0.5;
+        // 与 handle_wheel 同式（review 统一）：在底才算钉底。
+        self.follow_pinned = (self.scroll_offset.y - self.max_offset().y).abs() <= 0.5;
     }
 
     /// 导轨（收起态）绘制：一列短横手柄（侧位跟随 `outline_side`）；
@@ -884,8 +891,16 @@ impl Widget for Scrollable {
                 self.scroll_offset.y = self.max_offset().y;
             }
         }
-        // 子组件可能比视口小;滚动偏移需要重新限幅。
-        self.clamp_offset();
+        // 滚动限幅：钉底用户照常贴底（跟随语义，条 16）；非钉底不强钳上界
+        // ——暂态越界锚定（SPEC-block-polish T3）：内容变矮/视口变化致偏移
+        // 越界时保持原位（点击目标不动），用户下次滚动或内容增长自然回合法区。
+        if self.follow_pinned {
+            self.clamp_offset();
+        } else {
+            let max = self.max_offset();
+            self.scroll_offset.x = self.scroll_offset.x.clamp(0.0, max.x);
+            self.scroll_offset.y = self.scroll_offset.y.max(0.0);
+        }
         self.area.set(Rect::new(Point::ZERO, self.viewport_size));
         self.viewport_size
     }
@@ -1298,6 +1313,118 @@ mod tests {
         scroll.sync(&State { rev: 3 });
         scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
         assert!((scroll.scroll_offset.y - 900.0).abs() < f32::EPSILON);
+    }
+
+    /// 高度可变子件（暂态越界锚定复现；SPEC-block-polish T3）。
+    struct ShrinkProbe {
+        h: Rc<RefCell<f32>>,
+    }
+
+    impl Widget for ShrinkProbe {
+        fn sync(&mut self, _: &dyn std::any::Any) {}
+
+        fn layout(&mut self, c: Constraints, _: &mut TextBatch) -> Size {
+            c.constrain(Size::new(50.0, *self.h.borrow()))
+        }
+
+        fn paint(&self, _: Rect, _: &mut RectBatch, _: &mut TextBatch) {}
+
+        fn event(&mut self, _: &Event, _: Rect, _: &mut MsgQueue) -> EventResult {
+            EventResult::Ignored
+        }
+
+        fn children(&self) -> &[Node] {
+            &[]
+        }
+
+        fn children_mut(&mut self) -> &mut [Node] {
+            &mut []
+        }
+    }
+
+    /// T3 复现（SPEC-block-polish 判据①）：非钉底、近底部位置内容变矮 →
+    /// 偏移不得被拽到新底（点击目标原位 = 暂态越界锚定）；流式 rev 到达也不吸底。
+    #[test]
+    fn shrink_keeps_offset_when_not_pinned() {
+        let h = Rc::new(RefCell::new(1000.0f32));
+        let mut texts = TextBatch::new();
+        let mut scroll = Scrollable::new(ShrinkProbe { h: Rc::clone(&h) })
+            .scroll_speed(1.0)
+            .bind_follow_bottom(|rev: &u64| *rev);
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        // 滚到近底部但非底部：offset 850（max 900），解钉。
+        scroll.handle_wheel((0.0, -850.0));
+        assert_eq!(scroll.scroll_offset.y, 850.0);
+        assert!(!scroll.follow_pinned);
+        // 内容变矮 300（等价折叠）：max 600，offset 越界。
+        *h.borrow_mut() = 700.0;
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        assert_eq!(
+            scroll.scroll_offset.y, 850.0,
+            "非钉底变矮不得拽走（暂态越界锚定）"
+        );
+        // 流式 rev 到达：越界态不得吸底。
+        scroll.sync(&1u64);
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        assert_eq!(scroll.scroll_offset.y, 850.0, "越界态 rev 不吸底");
+    }
+
+    /// 钉底用户保持贴底（跟随语义零回退，条 16）。
+    #[test]
+    fn shrink_keeps_pinned_user_at_bottom() {
+        let h = Rc::new(RefCell::new(1000.0f32));
+        let mut texts = TextBatch::new();
+        let mut scroll = Scrollable::new(ShrinkProbe { h: Rc::clone(&h) })
+            .scroll_speed(1.0)
+            .bind_follow_bottom(|rev: &u64| *rev);
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        scroll.handle_wheel((0.0, -900.0));
+        assert!(scroll.follow_pinned);
+        *h.borrow_mut() = 700.0;
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        assert_eq!(scroll.scroll_offset.y, 600.0, "钉底用户贴新底（跟随语义）");
+    }
+
+    /// 暂态越界期间：上滚平滑回合法区、滚动不放大越界、不误判钉底。
+    #[test]
+    fn overscrolled_wheel_recovers_smoothly() {
+        let h = Rc::new(RefCell::new(1000.0f32));
+        let mut texts = TextBatch::new();
+        let mut scroll = Scrollable::new(ShrinkProbe { h: Rc::clone(&h) }).scroll_speed(1.0);
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        scroll.handle_wheel((0.0, -850.0));
+        *h.borrow_mut() = 700.0;
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        assert_eq!(scroll.scroll_offset.y, 850.0);
+        // 上滚一小格：平滑减，不先弹到底。
+        scroll.handle_wheel((0.0, 50.0));
+        assert_eq!(scroll.scroll_offset.y, 800.0, "上滚平滑回合法区");
+        assert!(!scroll.follow_pinned, "越界不得误判钉底");
+        // 下滚不放大越界（顶在滚动前位置）。
+        scroll.handle_wheel((0.0, -10.0));
+        assert_eq!(scroll.scroll_offset.y, 800.0, "越界不因滚动放大");
+        // 连续上滚回合法区后照常滚动。
+        scroll.handle_wheel((0.0, 500.0));
+        assert_eq!(scroll.scroll_offset.y, 300.0, "回合法区后正常滚动");
+    }
+
+    /// 越界期间滑块不出轨道（绘制钳位回归锁）。
+    #[test]
+    fn thumb_stays_in_track_while_overscrolled() {
+        let h = Rc::new(RefCell::new(1000.0f32));
+        let mut texts = TextBatch::new();
+        let mut scroll = Scrollable::new(ShrinkProbe { h: Rc::clone(&h) }).scroll_speed(1.0);
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        scroll.handle_wheel((0.0, -850.0));
+        *h.borrow_mut() = 700.0;
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        let area = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
+        let thumb = scroll.v_thumb_rect(area).expect("内容超高应有滑块");
+        let track = scroll.v_track(area, scroll.track_width).expect("应有轨道");
+        assert!(
+            thumb.origin.y + thumb.size.height <= track.origin.y + track.size.height + 0.5,
+            "越界期滑块不得画出轨道"
+        );
     }
 
     /// 内容不足一屏时跟随底部不得产生负偏移。
