@@ -65,6 +65,19 @@ fn ofl_mono_font_exists() {
 }
 
 #[test]
+fn ofl_reading_font_exists_and_within_size_budget() {
+    let path = assets_dir().join("fonts").join("ofl-reading.ttf");
+    assert!(path.exists(), "内嵌正文字体应存在: {}", path.display());
+    let meta = std::fs::metadata(&path).unwrap();
+    assert!(meta.len() > 0, "内嵌正文字体不应为空");
+    assert!(
+        meta.len() <= 3 * 1024 * 1024,
+        "内嵌正文字体应控制在 3 MB 以内, 实际 {} 字节",
+        meta.len()
+    );
+}
+
+#[test]
 fn ofl_license_exists() {
     let path = assets_dir().join("fonts").join("OFL.txt");
     assert!(path.exists(), "OFL 许可文件应存在: {}", path.display());

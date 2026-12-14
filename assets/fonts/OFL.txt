@@ -1,4 +1,5 @@
-Sarasa Mono SC (subset, SIL OFL 1.1)
+Sarasa Mono SC (subset, SIL OFL 1.1)  -> assets/fonts/ofl-mono.ttf
+Sarasa Gothic SC (subset, SIL OFL 1.1) -> assets/fonts/ofl-reading.ttf
   - https://github.com/be5invis/Sarasa-Gothic  (author: be5invis)
   - Derived from Iosevka (Latin) + Source Han Sans / Noto (CJK), both SIL OFL.
 

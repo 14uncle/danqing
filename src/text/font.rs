@@ -12,6 +12,10 @@
 /// 内嵌等效字节(Sarasa Mono SC / 思源等宽 GB2312 子集, OFL, 位于 `assets/fonts/ofl-mono.ttf`)。
 const EMBEDDED_MONO_BYTES: &[u8] = include_bytes!("../../assets/fonts/ofl-mono.ttf");
 
+/// 内嵌正文比例字节(Sarasa Gothic SC Regular GB2312 子集, OFL, 位于
+/// `assets/fonts/ofl-reading.ttf`)。
+const EMBEDDED_READING_BYTES: &[u8] = include_bytes!("../../assets/fonts/ofl-reading.ttf");
+
 /// 中文系统字体候选(按优先级,覆盖 Windows/macOS/Linux)。
 const SYSTEM_CJK_CANDIDATES: &[&str] = &[
     "Microsoft YaHei",
@@ -59,6 +63,21 @@ impl Font {
     /// 等宽网格 + 规整笔画, 日志/代码对齐与可辨皆优; 系统字体不可用时的兜底。
     pub fn embedded_mono() -> Self {
         Self::try_embedded_mono().expect("内嵌等宽字体必须可解析")
+    }
+
+    /// 解析内嵌正文比例字节 (私有, 供 `embedded_reading` 与回退路径共享)。
+    fn try_embedded_reading() -> Result<Self, FontError> {
+        Self::from_bytes(
+            EMBEDDED_READING_BYTES,
+            "embedded Sarasa Gothic SC subset (OFL)",
+        )
+    }
+
+    /// 加载内嵌中文正文字体(Sarasa Gothic SC Regular GB2312 子集, OFL)。
+    ///
+    /// 比例字形面,长文阅读用;代码/日志仍用 [`Self::embedded_mono`]。
+    pub fn embedded_reading() -> Self {
+        Self::try_embedded_reading().expect("内嵌正文字体必须可解析")
     }
 
     /// 尝试从系统加载中文字体;成功返回 Some。
@@ -157,6 +176,53 @@ mod tests {
         assert!(metrics.width > 0 && metrics.height > 0);
         assert!(bitmap.iter().any(|&a| a > 0), "位图必须非空");
         assert!(metrics.advance_width > 0.0);
+    }
+
+    #[test]
+    fn embedded_reading_parses_and_covers_cjk_latin_punctuation() {
+        let font = Font::embedded_reading();
+        for ch in [
+            '你', '好', 'A', 'z', '0', '9', '，', '。', '：', '—', '·', '+',
+        ] {
+            assert_ne!(
+                font.inner.lookup_glyph_index(ch),
+                0,
+                "内嵌正文字体必须覆盖 '{ch}'"
+            );
+        }
+    }
+
+    #[test]
+    fn embedded_reading_rasterizes_cjk_glyph() {
+        let font = Font::embedded_reading();
+        let (metrics, bitmap) = font.inner.rasterize('你', 16.0);
+        assert!(metrics.width > 0 && metrics.height > 0);
+        assert!(bitmap.iter().any(|&a| a > 0), "位图必须非空");
+        assert!(metrics.advance_width > 0.0);
+    }
+
+    #[test]
+    fn reading_face_is_proportional_and_mono_face_is_not() {
+        let mono = Font::embedded_mono();
+        let reading = Font::embedded_reading();
+        let mono_w = mono.inner.metrics('W', 16.0).advance_width;
+        let mono_i = mono.inner.metrics('i', 16.0).advance_width;
+        assert!(
+            (mono_w - mono_i).abs() < 0.01,
+            "等宽字体 W/i 前进宽应相等: {mono_w} vs {mono_i}"
+        );
+
+        let reading_w = reading.inner.metrics('W', 16.0).advance_width;
+        let reading_i = reading.inner.metrics('i', 16.0).advance_width;
+        assert!(
+            (reading_w - reading_i).abs() > 0.5,
+            "正文字体 W/i 前进宽应不同: {reading_w} vs {reading_i}"
+        );
+        assert!(
+            reading.line_height(16.0) > 16.0,
+            "正文字体行高应大于字号, 实际 {}",
+            reading.line_height(16.0)
+        );
     }
 
     #[test]
