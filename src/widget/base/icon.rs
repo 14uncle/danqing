@@ -569,23 +569,31 @@ mod tests {
         }
     }
 
+    fn manifest_entries() -> Vec<(IconKind, String)> {
+        let manifest = std::fs::read_to_string(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("assets/icons/iconpark/manifest.txt"),
+        )
+        .expect("manifest");
+        manifest
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(|line| {
+                let (kind, id) = line.split_once('=').expect("manifest 行应为 Kind=id");
+                let kind = IconKind::ALL
+                    .into_iter()
+                    .find(|k| format!("{k:?}") == kind.trim())
+                    .unwrap_or_else(|| panic!("manifest 含有未知 IconKind：{}", kind.trim()));
+                (kind, id.trim().to_string())
+            })
+            .collect()
+    }
+
     #[test]
     fn manifest_entries_match_kind_mask_bytes() {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let manifest = std::fs::read_to_string(root.join("assets/icons/iconpark/manifest.txt"))
-            .expect("manifest");
-        let mut entries = Vec::new();
-        for line in manifest.lines().map(str::trim) {
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let (kind, id) = line.split_once('=').expect("manifest 行应为 Kind=id");
-            let kind = IconKind::ALL
-                .into_iter()
-                .find(|k| format!("{k:?}") == kind.trim())
-                .unwrap_or_else(|| panic!("manifest 含有未知 IconKind：{}", kind.trim()));
-            entries.push((kind, id.trim().to_string()));
-        }
+        let entries = manifest_entries();
         assert_eq!(
             entries.len(),
             IconKind::ALL.len(),
@@ -611,27 +619,21 @@ mod tests {
 
     #[test]
     fn new_kinds_lock_manifest_ids() {
-        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let manifest = std::fs::read_to_string(root.join("assets/icons/iconpark/manifest.txt"))
-            .expect("manifest");
-        let pairs: Vec<(&str, &str)> = manifest
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(|l| l.split_once('=').expect("manifest 行应为 Kind=id"))
-            .map(|(k, v)| (k.trim(), v.trim()))
-            .collect();
-        for expected in [
-            ("Minimize", "minus"),
-            ("Maximize", "square"),
-            ("Restore", "!window/restore"),
-            ("Eye", "preview-open"),
-            ("EyeClose", "preview-close"),
-            ("Keyboard", "keyboard"),
-            ("Merge", "merge"),
-            ("Columns", "column"),
+        let entries = manifest_entries();
+        for (kind, id) in [
+            (IconKind::Minimize, "minus"),
+            (IconKind::Maximize, "square"),
+            (IconKind::Restore, "!window/restore"),
+            (IconKind::Eye, "preview-open"),
+            (IconKind::EyeClose, "preview-close"),
+            (IconKind::Keyboard, "keyboard"),
+            (IconKind::Merge, "merge"),
+            (IconKind::Columns, "column"),
         ] {
-            assert!(pairs.contains(&expected), "manifest 应包含 {expected:?}");
+            assert!(
+                entries.iter().any(|(k, v)| *k == kind && v == id),
+                "manifest 应包含 {kind:?}={id}"
+            );
         }
     }
 
