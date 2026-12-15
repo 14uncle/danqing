@@ -1,6 +1,6 @@
 # Capability Map: UI 丰富化 V2（图标补全 + 标题栏 + 交互反馈）
 
-Status: **approved**（2026-12-15 用户裁决：① clipboard 改码——用户每日在用；② IconPark 源可拉取；③ 新增清单与反馈深度按建议）
+Status: **implemented**（2026-12-15 五个模块全部交付；2026-12-15 用户裁决：① clipboard 改码——用户每日在用；② IconPark 源可拉取；③ 新增清单与反馈深度按建议）
 
 依据：用户 2026-12-15「UI 丰富化」四条——① 过一遍 clipboard / loglens / weilu 缺图标与将就图标，框架图标库按需补全；② 标题栏右侧最小化 / 最大化 / 还原 / 关闭图标替换自绘；③ agent 补充；④ 能点击操作的地方加上 UI 反馈。
 
@@ -46,3 +46,15 @@ Status: **approved**（2026-12-15 用户裁决：① clipboard 改码——用�
 2. `Restore` 复用 IconPark `copy` 源：与 `IconKind::Copy` 共用同一掩码文件（语义不同、字形同族，IconPark copy 即两枚叠放圆角方框）；若不接受再换源或自造，在 `titlebar-caption` 走查裁决。
 3. 剪贴板自定义绘制面多（底栏 / 页签 / 列表 / 规则 / 排除名单），反馈口径需逐面核对，避免只改图标不改反馈。
 4. 三产品各自自定义行控件较多，pressed 状态引入要保证不破坏既有 hover / 选中 / 禁用层级。
+
+## 交付记录（2026-12-15）
+
+| Module id | Spec | 状态 |
+|---|---|---|
+| `icon-library` | `SPEC-icon-library-2026-12-15.md`（Restore 视觉修订见 `SPEC-restore-icon-2026-12-15.md`） | implemented（danqing `bb24885`，已 push） |
+| `titlebar-caption` | `SPEC-titlebar-caption-2026-12-15.md` | implemented（随 danqing `bb24885` 交付） |
+| `clipboard-adoption` | `SPEC-clipboard-adoption-2026-12-15.md` | implemented（danqing-clipboard `dev` `f7d9b1a..6100192`） |
+| `loglens-adoption` | `SPEC-loglens-adoption-2026-12-15.md` | implemented（danqing-log `dev` `9f5319d..94bd7be`，607 passed / 3 ignored） |
+| `weilu-adoption` | `SPEC-weilu-adoption-2026-12-15.md` | implemented（danqing-weilu `dev` `9a70394..bc1a57e`，576 passed / 0 failed） |
+
+人工走查项（各 spec 交付记录 W 段）留用户实机执行；三产品 lock 均钉 danqing `bb24885fb95677c42e4c2c771f4ca33ed318d381`。
