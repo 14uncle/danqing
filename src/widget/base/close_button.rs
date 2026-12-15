@@ -1,7 +1,7 @@
 //! @author 十四叔
 //! @date 2026/08/16
 
-//! 关闭按钮: 固定 24×24 的 × 符号, 纯矢量绘制 (文字不参与)。
+//! 关闭按钮: 固定 24×24 的 × 符号, 图标掩码绘制 (文字不参与)。
 //!
 //! 悬停出圆角背景高亮, 按下符号变暗, **持焦时画焦点环**; 点击 (原地按下抬起)
 //! 或聚焦按回车/空格产出应用消息。提炼自 danqing-pomodoro
@@ -11,16 +11,20 @@ use std::any::Any;
 
 use crate::event::{Event, Key, NamedKey};
 use crate::render::{RectBatch, TextBatch};
-use crate::widget::{EventResult, Widget, push_diagonal};
+use crate::widget::{EventResult, IconKind, Widget};
 use crate::{Color, Constraints, Point, Rect, Size};
+
+use super::push_icon_mask;
 
 /// 颜色绑定闭包: 从类型擦除的应用状态产出颜色。
 type ColorBinding = Box<dyn Fn(&dyn Any) -> Color>;
 /// 消息工厂: 点击时产出一条应用消息。
 type MsgFactory = Box<dyn Fn() -> Box<dyn Any>>;
 
-/// 关闭按钮: 固定尺寸的 × 符号, 矢量绘制 (对角线小圆点队列,
-/// 与 TitleBar 关闭按钮同算法, 见 [`push_diagonal`])。
+/// × 图标槽边长（逻辑像素）：在按钮区域内居中绘制。
+const CLOSE_GLYPH_SIZE: f32 = 16.0;
+
+/// 关闭按钮: 固定尺寸的 × 符号（[`IconKind::Close`] IconPark 掩码，经文本管线绘制）。
 pub struct CloseButton {
     /// 是否悬停。
     hovered: bool,
@@ -104,32 +108,6 @@ impl CloseButton {
         }));
         self
     }
-
-    /// 绘制两条对角线 × (基于给定区域)。
-    fn paint_x(area: Rect, rects: &mut RectBatch, color: Color) {
-        let inset = 0.3;
-        let thickness = area.size.width.min(area.size.height) * 0.085;
-
-        let left = area.origin.x + area.size.width * inset;
-        let right = area.origin.x + area.size.width * (1.0 - inset);
-        let top = area.origin.y + area.size.height * inset;
-        let bottom = area.origin.y + area.size.height * (1.0 - inset);
-
-        push_diagonal(
-            rects,
-            Point::new(left, top),
-            Point::new(right, bottom),
-            thickness,
-            color,
-        );
-        push_diagonal(
-            rects,
-            Point::new(right, top),
-            Point::new(left, bottom),
-            thickness,
-            color,
-        );
-    }
 }
 
 impl Default for CloseButton {
@@ -156,7 +134,7 @@ impl Widget for CloseButton {
         constraints.constrain(Size::new(24.0, 24.0))
     }
 
-    fn paint(&self, area: Rect, rects: &mut RectBatch, _texts: &mut TextBatch) {
+    fn paint(&self, area: Rect, rects: &mut RectBatch, texts: &mut TextBatch) {
         let area = area.snap_to_pixels();
         if self.hovered {
             rects.push_rect(area, self.hover_bg, 4.0);
@@ -183,7 +161,17 @@ impl Widget for CloseButton {
             self.symbol_color.b * scale,
             self.symbol_color.a,
         );
-        Self::paint_x(area, rects, color);
+        let side = CLOSE_GLYPH_SIZE
+            .min(area.size.width)
+            .min(area.size.height)
+            .max(0.0);
+        let glyph = Rect::from_xywh(
+            area.origin.x + (area.size.width - side) * 0.5,
+            area.origin.y + (area.size.height - side) * 0.5,
+            side,
+            side,
+        );
+        push_icon_mask(texts, IconKind::Close, glyph, color);
     }
 
     fn event(
@@ -332,6 +320,27 @@ mod tests {
             "持焦应多出焦点环那一笔 (resting {} vs focused {})",
             resting.len(),
             focused.len()
+        );
+    }
+
+    #[test]
+    fn close_button_paints_close_icon_mask_and_no_rect_symbol() {
+        let btn = CloseButton::new();
+        let area = btn_area();
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        btn.paint(area, &mut rects, &mut texts);
+
+        assert_eq!(texts.len(), 1, "× 应从文本管线图标实例绘制");
+        assert_eq!(
+            texts.instance_rects()[0],
+            Rect::from_xywh(4.0, 4.0, 16.0, 16.0),
+            "× 图标应在 24×24 按钮内居中 16×16"
+        );
+        assert!(
+            rects.is_empty(),
+            "静息态不得再向 RectBatch 推 × 符号几何（实得 {} 笔）",
+            rects.len()
         );
     }
 

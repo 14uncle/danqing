@@ -96,13 +96,13 @@ Source spec: `docs/specs/SPEC-icon-library-2026-12-15.md` · Plan: `tasks/plan-i
 **Description：** `src/widget/base/close_button.rs`：删 `paint_x` 与 `push_diagonal` 引用；`paint` 用 `push_icon_mask` 在 `area` 内居中画 16×16 `IconKind::Close`（新常量 `CLOSE_GLYPH_SIZE = 16.0`）；注释同步改掩码表述；`paint` 签名用 `texts`（原 `_texts` 更名）。颜色口径 `symbol_color × (pressed ? 0.7 : 1.0)`、hover 底、焦点环、事件状态机不变。TDD：先加红测（paint 后 `TextBatch` 恰 1 个图标实例 16×16 居中 + resting `RectBatch.len()==0`），实现后转绿。
 
 **Acceptance：**
-- [ ] `close_button.rs` 内无 `paint_x` / `push_diagonal`
-- [ ] `paint` 后 `TextBatch` 恰收到 1 个 `Close` 图标实例（16×16 居中）
-- [ ] resting 态 `RectBatch.len() == 0`（符号不再进矩形批）；hover / focus 仍画对应矩形，`focused_close_button_paints_an_extra_stroke` 仍绿
-- [ ] 颜色绑定 / pressed / 点击 / 键盘 / 离窗既有测试零回退
-- [ ] 新增测试红→绿（记录红灯断言）
+- [x] `close_button.rs` 内无 `paint_x` / `push_diagonal`
+- [x] `paint` 后 `TextBatch` 恰收到 1 个 `Close` 图标实例（16×16 居中）
+- [x] resting 态 `RectBatch.len() == 0`（符号不再进矩形批）；hover / focus 仍画对应矩形，`focused_close_button_paints_an_extra_stroke` 仍绿
+- [x] 颜色绑定 / pressed / 点击 / 键盘 / 离窗既有测试零回退
+- [x] 新增测试红→绿（红灯：`texts.len() == 0` vs 1；绿：11 测全过）
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-15；`CLOSE_GLYPH_SIZE = 16` 居中掩码，颜色 / pressed 0.7 缩放 / 焦点环不变）
 **Verification：** `cargo test --lib widget::base::close_button`
 **Dependencies：** T2
 **Files：** `src/widget/base/close_button.rs`
@@ -112,9 +112,9 @@ Source spec: `docs/specs/SPEC-icon-library-2026-12-15.md` · Plan: `tasks/plan-i
 
 ## Checkpoint B（框架内将就图标清零）
 
-- [ ] `grep -rn "paint_magnifier\|paint_eye\|paint_x" src/` 无命中（或仅测试注释以外无实现）
-- [ ] 三件套绿（`fmt --check` + `clippy -D warnings` + `test --lib --tests`）
-- [ ] `IconInput` / `CloseButton` 既有行为测试零回退
+- [x] `grep -rn "paint_magnifier\|paint_eye\|paint_x" src/` 无命中（或仅测试注释以外无实现）
+- [x] 三件套绿（`fmt --check` + `clippy -D warnings` + `test --lib --tests`：lib 1030 passed / 1 ignored；集成 62 passed）
+- [x] `IconInput` / `CloseButton` 既有行为测试零回退
 
 ---
 
