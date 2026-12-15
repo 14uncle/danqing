@@ -1,6 +1,6 @@
 # Spec: 剪贴板图标补全与交互反馈（clipboard-adoption） — 2026-12-15
 
-Status: proposed
+Status: **implemented**（2026-12-15 五阶段全过：danqing push + clipboard lock 钉 `bb24885`；build T0–T4 → review（变异验证 4 组全捕获）→ code-simplify（`theme::paint_icon` 单点 + 过期注释修订）；三件套绿：`cargo fmt --check` + `clippy --all-targets -- -D warnings` + `cargo test` 651 passed / 3 ignored）
 所属能力地图：`docs/specs/capability-map-ui-enrich-v2-2026-12-15.md` → module `clipboard-adoption`
 前置：框架 `icon-library`（68 枚掩码 + `Icon`/`IconKind`/`Button::icon`/`Tabs::tab_icon`）、`titlebar-caption`、`SPEC-restore-icon` 已落地（danqing 本地 `dev` 已提交，**待 push 后产品仓才能钉 lock**）。
 仓库：`danqing-clipboard`（当前 `dev` 干净，commit `3b3f836`）。
@@ -166,5 +166,27 @@ fn paint_icon(texts: &mut TextBatch, kind: IconKind, rect: Rect, color: Color) {
 
 ## Open Questions
 
-- **Q1**：danqing 本地 `dev` 已领先 origin（`041f4e6..bb24885` 共 8 个提交，含 icon-library / titlebar-caption / restore）；clipboard 钉新 rev 需要先 push。**是否授权 push danqing `dev`？**（或先本地 patch 验证、push 后再单独补 lock 提交。）
-- **Q2**：`CARD_WIDTH` 360→384 与 `SETTINGS_W` 56→72 的轻微加宽是否接受？若要求卡宽不变可改「图标在上、文字在下」叠放方案（工量更大）。
+- **Q1**：danqing 本地 `dev` 已领先 origin（`041f4e6..bb24885` 共 8 个提交，含 icon-library / titlebar-caption / restore）；clipboard 钉新 rev 需要先 push。**是否授权 push danqing `dev`？**（或先本地 patch 验证、push 后再单独补 lock 提交。）→ ✅ 用户 2026-12-15「go」授权；已 push `1f2469c..bb24885`。
+- **Q2**：`CARD_WIDTH` 360→384 与 `SETTINGS_W` 56→72 的轻微加宽是否接受？若要求卡宽不变可改「图标在上、文字在下」叠放方案（工量更大）。→ ✅ 接受（随「go」批准）。
+
+## 交付回填（2026-12-15）
+
+- **提交**：
+  - danqing：`f0636c1`（本 spec）；push `1f2469c..bb24885`（icon-library / titlebar-caption / restore 资产）。
+  - clipboard：`f7d9b1a`（plan/todo）→ `8d0a79d`（T0 钉 danqing `bb24885f`）→ `348b356`（T1 底栏）→ `66e02dc`（T2 历史列表）→ `939f728`（T3 TabBar）→ `f92c710`（T4 设置页其余控件）→ T5 收口提交（review 变异验证 + code-simplify + 回填）。
+- **成功判据**：
+  1. ✅ 底栏设置入口 `Settings` 掩码；设置页五页签 `Settings/Keyboard/Lock/List/Info`；排除删除 `Close`；历史收藏星 `Star`（`paint_star`/`fill_star_scanline`/`triangle_scanline` 已删）。
+  2. ✅ 缺图标入口补全：底栏设置、TabBar 五图标、按钮（添加 Plus / 清空... Trash / 确认清空 Trash / 取消 Close）、规则重置 Retry、Link 图标、历史 tag（File/Edit）、Image 无缩略图占位（Image）。
+  3. ✅ 反馈：BottomBar 设置 / 排除删除 / 规则重置 / Link 具备 hover + pressed + release-click + Pointer；TabBar hover 圆角浅底 + Pointer；HotkeyField Pointer；历史星/行 Pointer；即时动作保持原即时反馈。
+  4. ✅ 布局：`CARD_WIDTH=384`、`SETTINGS_W=72`、`RULE_RESET_W=64`；布局/不重叠/点击区测试全过。
+  5. ✅ 业务零变化：`Msg` 语义、数据层、热键、粘贴注入、排除/规则逻辑不变；`Cargo.toml` 纯 git 依赖 + `Cargo.lock` 钉 `bb24885fb95677c42e4c2c771f4ca33ed318d381`（无 path/patch）。
+  6. ✅ 三件套全绿（`fmt --check` + `clippy --all-targets -- -D warnings` + `cargo test`：651 passed / 3 ignored，基线 635 → +16 新测；既有测试零回退）；测试红→绿记录在 todo；review 变异验证 4 组全捕获。
+  7. ⏳ 人工走查 W1–W3 留用户执行（todo 末尾清单），机器侧收口不阻塞。
+- **Review（含变异验证）**：
+  - 变异 A：`TAB_ICONS[4]` 改重复 `Settings` → `tab_bar_paints_five_tab_icons` 红（`len 4` vs 5）；
+  - 变异 B：排除删除按下即发 `ExclusionRemove` → `exclusion_delete_uses_close_mask_with_hover_pressed_and_release` 红（按下即出消息）；
+  - 变异 C：pinned / hover 星色互换 → `pinned_star_paints_star_mask_without_scanline_rects` 红（pinned 星色断言失败）；
+  - 变异 D：规则重置画 `Close` 而非 `Retry` → `rules_changed_row_paints_retry_icon` 红（`[9]` vs `[1]`）；
+  - 过程修正：历史列表空态/图片注释与新实现对齐；`Link` 常量与结构文档注释归位。
+- **code-simplify**：`ui/theme.rs` 增 `paint_icon(rects, texts, kind, rect, color)` 单点收口 8 处重复 `Icon::themed(...).size(...).color(...).paint(...)`；行为零变化；`Icon` 导入移入测试模块，非测试构建零未用告警。
+- **备注**：`BottomBar` / `ExclusionList` / `RulesList` / `Link` 由 press 触发改 press→release（提供可见 pressed 态）；其余即时动作（点行粘贴、点星收藏、切页签、进热键监听）保持原触发时机。`RULE_RESET_W 48→64` 后标签/格式列布局测试同步复核通过。
