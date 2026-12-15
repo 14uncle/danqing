@@ -12,6 +12,10 @@
 /// 内嵌等效字节(Sarasa Mono SC / 思源等宽 GB2312 子集, OFL, 位于 `assets/fonts/ofl-mono.ttf`)。
 const EMBEDDED_MONO_BYTES: &[u8] = include_bytes!("../../assets/fonts/ofl-mono.ttf");
 
+/// 内嵌等宽粗体字节(Sarasa Mono SC Bold GB2312 子集, OFL, 位于
+/// `assets/fonts/ofl-mono-bold.ttf`)。
+const EMBEDDED_MONO_BOLD_BYTES: &[u8] = include_bytes!("../../assets/fonts/ofl-mono-bold.ttf");
+
 /// 内嵌正文比例字节(Sarasa Gothic SC SemiBold GB2312 子集, OFL, 位于
 /// `assets/fonts/ofl-reading.ttf`)。
 const EMBEDDED_READING_BYTES: &[u8] = include_bytes!("../../assets/fonts/ofl-reading.ttf");
@@ -41,15 +45,19 @@ pub enum FontError {
     Parse(String),
 }
 
-/// 字体字族: 等宽(代码/日志)与比例(正文阅读及其真粗体)内嵌脸分流。
+/// 字体字族: 等宽(代码/日志及其真粗体)与比例(正文阅读及其真粗体)内嵌脸分流。
 ///
 /// 默认恒 [`FontFamily::Mono`] —— 日志产品行为零变化; 正文阅读面
 /// 显式选 [`FontFamily::Reading`] (SPEC-reading-font-2026-12-14);
-/// 正文粗体/标题走 [`FontFamily::ReadingBold`] (SPEC-reading-bold-2026-12-15)。
+/// 粗体/标题走各族真 Bold 脸 [`FontFamily::ReadingBold`] / [`FontFamily::MonoBold`]
+/// (SPEC-reading-bold-2026-12-15 / SPEC-mono-bold-2026-12-15)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FontFamily {
     /// 等宽(Sarasa Mono SC SemiBold 子集): 代码块/日志对齐与可辨。
     Mono,
+    /// 等宽粗体(Sarasa Mono SC Bold 子集): Mono 文档标题/加粗的真 Bold 脸,
+    /// 替换 faux-bold 错位双绘(SPEC-mono-bold-2026-12-15)。
+    MonoBold,
     /// 比例(Sarasa Gothic SC SemiBold 子集): 长文阅读正文。
     Reading,
     /// 比例粗体(Sarasa Gothic SC Bold 子集): Markdown 标题/加粗的真 Bold 脸,
@@ -62,10 +70,11 @@ impl FontFamily {
     pub const READING_LINE_HEIGHT_MUL: f32 = 1.6;
 
     /// 行高倍率下限: [`FontFamily::Reading`] / [`FontFamily::ReadingBold`] 需要
-    /// 松行距提升长文可读性; [`FontFamily::Mono`] 无下限, 取字体自然行高。
+    /// 松行距提升长文可读性; [`FontFamily::Mono`] / [`FontFamily::MonoBold`] 无下限,
+    /// 取字体自然行高(等宽口径不变)。
     pub fn line_height_min_mul(self) -> Option<f32> {
         match self {
-            FontFamily::Mono => None,
+            FontFamily::Mono | FontFamily::MonoBold => None,
             FontFamily::Reading | FontFamily::ReadingBold => Some(Self::READING_LINE_HEIGHT_MUL),
         }
     }
@@ -98,6 +107,22 @@ impl Font {
     /// 等宽网格 + 规整笔画, 日志/代码对齐与可辨皆优; 系统字体不可用时的兜底。
     pub fn embedded_mono() -> Self {
         Self::try_embedded_mono().expect("内嵌等宽字体必须可解析")
+    }
+
+    /// 解析内嵌等宽粗体字节 (私有, 供 `embedded_mono_bold` 与回退路径共享)。
+    fn try_embedded_mono_bold() -> Result<Self, FontError> {
+        Self::from_bytes(
+            EMBEDDED_MONO_BOLD_BYTES,
+            "embedded Sarasa Mono SC Bold subset (OFL)",
+        )
+    }
+
+    /// 加载内嵌中文等宽粗体(Sarasa Mono SC Bold GB2312 子集, OFL)。
+    ///
+    /// 等宽粗体字形面,Mono 文档标题/加粗用;替换 faux-bold 错位双绘。
+    /// 前进宽与 [`Self::embedded_mono`] 逐值相同(固定字距对齐不破)。
+    pub fn embedded_mono_bold() -> Self {
+        Self::try_embedded_mono_bold().expect("内嵌等宽粗体必须可解析")
     }
 
     /// 解析内嵌正文比例字节 (私有, 供 `embedded_reading` 与回退路径共享)。
@@ -201,15 +226,17 @@ impl Font {
     }
 }
 
-/// 多字族字体集: 等宽脸 + 正文比例脸 + 正文粗体脸。
+/// 多字族字体集: 等宽脸 + 等宽粗体脸 + 正文比例脸 + 正文粗体脸。
 ///
-/// 等宽脸沿用 [`Font::load`] 策略(内嵌优先,系统兜底);正文脸/正文粗体脸**懒加载**
-/// ——首次 `get(FontFamily::Reading)` / `get(FontFamily::ReadingBold)` 才解析
+/// 等宽脸沿用 [`Font::load`] 策略(内嵌优先,系统兜底);其余三张脸**懒加载**
+/// ——首次 `get(对应族)` 才解析
 /// (2026-12-15 基线对照: eager 解析让不读正文的产品白付 +140ms 解析 + ~39MB
 /// fontdue 展开)。解析失败降级并记 error,不加载系统字体(系统 CJK 展开 ~160MB,
-/// 见模块文档),不 panic:正文脸降级等宽脸,粗体脸降级正文脸。
+/// 见模块文档),不 panic:正文脸降级等宽脸,各粗体脸降级其基族脸。
 pub struct FontSet {
     mono: Font,
+    /// 等宽粗体脸;`None` = 尚未解析(懒); `Some(None)` = 已尝试但降级(缓存失败,不重试)。
+    mono_bold: std::sync::OnceLock<Option<Font>>,
     /// `None` = 尚未解析(懒); `Some(None)` = 已尝试但降级(缓存失败,不重试)。
     reading: std::sync::OnceLock<Option<Font>>,
     /// 正文粗体脸;同为懒加载 + 失败降级缓存。
@@ -217,12 +244,24 @@ pub struct FontSet {
 }
 
 impl FontSet {
-    /// 加载等宽脸;正文脸/正文粗体脸延迟到首次使用再解析。
+    /// 加载等宽脸;等宽粗体/正文脸/正文粗体脸延迟到首次使用再解析。
     pub fn load() -> Self {
         Self {
             mono: Font::load(),
+            mono_bold: std::sync::OnceLock::new(),
             reading: std::sync::OnceLock::new(),
             reading_bold: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// 等宽粗体脸解析结果归一: 失败降级 [`None`] 并记 error(测试注入口)。
+    fn resolve_mono_bold(reading: Result<Font, FontError>) -> Option<Font> {
+        match reading {
+            Ok(font) => Some(font),
+            Err(e) => {
+                log::error!("内嵌等宽粗体解析失败({e}),等宽粗体降级等宽 SemiBold 脸");
+                None
+            }
         }
     }
 
@@ -248,11 +287,16 @@ impl FontSet {
         }
     }
 
-    /// 取指定字族字体;正文脸/正文粗体脸首次取用才解析,不可用时按族回退:
-    /// 正文脸 → 等宽脸;正文粗体脸 → 正文脸(再退等宽脸)。
+    /// 取指定字族字体;除等宽脸外首次取用才解析,不可用时按族回退:
+    /// 正文脸 → 等宽脸;等宽粗体脸 → 等宽脸;正文粗体脸 → 正文脸(再退等宽脸)。
     pub fn get(&self, family: FontFamily) -> &Font {
         match family {
             FontFamily::Mono => &self.mono,
+            FontFamily::MonoBold => self
+                .mono_bold
+                .get_or_init(|| Self::resolve_mono_bold(Font::try_embedded_mono_bold()))
+                .as_ref()
+                .unwrap_or_else(|| self.get(FontFamily::Mono)),
             FontFamily::Reading => self
                 .reading
                 .get_or_init(|| Self::resolve_reading(Font::try_embedded_reading()))
@@ -376,6 +420,7 @@ mod tests {
         assert!(degraded.is_none(), "解析失败必须降级 None");
         let set = FontSet {
             mono: Font::embedded_mono(),
+            mono_bold: std::sync::OnceLock::new(),
             reading: std::sync::OnceLock::from(degraded),
             reading_bold: std::sync::OnceLock::new(),
         };
@@ -420,6 +465,11 @@ mod tests {
         assert_eq!(FontFamily::Reading.line_height_min_mul(), Some(1.6));
         assert_eq!(FontFamily::ReadingBold.line_height_min_mul(), Some(1.6));
         assert_eq!(FontFamily::Mono.line_height_min_mul(), None);
+        assert_eq!(
+            FontFamily::MonoBold.line_height_min_mul(),
+            None,
+            "等宽粗体同等宽口径: 无行高下限（SPEC-mono-bold）"
+        );
     }
 
     #[test]
@@ -488,6 +538,7 @@ mod tests {
         assert!(degraded.is_none(), "解析失败必须降级 None");
         let set = FontSet {
             mono: Font::embedded_mono(),
+            mono_bold: std::sync::OnceLock::new(),
             reading: std::sync::OnceLock::from(Some(Font::embedded_reading())),
             reading_bold: std::sync::OnceLock::from(degraded),
         };
@@ -500,6 +551,112 @@ mod tests {
             set.get(FontFamily::ReadingBold).source(),
             set.get(FontFamily::Mono).source(),
             "粗体脸不可用时不得回退等宽脸"
+        );
+    }
+
+    #[test]
+    fn embedded_mono_bold_parses_and_covers_cjk_latin_punctuation() {
+        let font = Font::embedded_mono_bold();
+        for ch in [
+            '你', '好', 'A', 'z', '0', '9', '，', '。', '：', '—', '·', '+',
+        ] {
+            assert_ne!(
+                font.inner.lookup_glyph_index(ch),
+                0,
+                "内嵌等宽粗体必须覆盖 '{ch}'"
+            );
+        }
+    }
+
+    /// 等宽红线（SPEC-mono-bold）：MonoBold 与 Mono 前进宽逐值相同（拉丁 0.5em /
+    /// CJK 1em），且自身保持固定字距 —— 代码块/日志对齐不破。
+    #[test]
+    fn embedded_mono_bold_advance_matches_mono_for_fixed_pitch() {
+        let mono = Font::embedded_mono();
+        let bold = Font::embedded_mono_bold();
+        for ch in ['A', 'W', 'i', '0', '你', '，'] {
+            let m = mono.inner.metrics(ch, 16.0).advance_width;
+            let b = bold.inner.metrics(ch, 16.0).advance_width;
+            assert!(
+                (m - b).abs() < 0.01,
+                "MonoBold 与 Mono 前进宽应逐值相同: '{ch}' {m} vs {b}"
+            );
+        }
+        let bw = bold.inner.metrics('W', 16.0).advance_width;
+        let bi = bold.inner.metrics('i', 16.0).advance_width;
+        assert!(
+            (bw - bi).abs() < 0.01,
+            "MonoBold 自身应固定字距: {bw} vs {bi}"
+        );
+    }
+
+    /// 真 Bold 与 SemiBold 是两张脸：等宽配对下前进宽必须相同（上一测试），
+    /// 以笔画墨量（位图 alpha 和）区分 —— Bold 更重。
+    #[test]
+    fn embedded_mono_bold_is_distinct_face_from_mono() {
+        let mono = Font::embedded_mono();
+        let bold = Font::embedded_mono_bold();
+        assert_ne!(mono.source(), bold.source(), "粗体脸与等宽脸来源描述应不同");
+        let ink = |font: &Font| -> u64 {
+            let (_, bitmap) = font.inner.rasterize('A', 16.0);
+            bitmap.iter().map(|&a| u64::from(a)).sum()
+        };
+        let mono_ink = ink(&mono);
+        let bold_ink = ink(&bold);
+        assert!(
+            bold_ink > mono_ink,
+            "真 Bold 笔画应更重: bold {bold_ink} vs semibold {mono_ink}"
+        );
+    }
+
+    /// 懒加载（SPEC-mono-bold）：load/其它族取用不解析等宽粗体脸；
+    /// 首次 get(MonoBold) 才解析并缓存。
+    #[test]
+    fn fontset_mono_bold_parses_lazily_on_first_get() {
+        let set = FontSet::load();
+        assert!(
+            set.mono_bold.get().is_none(),
+            "load 后等宽粗体脸必须未解析（懒加载）"
+        );
+        let _ = set.get(FontFamily::Mono);
+        let _ = set.get(FontFamily::Reading);
+        let _ = set.get(FontFamily::ReadingBold);
+        assert!(
+            set.mono_bold.get().is_none(),
+            "get(Mono)/get(Reading)/get(ReadingBold) 不得触发等宽粗体解析"
+        );
+        let first = set.get(FontFamily::MonoBold);
+        assert!(
+            matches!(set.mono_bold.get(), Some(Some(_))),
+            "首次 get(MonoBold) 必须触发解析且成功"
+        );
+        assert_eq!(
+            first.source(),
+            set.get(FontFamily::MonoBold).source(),
+            "解析结果必须缓存，不重复解析"
+        );
+    }
+
+    /// 降级（SPEC-mono-bold）：等宽粗体脸解析失败 → 降级 Mono（不是 Reading、不 panic）。
+    #[test]
+    fn fontset_mono_bold_failure_degrades_to_mono_without_panic() {
+        let degraded = FontSet::resolve_mono_bold(Err(FontError::Parse("坏字节".into())));
+        assert!(degraded.is_none(), "解析失败必须降级 None");
+        let set = FontSet {
+            mono: Font::embedded_mono(),
+            mono_bold: std::sync::OnceLock::from(degraded),
+            reading: std::sync::OnceLock::from(Some(Font::embedded_reading())),
+            reading_bold: std::sync::OnceLock::new(),
+        };
+        assert_eq!(
+            set.get(FontFamily::MonoBold).source(),
+            set.get(FontFamily::Mono).source(),
+            "粗体脸不可用时 get(MonoBold) 必须回退等宽 Mono 脸"
+        );
+        assert_ne!(
+            set.get(FontFamily::MonoBold).source(),
+            set.get(FontFamily::Reading).source(),
+            "粗体脸不可用时不得回退正文脸"
         );
     }
 }
