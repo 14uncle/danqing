@@ -10,7 +10,7 @@ use crate::render::{RectBatch, TextBatch};
 use crate::widget::state;
 use crate::widget::{EventResult, Node, Widget};
 
-use super::{IconKind, MASK_SIZE};
+use super::{IconKind, push_icon_mask};
 use crate::{Color, Constraints, Edges, LightTheme, Point, Rect, Size, Theme};
 
 /// 消息工厂：点击时产出一条应用消息。
@@ -353,7 +353,7 @@ impl Button {
             side,
             side,
         );
-        texts.push_icon(kind.id(), kind.mask(), MASK_SIZE, square, self.icon_color);
+        push_icon_mask(texts, kind, square, self.icon_color);
     }
 
     /// 按交互状态调制后的实际绘制颜色。

@@ -49,6 +49,8 @@ pub struct TextBatch {
     /// 层边界: 与 RectBatch::push_layer 配套; 渲染按层分段交替,
     /// 本层的矩形先画 (可盖低层文本), 本层文本后画。
     layer_marks: Vec<usize>,
+    /// 本帧实际推入实例的图标掩码 id (随 `clear()` 清空; 测试观测用)。
+    icon_ids: Vec<u16>,
     /// DPI 缩放因子 (逻辑 → 物理像素; 1.0 = 100% 缩放)。
     ///
     /// 框架内部坐标统一为逻辑像素 (spec: docs/specs/hidpi-scale-factor.md):
@@ -67,6 +69,7 @@ impl TextBatch {
             instances: Vec::new(),
             clip_stack: Vec::new(),
             layer_marks: Vec::new(),
+            icon_ids: Vec::new(),
             scale: 1.0,
         }
     }
@@ -141,13 +144,17 @@ impl TextBatch {
             .map(|g| (g.dst_pos, g.clip_min, g.clip_max))
     }
 
-    /// 测试观测面: 当前图集已缓存的图标掩码 id（升序去重）。
+    /// 测试观测面: 本帧实际推入实例的图标掩码 id（升序去重）。
     ///
     /// 与 [`Self::glyph_clips`] 同一处置（`#[doc(hidden)] pub`），供组件测试
     /// 锁定「画出的确实是哪一枚图标掩码」而不只是「画了 1 个实例」。
+    /// 只统计真正入了实例的图标（被完全裁剪的不计），`clear()` 后清空。
     #[doc(hidden)]
     pub fn icon_mask_ids(&self) -> Vec<u16> {
-        self.atlas.mask_ids()
+        let mut ids = self.icon_ids.clone();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
     }
 
     fn current_clip(&self) -> Option<crate::Rect> {
@@ -415,12 +422,14 @@ impl TextBatch {
             clip_min,
             clip_max,
         });
+        self.icon_ids.push(id);
     }
 
     /// 清空本帧实例与层标记 (字体与图集保留)。
     pub fn clear(&mut self) {
         self.instances.clear();
         self.layer_marks.clear();
+        self.icon_ids.clear();
     }
 
     /// 开新层：之后 push 的文本属于新层 (与 RectBatch::push_layer 配对调用)。
@@ -941,6 +950,28 @@ mod tests {
             Color::BLACK,
         );
         assert!(batch.is_empty());
+    }
+
+    #[test]
+    fn icon_mask_ids_are_frame_scoped_and_exclude_clipped_icons() {
+        let mut batch = TextBatch::new();
+        let mask = test_mask();
+        let rect = Rect::from_xywh(0.0, 0.0, 16.0, 16.0);
+        batch.push_icon(7, &mask, 64, rect, Color::BLACK);
+        assert_eq!(batch.icon_mask_ids(), vec![7]);
+        batch.clear();
+        assert!(
+            batch.icon_mask_ids().is_empty(),
+            "clear 后上一帧图标 id 不得残留（图集缓存仍在）"
+        );
+        batch.push_icon(8, &mask, 64, rect, Color::BLACK);
+        batch.push_clip(Rect::from_xywh(100.0, 100.0, 10.0, 10.0));
+        batch.push_icon(9, &mask, 64, rect, Color::BLACK);
+        assert_eq!(
+            batch.icon_mask_ids(),
+            vec![8],
+            "完全被裁剪的图标不得计入本帧图标 id"
+        );
     }
 
     #[test]

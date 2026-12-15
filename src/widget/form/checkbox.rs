@@ -2,8 +2,7 @@
 //! @date 2026/09/28
 //!
 //! 复选框: 14×14 方盒 + 矢量勾, **纯矢量绘制** (文字不参与 —— 内嵌字体子集没有
-//! ✓/✕ 字形, 矢量绕开字体约束; `CloseButton` 纯矢量先例, 勾与它的 × 符同一
-//! `push_diagonal` 算法)。
+//! ✓/✕ 字形, 矢量绕开字体约束; 勾走 `push_diagonal` 点阵折线)。
 //!
 //! 两个消费形态 (danqing-log `SPEC-checkbox-widget` D2, **画法单真源**):
 //! - `Checkbox` widget 本体: 与 `Switch` 同构 (bind / on_toggle / bind_theme /
@@ -71,8 +70,7 @@ impl CheckboxColors {
 const BORDER_W: f32 = 1.5;
 /// 盒圆角。
 const BOX_RADIUS: f32 = 3.0;
-/// 勾笔画粗细系数 (乘盒边长; `CloseButton` × 符同款 0.085 —— spec Open Q2:
-/// 实机观感嫌细/嫌粗调这里, 不回 spec)。
+/// 勾笔画粗细系数 (乘盒边长; spec Open Q2: 实机观感嫌细/嫌粗调这里, 不回 spec)。
 const CHECK_STROKE: f32 = 0.085;
 /// 焦点环外扩距离: 盒仅 14px, 环画盒内会遮住盒 —— 有意画出布局 area 外 2px
 /// (环是持焦瞬态视觉, 布局与命中不变; 画圆角 = 盒圆角 + 外扩)。

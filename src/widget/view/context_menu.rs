@@ -12,7 +12,7 @@ use std::any::Any;
 
 use crate::event::{Event, Key, MouseButton, NamedKey};
 use crate::render::{RectBatch, TextBatch};
-use crate::widget::base::{IconKind, MASK_SIZE};
+use crate::widget::base::{IconKind, push_icon_mask};
 use crate::widget::state;
 use crate::widget::{EventResult, MsgQueue, Node, Widget};
 use crate::{Color, Constraints, LightTheme, Point, Rect, Shadow, Size, Theme};
@@ -492,7 +492,7 @@ impl Widget for ContextMenu {
                             ),
                             icon_rect.size,
                         );
-                        texts.push_icon(kind.id(), kind.mask(), MASK_SIZE, dst, color);
+                        push_icon_mask(texts, kind, dst, color);
                     }
                     let text_x = area.origin.x
                         + geom

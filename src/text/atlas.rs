@@ -303,6 +303,7 @@ impl GlyphAtlas {
     }
 
     /// 当前图集已缓存图标掩码的 id 列表（升序去重；测试观测用）。
+    #[doc(hidden)]
     pub fn mask_ids(&self) -> Vec<u16> {
         let mut ids: Vec<u16> = self.masks.keys().map(|(id, _)| *id).collect();
         ids.sort_unstable();

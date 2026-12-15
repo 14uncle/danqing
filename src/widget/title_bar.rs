@@ -355,10 +355,10 @@ impl TitleBar {
         self
     }
 
-    /// 绑定最大化状态：每帧从应用状态读取 `is_maximized`, 决定按钮绘制
-    /// □ (最大化) 还是 □□ (还原)。
+    /// 绑定最大化状态：每帧从应用状态读取 `is_maximized`, 决定最大化按钮
+    /// 按 `Maximize` 还是 `Restore` 图标绘制（TrafficLights 恒为 `Plus`）。
     ///
-    /// 未绑定时默认 `false` (显示最大化图标 □)。
+    /// 未绑定时默认 `false`（Standard 显示最大化图标）。
     pub fn bind_maximized<S: 'static>(mut self, f: impl Fn(&S) -> bool + 'static) -> Self {
         self.maximized_binding = Some(std::boxed::Box::new(move |state: &dyn Any| {
             let state = state
@@ -1539,6 +1539,11 @@ mod tests {
             texts.instance_rects().contains(&expected),
             "hover 符号应为圆内居中的 9×9 图标：{expected:?}"
         );
+        let painted = texts.instance_rects();
+        assert!(
+            painted.iter().any(|r| r.size == Size::new(9.0, 9.0)),
+            "TrafficLights 符号边长必须为 spec 字面 9×9（不只是与比例常量同源）"
+        );
     }
 
     #[test]
@@ -2077,6 +2082,10 @@ mod tests {
         for rect in standard_caption_icon_rects(&bar, area) {
             assert!(painted.contains(&rect), "缺少图标矩形 {rect:?}");
         }
+        assert!(
+            painted.iter().any(|r| r.size == Size::new(16.0, 16.0)),
+            "Standard 图标边长必须为 spec 字面 16×16（不只是与比例常量同源）"
+        );
     }
 
     #[test]

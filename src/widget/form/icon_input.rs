@@ -596,9 +596,9 @@ mod tests {
 
     /// 外框**上边**那条 1px 描边段的颜色。
     ///
-    /// 按几何定位而非「批次里出现过 accent」: accent 同时是图标与箭头色, 后者在
-    /// 焦点取色失效时照样存在 —— 那种写法会让本测试因错误的原因变绿。放大镜的
-    /// 2px 描边与 2×2 圆点、1px 宽的竖分隔线都因尺寸不符被排除。
+    /// 按几何定位而非「批次里出现过 accent」: accent 同时会出现在其他绘制段,
+    /// 只看颜色会让测试因错误的原因变绿。图标已走文本管线掩码（不在 RectBatch），
+    /// 外框上边按 1px 高长条几何筛选。
     fn frame_top_border_color(ii: &mut IconInput) -> [f32; 4] {
         let a = icon_input_area();
         let mut rects = RectBatch::new();
@@ -984,6 +984,54 @@ mod tests {
             ii.input.text_color(),
             Color::from_srgb8(9, 9, 9),
             "内层正文色应来自每帧主题绑定"
+        );
+    }
+
+    /// pressed 图标变暗必须落实到文本管线实例色（symbol/icon_color × 0.7）。
+    #[test]
+    fn pressed_darkens_icon_mask_tint() {
+        let mut ii = IconInput::new().width(200.0);
+        ii.sync(&());
+        let mut layout_texts = TextBatch::new();
+        let size = ii.layout(
+            Constraints::loose(Size::new(400.0, 400.0)),
+            &mut layout_texts,
+        );
+        let area = Rect::new(Point::ZERO, size);
+        let icon_area = ii.icon_area.get();
+        let icon_point = Point::new(
+            icon_area.origin.x + icon_area.size.width / 2.0,
+            icon_area.origin.y + icon_area.size.height / 2.0,
+        );
+        let mut msgs = MsgQueue::new();
+        ii.event(
+            &Event::MouseInput {
+                button: crate::event::MouseButton::Left,
+                pressed: true,
+                position: icon_point,
+            },
+            area,
+            &mut msgs,
+        );
+        assert!(ii.icon_pressed, "按下图标槽应进入 pressed 态");
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        ii.paint(area, &mut rects, &mut texts);
+        assert_eq!(texts.len(), 1, "应恰画一枚图标掩码实例");
+        let base = ii.icon_color;
+        let expected = crate::render::LinearRgba::from(Color::rgba(
+            base.r * 0.7,
+            base.g * 0.7,
+            base.b * 0.7,
+            base.a,
+        ));
+        let got = texts.instance_colors()[0];
+        assert!(
+            (got.r - expected.r).abs() < 1e-5
+                && (got.g - expected.g).abs() < 1e-5
+                && (got.b - expected.b).abs() < 1e-5
+                && (got.a - expected.a).abs() < 1e-5,
+            "pressed 图标色应为 icon_color × 0.7（got {got:?}, want {expected:?}）"
         );
     }
 

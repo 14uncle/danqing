@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use crate::render::TextBatch;
-use crate::widget::base::{IconKind, MASK_SIZE};
+use crate::widget::base::{IconKind, push_icon_mask};
 use crate::{Color, Rect, Theme};
 
 /// 禁用前景 alpha 乘数。
@@ -76,13 +76,7 @@ pub(crate) fn paint_loading(texts: &mut TextBatch, area: Rect, px: f32, color: C
         side,
     );
     let tint = Color::rgba(color.r, color.g, color.b, color.a * alpha);
-    texts.push_icon(
-        IconKind::Loading.id(),
-        IconKind::Loading.mask(),
-        MASK_SIZE,
-        square,
-        tint,
-    );
+    push_icon_mask(texts, IconKind::Loading, square, tint);
 }
 
 #[cfg(test)]

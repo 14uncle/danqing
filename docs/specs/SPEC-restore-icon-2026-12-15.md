@@ -18,7 +18,7 @@ Status: **implemented**（2026-12-15 用户走查纠正：还原应为「一个�
 
 1. **自绘资产**：新增 `assets/icons/window/restore.svg`（48×48 viewBox，`stroke-width=4`、round cap/join，与 IconPark 口径一致）：
    - 前景矩形：`M6 14H34V42H6Z`（28×28，左下）；
-   - 后景折线：`M14 6H42V27`（上边从 x=14 到 x=42、右边从 y=6 到 y=27）；
+   - 后景折线：`M14 6H42V33`（上边从 x=14 到 x=42、右边从 y=6 到 y=33；V27→V33 为 bb24885 两轮视觉微调后的定稿）；
    - 整体外框 6..42 与 `Maximize(square)` 一致；`assets/icons/window/NOTICE` 记「框架原创、非 IconPark」。
 2. **资产管线支持自绘条目**：`manifest.txt` 约定 `!` 前缀 = 自绘资产（路径相对 `assets/icons/`）。`Restore=!window/restore`。
    - `tools/gen_iconpark_svg.py`：跳过 `!` 条目（不从 IconPark 提取、不覆盖自绘 SVG）；

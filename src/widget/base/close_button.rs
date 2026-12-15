@@ -356,6 +356,34 @@ mod tests {
     }
 
     #[test]
+    fn pressed_darkens_icon_mask_tint() {
+        let mut btn = CloseButton::new();
+        let area = btn_area();
+        let mut msgs = MsgQueue::new();
+        press(area, Point::new(12.0, 12.0), &mut msgs, &mut btn);
+        assert!(btn.pressed, "按下应进入 pressed 态");
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        btn.paint(area, &mut rects, &mut texts);
+        assert_eq!(texts.len(), 1, "pressed 态仍画一枚 Close 图标");
+        let base = btn.symbol_color;
+        let expected = crate::render::LinearRgba::from(Color::rgba(
+            base.r * 0.7,
+            base.g * 0.7,
+            base.b * 0.7,
+            base.a,
+        ));
+        let got = texts.instance_colors()[0];
+        assert!(
+            (got.r - expected.r).abs() < 1e-5
+                && (got.g - expected.g).abs() < 1e-5
+                && (got.b - expected.b).abs() < 1e-5
+                && (got.a - expected.a).abs() < 1e-5,
+            "pressed 符号色应为 symbol_color × 0.7（got {got:?}, want {expected:?}）"
+        );
+    }
+
+    #[test]
     fn layout_fixed_24x24() {
         let mut btn = CloseButton::new();
         let mut texts = TextBatch::new();

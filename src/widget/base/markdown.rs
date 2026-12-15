@@ -14,7 +14,7 @@
 use std::any::Any;
 use std::cell::Cell;
 
-use super::icon::MASK_SIZE;
+use super::icon::push_icon_mask;
 use crate::event::{CursorIcon, Event, MouseButton};
 use crate::markdown::{
     BlockKind, CODE_HEADER_H, CODE_TEXT_PAD_X, Metrics, RenderBlock, RenderDoc, TextStyle,
@@ -413,13 +413,7 @@ impl Markdown {
                 icon_side,
                 icon_side,
             );
-            texts.push_icon(
-                IconKind::Copy.id(),
-                IconKind::Copy.mask(),
-                MASK_SIZE,
-                icon_rect,
-                icon_color,
-            );
+            push_icon_mask(texts, IconKind::Copy, icon_rect, icon_color);
         }
     }
 

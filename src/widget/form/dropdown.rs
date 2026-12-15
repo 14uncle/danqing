@@ -485,11 +485,11 @@ impl Widget for Dropdown {
         let cy = control.origin.y + self.control_height / 2.0;
         let (s, h) = (ARROW_HALF_W, ARROW_HALF_H);
         let c = self.arrow_color;
-        // 折线用 `push_diagonal` (圆点队列逼近对角线), 与 TitleBar 的 ×、
-        // CloseButton 的 ×、时钟指针同一算法 —— 好处是不依赖
-        // `RectInstance.rotation`。原先的 `RectBatch::push_line` 正是靠 rotation
-        // 摆放斜线, 实测渲染不出来 (斜线躺平成一根横杠), 已于 2026-09-12 删除;
-        // 未查明的 rotation 根因见 `tasks/todo-dropdown.md` T7。
+        // 折线用 `push_diagonal` (圆点队列逼近对角线), 与时钟指针、复选框勾同一
+        // 算法 —— 好处是不依赖 `RectInstance.rotation`。原先的
+        // `RectBatch::push_line` 正是靠 rotation 摆放斜线, 实测渲染不出来
+        // (斜线躺平成一根横杠), 已于 2026-09-12 删除; 未查明的 rotation 根因见
+        // `tasks/todo-dropdown.md` T7。(TitleBar / CloseButton 的 × 已改掩码图标。)
         if self.expanded {
             push_diagonal(
                 rects,

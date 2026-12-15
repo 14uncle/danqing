@@ -26,7 +26,7 @@ def main() -> int:
         "//! @author 十四叔",
         "//! @date 2026/12/08",
         "//!",
-        "//! 生成文件：IconPark 64px A8 掩码映射。",
+        "//! 生成文件：64px A8 掩码映射（含 `!` 自绘窗口图标）。",
         "//! 由 `tools/gen_icon_assets.py` 从 `assets/icons/iconpark/manifest.txt` 生成，勿手改。",
         "",
         "use super::IconKind;",

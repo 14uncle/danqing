@@ -12,7 +12,7 @@ use std::any::Any;
 
 use crate::event::{Event, Key, MouseButton, NamedKey};
 use crate::render::{RectBatch, TextBatch};
-use crate::widget::base::{IconKind, MASK_SIZE};
+use crate::widget::base::{IconKind, push_icon_mask};
 use crate::widget::state;
 use crate::widget::{EventResult, MsgQueue, Widget};
 use crate::{Color, Constraints, LightTheme, Point, Rect, Size, Theme};
@@ -344,10 +344,9 @@ impl Widget for SegmentedControl {
                 r.origin.y + (r.size.height - texts.line_height(px)) / 2.0 + texts.ascent(px);
             if let Some(kind) = seg.icon {
                 let icon_y = r.origin.y + (r.size.height - self.icon_size) / 2.0;
-                texts.push_icon(
-                    kind.id(),
-                    kind.mask(),
-                    MASK_SIZE,
+                push_icon_mask(
+                    texts,
+                    kind,
                     Rect::from_xywh(x, icon_y, self.icon_size, self.icon_size),
                     color,
                 );

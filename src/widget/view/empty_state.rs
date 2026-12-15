@@ -11,7 +11,7 @@ use std::any::Any;
 
 use crate::event::Event;
 use crate::render::{RectBatch, TextBatch};
-use crate::widget::base::{IconKind, MASK_SIZE};
+use crate::widget::base::{IconKind, push_icon_mask};
 use crate::widget::{Button, EventResult, MsgQueue, Node, Widget};
 use crate::{Color, Constraints, LightTheme, Rect, Shadow, Size, Theme};
 
@@ -247,13 +247,7 @@ impl Widget for EmptyState {
         let origin = self.content_origin(area);
         if let (Some(kind), Some(rect)) = (self.icon, self.icon_rect) {
             let color = self.icon_color.unwrap_or(self.colors.icon);
-            texts.push_icon(
-                kind.id(),
-                kind.mask(),
-                MASK_SIZE,
-                rect.translate(origin.x, origin.y),
-                color,
-            );
+            push_icon_mask(texts, kind, rect.translate(origin.x, origin.y), color);
         }
         let px = f32::from(self.title_size);
         texts.push_text(

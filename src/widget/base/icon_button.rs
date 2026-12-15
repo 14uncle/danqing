@@ -8,7 +8,7 @@
 
 use std::any::Any;
 
-use super::icon::{IconKind, MASK_SIZE};
+use super::icon::{IconKind, push_icon_mask};
 use crate::event::{Event, Key, NamedKey};
 use crate::render::{RectBatch, TextBatch};
 use crate::widget::state;
@@ -364,10 +364,9 @@ impl Widget for IconButton {
             icon_side,
         );
         if self.disabled {
-            texts.push_icon(
-                self.kind.id(),
-                self.kind.mask(),
-                MASK_SIZE,
+            push_icon_mask(
+                texts,
+                self.kind,
                 icon_rect,
                 state::disabled_color(self.icon_color),
             );
@@ -381,13 +380,7 @@ impl Widget for IconButton {
                 self.icon_color.b * scale,
                 self.icon_color.a,
             );
-            texts.push_icon(
-                self.kind.id(),
-                self.kind.mask(),
-                MASK_SIZE,
-                icon_rect,
-                icon_color,
-            );
+            push_icon_mask(texts, self.kind, icon_rect, icon_color);
         }
         // 悬停提示（图标钮没有文字，语义靠它兜底）：深底浅字，**左下弹出**
         // （x 对齐钮左缘、y 贴钮下方——2026-12-07 用户定，不走上方居中）。

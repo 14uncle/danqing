@@ -104,6 +104,7 @@ def main() -> int:
     if not icons_dir.is_dir():
         raise SystemExit(f"IconPark icons dir not found: {icons_dir}")
 
+    written = 0
     for kind, icon_id in entries:
         if icon_id.startswith("!"):
             continue  # 框架自绘资产（assets/icons/<path>.*），不走 IconPark 提取
@@ -112,6 +113,7 @@ def main() -> int:
             raise SystemExit(f"{kind}: missing component {ts_path}")
         svg = extract_svg(ts_path, icon_id)
         (svg_dir / f"{icon_id}.svg").write_text(svg + "\n", encoding="utf-8")
+        written += 1
 
     license_src = args.iconpark_repo / "LICENSE"
     if not license_src.exists():
@@ -119,7 +121,7 @@ def main() -> int:
     shutil.copyfile(license_src, out_dir / "LICENSE")
     (out_dir / "NOTICE").write_text(NOTICE, encoding="utf-8")
 
-    print(f"generated {len(entries)} SVGs -> {svg_dir}")
+    print(f"generated {written} SVGs -> {svg_dir}")
     return 0
 
 

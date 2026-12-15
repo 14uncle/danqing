@@ -103,7 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     preview.save(&preview_path)?;
 
     println!(
-        "generated {} masks -> {} (+ window)",
+        "generated {} masks -> {} (+ assets/icons/window)",
         jobs.len(),
         iconpark.join("masks").display()
     );

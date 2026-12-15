@@ -13,7 +13,7 @@ use std::any::Any;
 use crate::app::AnimationCtx;
 use crate::event::{Event, MouseButton};
 use crate::render::{RectBatch, TextBatch};
-use crate::widget::base::{IconKind, MASK_SIZE};
+use crate::widget::base::{IconKind, push_icon_mask};
 use crate::widget::state;
 use crate::widget::{EventResult, MsgQueue, Node, Widget};
 use crate::{Color, Constraints, Point, Rect, Size, Theme};
@@ -781,7 +781,7 @@ impl Widget for Tabs {
                         ),
                         rel_rect.size,
                     );
-                    texts.push_icon(kind.id(), kind.mask(), MASK_SIZE, dst, color);
+                    push_icon_mask(texts, *kind, dst, color);
                 }
                 texts.push_text(label, text_x, text_y, self.font_size, color);
 
