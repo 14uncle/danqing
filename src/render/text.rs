@@ -141,6 +141,15 @@ impl TextBatch {
             .map(|g| (g.dst_pos, g.clip_min, g.clip_max))
     }
 
+    /// 测试观测面: 当前图集已缓存的图标掩码 id（升序去重）。
+    ///
+    /// 与 [`Self::glyph_clips`] 同一处置（`#[doc(hidden)] pub`），供组件测试
+    /// 锁定「画出的确实是哪一枚图标掩码」而不只是「画了 1 个实例」。
+    #[doc(hidden)]
+    pub fn icon_mask_ids(&self) -> Vec<u16> {
+        self.atlas.mask_ids()
+    }
+
     fn current_clip(&self) -> Option<crate::Rect> {
         self.clip_stack.iter().rev().find_map(|r| *r)
     }

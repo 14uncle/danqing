@@ -123,14 +123,14 @@ Source spec: `docs/specs/SPEC-icon-library-2026-12-15.md` · Plan: `tasks/plan-i
 **Description：** `cargo run --example danqing-showcase` 人工看一眼图标卡 68 枚（12/16/24px）、`IconInput` 搜索框与密码框睁闭两态、`CloseButton` 悬停/按下/持焦；跑三件套；按 `/agent-skills:code-review-and-quality` 评审（含变异验证：至少证明「Restore 改回不共享 / 图标形态选择退 Search / CloseButton 退手绘」会被测试抓到）；code-simplify 收尾；删除 `_iconpark_tmp/`；回填 spec `Status: implemented`、success criteria 逐条勾、todo 状态与完成日期。
 
 **Acceptance：**
-- [ ] showcase 实机三项（图标卡 / IconInput / CloseButton）无异常
-- [ ] `cargo fmt --check` + `cargo clippy -- -D warnings` + `cargo test --lib --tests` 全绿
-- [ ] code review 记录（含变异验证结论与修复项）
-- [ ] code-simplify 记录（行为零变化）
-- [ ] `_iconpark_tmp/` 已删；工作树只含本模块改动
-- [ ] spec `Status: implemented` + 判据回填；todo 全部勾选
+- [x] showcase 实机三项（图标卡 / IconInput / CloseButton）无异常——机器侧 `cargo build --example danqing-showcase` 通过；实机观感归人工走查 W1–W3（待用户）
+- [x] `cargo fmt --check` + `cargo clippy -- -D warnings` + `cargo test --lib --tests` 全绿（lib 1031 passed / 1 ignored；集成 62 passed）
+- [x] code review 记录（含变异验证结论与修复项）——变异 A/B/C/D 均红；补 `TextBatch::icon_mask_ids` 断言锁掩码 id（变异 A 原缺口已闭）
+- [x] code-simplify 记录（行为零变化）——抽 `push_icon_mask_centered` 收口三处夹取+居中几何；补 helper 单测
+- [x] `_iconpark_tmp/` 已删；工作树只含本模块改动
+- [x] spec `Status: implemented` + 判据回填；todo 全部勾选
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-15；review 变异验证 + simplify + spec/todo 回填；W1–W3 实机观感待用户走查）
 **Verification：** 三件套 + showcase 实机；`git status --short`
 **Dependencies：** T1 / T2 / T3 / T4
 **Files：** `docs/specs/SPEC-icon-library-2026-12-15.md`、`tasks/todo-icon-library.md`、`tasks/plan-icon-library.md`
@@ -140,10 +140,10 @@ Source spec: `docs/specs/SPEC-icon-library-2026-12-15.md` · Plan: `tasks/plan-i
 
 ## Checkpoint C：完成
 
-- [ ] spec 成功判据 1–8 逐条有归属且勾选
-- [ ] 两处框架将就图标（IconInput / CloseButton）已清零手绘
-- [ ] 三件套绿 + review / code-simplify 收口
-- [ ] 下一步：用户批准后写 `titlebar-caption` spec
+- [x] spec 成功判据 1–8 逐条有归属且勾选（第 8 条机器侧 showcase 编译通过，实机观感归 W1–W3）
+- [x] 两处框架将就图标（IconInput / CloseButton）已清零手绘
+- [x] 三件套绿 + review / code-simplify 收口
+- [x] 下一步：用户批准后写 `titlebar-caption` spec
 
 ## 人工走查（用户执行，可在 T5 后）
 

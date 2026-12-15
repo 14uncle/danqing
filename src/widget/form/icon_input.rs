@@ -12,7 +12,7 @@ use std::cell::Cell;
 
 use crate::event::{Event, MouseButton};
 use crate::render::{RectBatch, TextBatch};
-use crate::widget::base::push_icon_mask;
+use crate::widget::base::push_icon_mask_centered;
 use crate::widget::form::TextInput;
 use crate::widget::{EventResult, IconKind, MsgQueue, Widget};
 use crate::{Color, Constraints, Edges, LightTheme, Point, Rect, Size, Theme};
@@ -63,7 +63,7 @@ const ICON_GLYPH_SIZE: f32 = 16.0;
 /// 图标输入框: 左侧文本输入 + 右侧可点击图标。
 ///
 /// 文本输入复用 [`TextInput`] (chromeless 模式), 外框由本组件统一绘制。
-/// 图标经 IconPark 掩码经文本管线绘制（放大镜 [`IconKind::Search`]；
+/// 图标由 IconPark 掩码经文本管线绘制（放大镜 [`IconKind::Search`]；
 /// 眼睛 [`IconKind::Eye`] / [`IconKind::EyeClose`]），点击产出独立消息。
 pub struct IconInput {
     /// 内部文本输入框 (chromeless)。
@@ -448,17 +448,7 @@ impl Widget for IconInput {
             self.icon_color.a,
         );
         let kind = Self::glyph_kind(self.icon_kind, self.eye_open);
-        let side = ICON_GLYPH_SIZE
-            .min(icon_rect.size.width)
-            .min(icon_rect.size.height)
-            .max(0.0);
-        let glyph = Rect::from_xywh(
-            icon_rect.origin.x + (icon_rect.size.width - side) * 0.5,
-            icon_rect.origin.y + (icon_rect.size.height - side) * 0.5,
-            side,
-            side,
-        );
-        push_icon_mask(texts, kind, glyph, color);
+        push_icon_mask_centered(texts, kind, icon_rect, ICON_GLYPH_SIZE, color);
 
         // 内部文本输入 (chromeless, 只画文本/光标/选区)
         // 裁剪到输入区域, 防止长文本溢出到图标区域
@@ -804,6 +794,11 @@ mod tests {
 
         assert_eq!(texts.len(), 1, "空输入框应恰有 1 个图标实例");
         assert_eq!(
+            texts.icon_mask_ids(),
+            vec![IconKind::Search.id()],
+            "默认形态应画 Search 掩码"
+        );
+        assert_eq!(
             texts.instance_rects()[0],
             Rect::from_xywh(176.0, 8.0, 16.0, 16.0),
             "图标应在右侧 32 宽槽内居中 16×16"
@@ -843,6 +838,16 @@ mod tests {
         let (rects_closed, texts_closed) = build(false);
         assert_eq!(texts_open.len(), 1, "睁眼恰 1 个图标实例");
         assert_eq!(texts_closed.len(), 1, "闭眼恰 1 个图标实例");
+        assert_eq!(
+            texts_open.icon_mask_ids(),
+            vec![IconKind::Eye.id()],
+            "睁眼必须画 Eye 掩码"
+        );
+        assert_eq!(
+            texts_closed.icon_mask_ids(),
+            vec![IconKind::EyeClose.id()],
+            "闭眼必须画 EyeClose 掩码"
+        );
         assert_eq!(
             texts_open.instance_rects(),
             texts_closed.instance_rects(),

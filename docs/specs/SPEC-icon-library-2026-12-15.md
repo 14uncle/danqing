@@ -1,6 +1,6 @@
 # Spec Delta: 图标库补全与框架将就图标收编（icon-library） — 2026-12-15
 
-Status: proposed
+Status: **implemented**（2026-12-15 五阶段全过：build T0–T4 → review（变异验证 + 掩码 id 断言补齐）→ code-simplify（居中槽 helper 收口）；三件套绿：lib 1031 passed / 1 ignored，集成 62 passed）
 所属能力地图：`docs/specs/capability-map-ui-enrich-v2-2026-12-15.md` → module `icon-library`
 继承：`SPEC-iconpark-2026-12-08.md`（IconPark outline 掩码后端、资产管线、`Icon` / `IconKind::ALL` / 测试骨架）。本 spec 只写增量。
 
@@ -177,3 +177,24 @@ super::base::push_icon_mask(texts, kind, glyph, color);
 ## Open Questions
 
 - 无（新增清单与 IconPark 来源已由用户 2026-12-15「其他按你建议」批准；`Restore=copy` 共用源见 §0 假设 2，若不认可请指出）。
+
+## 交付回填（2026-12-15）
+
+- **提交**：`041f4e6`（spec/plan/todo + 能力地图）→ `ad7ac5b`（T1 图标 60→68）→ `919b70d`（T2 helper）→ `2ceac69`（T3 IconInput）→ `9e3a8dd`（T4 CloseButton）→ T5 收口提交（review 断言 + simplify + 回填）。
+- **成功判据**：
+  1. ✅ `IconKind::ALL` 68 项，新增 8 项按 §1 顺序与 IconPark id 映射；既有 60 项名 / 序 / id 零变化。
+  2. ✅ manifest / `IconKind` / `ALL` / `icon_assets.rs` 四处顺序一致；两处计数测试更新为 68 且全绿。
+  3. ✅ 新增 7 SVG + 7 掩码（67 个唯一掩码，`copy.*` 共用）；既有资产（含 `copy.*`）重生成零 diff（`git status` 可证）。
+  4. ✅ `IconInput` 无私有 `IconKind` / `paint_magnifier` / `paint_eye` / `MAG_*` / `EYE_*` / `push_diagonal`；搜索框放大镜与密码框睁闭眼由掩码绘制。
+  5. ✅ `CloseButton` 无 `paint_x` / `push_diagonal`；× 由 `IconKind::Close` 掩码绘制。
+  6. ✅ 公开 API 签名与行为语义不变；图标走 `TextBatch::push_icon` 文本管线（层 / DPI / tint 同源）。
+  7. ✅ 新增测试红→绿：T1 计数/资产；T3 `glyph_kind` + 居中图标实例 + 无手绘矩形；T4 掩码实例 + `RectBatch` 无符号；review 补 `TextBatch::icon_mask_ids` 观测面锁「画出的确实是哪枚掩码」。
+  8. ✅ 机器侧：showcase 编译通过（`cargo build --example danqing-showcase`）；实机视觉观感归人工走查 W1–W3（待用户执行，不阻塞机器侧收口）。
+- **Review（含变异验证）**：
+  - 变异 A：`CloseButton` 改画 `IconKind::Copy` → 原测试仍绿（**缺口**）→ 补 `icon_mask_ids` 断言后红（`[0]` vs `[9]`）；
+  - 变异 B：`glyph_kind` 取反 `eye_open` 条件 → `glyph_kind_maps_search_and_eye_states` 红；
+  - 变异 C：`IconInput::paint` 忽略 `glyph_kind` 恒画 `Search` → 睁眼掩码断言红（`[7]` vs `[63]`）；
+  - 变异 D：`Restore` 掩码改指 `close.a8` → `restore_shares_copy_mask` 红；
+  - 修复：新增 `TextBatch::icon_mask_ids`（`#[doc(hidden)]`，观测面先例同 `glyph_clips`）/ `GlyphAtlas::mask_ids`，CloseButton 与 IconInput 测试改为锁具体掩码 id；修正 `IconInput` 文档重复「经」字。
+- **code-simplify**：抽出 `push_icon_mask_centered(texts, kind, area, size, color)` 收口 `Icon` / `IconInput` / `CloseButton` 三处重复的「夹取 + 居中」几何；新增 helper 单测（居中 / 夹取 / 零面积）；行为零变化。
+- **备注**：`IconInput` 既有 `masked_passthrough_shows_dots_in_inner_input` 过滤掉右侧图标槽实例（x≥168）后保持「正文恰 2 个掩码字形」原断言；`IconInput` 仍保留 `push_diagonal` 零引用（已清）；图标槽 16×16 实机观感待 W1–W3 走查。

@@ -14,7 +14,7 @@ use crate::render::{RectBatch, TextBatch};
 use crate::widget::{EventResult, IconKind, Widget};
 use crate::{Color, Constraints, Point, Rect, Size};
 
-use super::push_icon_mask;
+use super::push_icon_mask_centered;
 
 /// 颜色绑定闭包: 从类型擦除的应用状态产出颜色。
 type ColorBinding = Box<dyn Fn(&dyn Any) -> Color>;
@@ -161,17 +161,7 @@ impl Widget for CloseButton {
             self.symbol_color.b * scale,
             self.symbol_color.a,
         );
-        let side = CLOSE_GLYPH_SIZE
-            .min(area.size.width)
-            .min(area.size.height)
-            .max(0.0);
-        let glyph = Rect::from_xywh(
-            area.origin.x + (area.size.width - side) * 0.5,
-            area.origin.y + (area.size.height - side) * 0.5,
-            side,
-            side,
-        );
-        push_icon_mask(texts, IconKind::Close, glyph, color);
+        push_icon_mask_centered(texts, IconKind::Close, area, CLOSE_GLYPH_SIZE, color);
     }
 
     fn event(
@@ -332,6 +322,11 @@ mod tests {
         btn.paint(area, &mut rects, &mut texts);
 
         assert_eq!(texts.len(), 1, "× 应从文本管线图标实例绘制");
+        assert_eq!(
+            texts.icon_mask_ids(),
+            vec![IconKind::Close.id()],
+            "× 必须使用 Close 掩码（不是任意图标）"
+        );
         assert_eq!(
             texts.instance_rects()[0],
             Rect::from_xywh(4.0, 4.0, 16.0, 16.0),

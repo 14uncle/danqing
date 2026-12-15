@@ -258,6 +258,30 @@ pub(crate) fn push_icon_mask(texts: &mut TextBatch, kind: IconKind, rect: Rect, 
     texts.push_icon(kind.id(), kind.mask(), MASK_SIZE, rect, color);
 }
 
+/// 在 `area` 内居中绘制边长为 `size`（受 `area` 双轴夹取）的方形图标掩码。
+///
+/// 组件内「图标槽居中」几何单点：`Icon` / `IconInput` / `CloseButton`（及后续
+/// `TitleBar`）共用，避免各自重复计算夹取与居中。
+pub(crate) fn push_icon_mask_centered(
+    texts: &mut TextBatch,
+    kind: IconKind,
+    area: Rect,
+    size: f32,
+    color: Color,
+) {
+    let side = size.min(area.size.width).min(area.size.height).max(0.0);
+    if side <= 0.0 {
+        return;
+    }
+    let square = Rect::from_xywh(
+        area.origin.x + (area.size.width - side) * 0.5,
+        area.origin.y + (area.size.height - side) * 0.5,
+        side,
+        side,
+    );
+    push_icon_mask(texts, kind, square, color);
+}
+
 /// 颜色绑定闭包：从类型擦除的应用状态产出颜色。
 type ColorBinding = Box<dyn Fn(&dyn Any) -> Color>;
 /// 图标种类绑定闭包。
@@ -349,21 +373,7 @@ impl Widget for Icon {
 
     fn paint(&self, area: Rect, _rects: &mut RectBatch, texts: &mut TextBatch) {
         // 不被父容器撑大：图标恒为 size × size，在分到的区域内居中。
-        let side = self
-            .size
-            .min(area.size.width)
-            .min(area.size.height)
-            .max(0.0);
-        if side <= 0.0 {
-            return;
-        }
-        let square = Rect::from_xywh(
-            area.origin.x + (area.size.width - side) * 0.5,
-            area.origin.y + (area.size.height - side) * 0.5,
-            side,
-            side,
-        );
-        push_icon_mask(texts, self.kind, square, self.color);
+        push_icon_mask_centered(texts, self.kind, area, self.size, self.color);
     }
 }
 
@@ -519,9 +529,8 @@ mod tests {
 
     #[test]
     fn restore_shares_copy_mask() {
-        assert_eq!(
-            IconKind::Restore.mask(),
-            IconKind::Copy.mask(),
+        assert!(
+            IconKind::Restore.mask() == IconKind::Copy.mask(),
             "还原复用 IconPark copy 掩码（两枚叠放圆角方框）"
         );
     }
@@ -567,5 +576,46 @@ mod tests {
             color.r.abs() < 1e-4 && color.g.abs() < 1e-4 && color.b.abs() < 1e-4,
             "颜色应沿用传入的黑色"
         );
+    }
+
+    #[test]
+    fn push_icon_mask_centered_centers_clamps_and_skips_zero_area() {
+        let mut texts = TextBatch::new();
+        push_icon_mask_centered(
+            &mut texts,
+            IconKind::Check,
+            Rect::from_xywh(0.0, 0.0, 40.0, 40.0),
+            16.0,
+            Color::BLACK,
+        );
+        assert_eq!(
+            texts.instance_rects(),
+            vec![Rect::from_xywh(12.0, 12.0, 16.0, 16.0)],
+            "大槽内居中 16×16"
+        );
+
+        let mut cramped = TextBatch::new();
+        push_icon_mask_centered(
+            &mut cramped,
+            IconKind::Check,
+            Rect::from_xywh(10.0, 10.0, 8.0, 8.0),
+            16.0,
+            Color::BLACK,
+        );
+        assert_eq!(
+            cramped.instance_rects(),
+            vec![Rect::from_xywh(10.0, 10.0, 8.0, 8.0)],
+            "小槽内夹取到槽尺寸"
+        );
+
+        let mut zero = TextBatch::new();
+        push_icon_mask_centered(
+            &mut zero,
+            IconKind::Check,
+            Rect::from_xywh(0.0, 0.0, 0.0, 0.0),
+            16.0,
+            Color::BLACK,
+        );
+        assert_eq!(zero.len(), 0, "零面积槽不产实例");
     }
 }

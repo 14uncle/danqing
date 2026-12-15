@@ -14,7 +14,7 @@ mod text;
 pub use button::Button;
 pub use close_button::CloseButton;
 pub use icon::{Icon, IconKind};
-pub(crate) use icon::{MASK_SIZE, push_icon_mask};
+pub(crate) use icon::{MASK_SIZE, push_icon_mask_centered};
 pub use icon_button::IconButton;
 pub use image::Image;
 pub use markdown::Markdown;
