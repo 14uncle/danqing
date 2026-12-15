@@ -136,6 +136,32 @@ fn ofl_reading_bold_font_weight_is_bold() {
     );
 }
 
+/// 资产就位（SPEC-mono-bold-2026-12-15）：UI/代码真 Bold 脸存在且 ≤3MB。
+#[test]
+fn ofl_mono_bold_font_exists_and_within_size_budget() {
+    let path = assets_dir().join("fonts").join("ofl-mono-bold.ttf");
+    assert!(path.exists(), "内嵌等宽粗体应存在: {}", path.display());
+    let meta = std::fs::metadata(&path).unwrap();
+    assert!(meta.len() > 0, "内嵌等宽粗体不应为空");
+    assert!(
+        meta.len() <= 3 * 1024 * 1024,
+        "内嵌等宽粗体应控制在 3 MB 以内, 实际 {} 字节",
+        meta.len()
+    );
+}
+
+/// 字重锁（SPEC-mono-bold-2026-12-15）：等宽粗体脸须为 Bold
+/// （OS/2 usWeightClass = 700），替换 Mono 文档 faux-bold 双绘。
+#[test]
+fn ofl_mono_bold_font_weight_is_bold() {
+    let path = assets_dir().join("fonts").join("ofl-mono-bold.ttf");
+    let weight = os2_weight_class(&path);
+    assert_eq!(
+        weight, 700,
+        "等宽粗体脸应为 Bold (usWeightClass 700)，实际 {weight}"
+    );
+}
+
 #[test]
 fn ofl_license_exists() {
     let path = assets_dir().join("fonts").join("OFL.txt");

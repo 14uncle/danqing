@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
 # @author 十四叔
 # @date 2026/09/06
-"""从 Sarasa Mono SC (静态 TTF) 导出 assets/fonts/ofl-mono.ttf (GB2312 子集)。
+"""从 Sarasa Mono SC (静态 TTF) 导出两张 UI 子集：
+- assets/fonts/ofl-mono.ttf       = SemiBold (600) UI/代码字重（默认等宽脸）
+- assets/fonts/ofl-mono-bold.ttf  = Bold (700) UI 粗体，替换 Mono 文档
+  faux-bold 错位双绘（SPEC-mono-bold-2026-12-15）
 
-与 subset-font.py 同一工艺, 但源字是**静态 TTF** (Sarasa), 无需先实例化可变字重
-(fontdue 不解析变体; Sarasa 静态 SemiBold 直接子集)。
+与 subset-reading-font.py 同一工艺；两张脸同字符集、同参数、同 3MB 上限。
+现库 ofl-mono.ttf 以已提交字节为准（重出若不一致只入库 bold 新脸）。
 
 用法:
-    python tools/subset-mono-font.py [源字体路径]
+    python tools/subset-mono-font.py [源字体目录]
 
-源字体默认: _font_tmp 解出的 SarasaMonoSC-SemiBold.ttf; 若要重新下载, 见
-tasks/plan-font-cjk-mono.md T1。字重 SemiBold (2026-09-06 pivot):
+源字体默认目录: _font_tmp/sarasa-mono-sc-1.0.41/
+（SarasaMonoSC-SemiBold.ttf + SarasaMonoSC-Bold.ttf，与现 ofl-mono.ttf 源同版）。下载来源:
+    https://github.com/be5invis/Sarasa-Gothic/releases
+    v1.0.41 的 SarasaMonoSC-TTF-Unhinted-1.0.41.7z (OFL)
+
+字重 SemiBold (2026-09-06 pivot):
 fontdue 解析式 AA 超出小字号锐化能力, 超采样不兑现 → 改粗字重增笔画对比
 (Medium 在 Sarasa 无此档, 用 SemiBold 替)。
 
@@ -25,45 +32,47 @@ from fontTools import subset
 from fontTools.ttLib import TTFont
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_SOURCE = REPO_ROOT.parent / "_font_tmp" / "SarasaMonoSC-SemiBold.ttf"
+DEFAULT_SOURCE_DIR = REPO_ROOT.parent / "_font_tmp" / "sarasa-mono-sc-1.0.41"
 CHARSET_FILE = REPO_ROOT / "tools" / "gb2312-charset.txt"
-OUTPUT_FILE = REPO_ROOT / "assets" / "fonts" / "ofl-mono.ttf"
+OUTPUT_DIR = REPO_ROOT / "assets" / "fonts"
 SIZE_LIMIT = 3 * 1024 * 1024  # 3 MB, 与 tests/assets.rs 断言一致
+# (源字体文件名, 输出文件名, 用途) —— 两张 UI 脸一起重出。
+FACES = [
+    ("SarasaMonoSC-SemiBold.ttf", "ofl-mono.ttf", "UI SemiBold (600)"),
+    ("SarasaMonoSC-Bold.ttf", "ofl-mono-bold.ttf", "UI 粗体 Bold (700)"),
+]
 
 
 def main() -> None:
-    source = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_SOURCE
-    if not source.exists():
-        sys.exit(f"源字体不存在: {source} (先跑 T1 下载解出 SarasaMonoSC-Regular.ttf)")
+    source_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_SOURCE_DIR
 
     charset = CHARSET_FILE.read_text(encoding="utf-8")
     # 补 blank: 日志行空格常见, charset 未含; 一并纳入子集。
     charset += " \t"
-    print(f"字符集: {len(charset)} 字, 源字体: {source}")
+    print(f"字符集: {len(charset)} 字, 源字体目录: {source_dir}")
 
-    # 静态字体验证 (可被 fontdue 打开的前提: 合法 TTF)。
-    TTFont(source)
-    subset.main(
-        [
-            str(source),
-            f"--text={charset}",
-            f"--output-file={OUTPUT_FILE}",
-            "--no-hinting",
-            "--desubroutinize",
-        ]
-    )
+    for source_name, output_name, role in FACES:
+        source = source_dir / source_name
+        if not source.exists():
+            sys.exit(f"源字体不存在: {source} (先解出 {source_name})")
+        output = OUTPUT_DIR / output_name
 
-    size = OUTPUT_FILE.stat().st_size
-    print(f"输出: {OUTPUT_FILE} ({size / 1024 / 1024:.2f} MB)")
-    if size > SIZE_LIMIT:
-        sys.exit("超过 3 MB 上限, 请收缩字符集")
+        # 静态字体验证 (可被 fontdue 打开的前提: 合法 TTF)。
+        TTFont(source)
+        subset.main(
+            [
+                str(source),
+                f"--text={charset}",
+                f"--output-file={output}",
+                "--no-hinting",
+                "--desubroutinize",
+            ]
+        )
 
-    # 校验关键字形在子集后仍在。
-    check = TTFont(OUTPUT_FILE)
-    cmap = check.getBestCmap()
-    for c in "你的丹青过滤·—123abcABC":
-        if ord(c) not in cmap:
-            print(f"警告: 字形缺失 {c!r}")
+        size = output.stat().st_size
+        print(f"{role}: {output.name} ({size / 1024 / 1024:.2f} MB)")
+        if size > SIZE_LIMIT:
+            sys.exit(f"{output.name} 超过 3 MB 上限, 请收缩字符集")
 
 
 if __name__ == "__main__":
