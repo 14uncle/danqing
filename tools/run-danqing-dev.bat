@@ -43,6 +43,12 @@ if /i "%~1"=="release" (
 rem Switch to the repo root (this script lives in tools\).
 cd /d "%~dp0.."
 
+rem Pin the farm's windows-gnu toolchain explicitly (2026-12-15): an inherited
+rem RUSTUP_TOOLCHAIN (IDE) or a worktree without a rustup directory override
+rem otherwise falls back to the msvc default, which fails with "link.exe not
+rem found" on this machine (no Visual Studio Build Tools installed).
+set "RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu"
+
 echo [run-dev] cargo build %BUILD_ARGS% --example %EXAMPLE%
 cargo build %BUILD_ARGS% --example %EXAMPLE%
 if errorlevel 1 (
