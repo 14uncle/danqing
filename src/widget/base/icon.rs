@@ -250,6 +250,14 @@ impl IconKind {
 /// 掩码源边长（64×64 A8）。
 pub(crate) const MASK_SIZE: u32 = icon_assets::MASK_SIZE;
 
+/// 在给定矩形内绘制一枚图标掩码（crate 内部单点）。
+///
+/// 供框架内组件（`Icon` / `IconInput` / `CloseButton` / `TitleBar`）统一走
+/// `TextBatch::push_icon`：调用方负责给出最终落点矩形与颜色。
+pub(crate) fn push_icon_mask(texts: &mut TextBatch, kind: IconKind, rect: Rect, color: Color) {
+    texts.push_icon(kind.id(), kind.mask(), MASK_SIZE, rect, color);
+}
+
 /// 颜色绑定闭包：从类型擦除的应用状态产出颜色。
 type ColorBinding = Box<dyn Fn(&dyn Any) -> Color>;
 /// 图标种类绑定闭包。
@@ -355,13 +363,7 @@ impl Widget for Icon {
             side,
             side,
         );
-        texts.push_icon(
-            self.kind.id(),
-            self.kind.mask(),
-            MASK_SIZE,
-            square,
-            self.color,
-        );
+        push_icon_mask(texts, self.kind, square, self.color);
     }
 }
 
@@ -550,5 +552,20 @@ mod tests {
                 "{kind:?} 掩码不得全透明"
             );
         }
+    }
+
+    #[test]
+    fn push_icon_mask_pushes_one_instance_with_given_rect_and_color() {
+        let rect = Rect::from_xywh(5.0, 6.0, 16.0, 16.0);
+        let mut texts = TextBatch::new();
+        push_icon_mask(&mut texts, IconKind::Check, rect, Color::BLACK);
+
+        assert_eq!(texts.len(), 1, "应只推入一个文本管线图标实例");
+        assert_eq!(texts.instance_rects()[0], rect, "落点矩形应原样传入");
+        let color = texts.instance_colors()[0];
+        assert!(
+            color.r.abs() < 1e-4 && color.g.abs() < 1e-4 && color.b.abs() < 1e-4,
+            "颜色应沿用传入的黑色"
+        );
     }
 }

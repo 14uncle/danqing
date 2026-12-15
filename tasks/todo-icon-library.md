@@ -60,11 +60,11 @@ Source spec: `docs/specs/SPEC-icon-library-2026-12-15.md` · Plan: `tasks/plan-i
 **Description：** 在 `src/widget/base/icon.rs` 增 crate 内部 helper：`pub(crate) fn push_icon_mask(texts: &mut TextBatch, kind: IconKind, rect: Rect, color: Color)`，内部调 `texts.push_icon(kind.id(), kind.mask(), MASK_SIZE, rect, color)`；经 `src/widget/base/mod.rs` `pub(crate)` 导出（供 `form` / `title_bar` 用）。`Icon::paint` 改走该 helper（行为逐值不变），补一条测试锁 helper 等价 `push_icon` 产出（图标实例落点 / 尺寸 / 颜色）。
 
 **Acceptance：**
-- [ ] `push_icon_mask` 存在且 crate 内 `form` / `title_bar` 可访问，产品外部不可见
-- [ ] `Icon::paint` 改走 helper 后 `widget::base::icon` 既有测试全绿（落点 / 尺寸 / 颜色不变）
-- [ ] 新增 helper 测试：给定 `IconKind::Check` + 16×16 rect，`TextBatch` 收到恰 1 个实例且矩形 / 颜色匹配
+- [x] `push_icon_mask` 存在且 crate 内 `form` / `title_bar` 可访问，产品外部不可见（随 T3 首个使用方在 `base/mod.rs` 加 `pub(crate)` 导出；当下 `Icon::paint` 同模块调用）
+- [x] `Icon::paint` 改走 helper 后 `widget::base::icon` 既有测试全绿（落点 / 尺寸 / 颜色不变）
+- [x] 新增 helper 测试：给定 `IconKind::Check` + 16×16 rect，`TextBatch` 收到恰 1 个实例且矩形 / 颜色匹配
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-15；`push_icon_mask` 单点 helper + 红灯锁测试）
 **Verification：** `cargo test --lib widget::base::icon` + 全量 `cargo test --lib --tests`
 **Dependencies：** T1
 **Files：** `src/widget/base/icon.rs`、`src/widget/base/mod.rs`
