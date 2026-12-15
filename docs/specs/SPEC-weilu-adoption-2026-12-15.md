@@ -1,6 +1,6 @@
 # Spec: 围炉图标补全与交互反馈（weilu-adoption） — 2026-12-15
 
-Status: **proposed**（待用户批准）
+Status: **implemented**（2026-12-15 五阶段全过：danqing-weilu 钉 `bb24885f`；build T0–T5 → review（变异验证 6 组全捕获）→ code-simplify；三件套绿：`cargo fmt --check` + `cargo clippy --all-targets -- -D warnings` + `cargo test` 576 passed / 0 failed；`cargo build --offline` 通过）
 所属能力地图：`docs/specs/capability-map-ui-enrich-v2-2026-12-15.md` → module `weilu-adoption`
 前置：`icon-library`（68 枚掩码 + 公开 `Icon`/`IconKind`）、`titlebar-caption`、`clipboard-adoption`、`loglens-adoption` 已落地；danqing `origin/dev` 已含 `bb24885`。
 仓库：`danqing-weilu`（`dev`，当前 `Cargo.lock` 钉 danqing `1f2469c`；工作树干净）。
@@ -197,3 +197,26 @@ Cargo.lock                # 钉 danqing bb24885f
 - **Q1 图标映射确认**：附件条占位 `Image`/`File`、×→`Close`；议题删除→`Close`；折叠箭头 `ChevronDown`/`ChevronRight`；消息行附件占位 `Image`/`File`；空态 `翻台账→List` / `生成复盘→Calendar`；`topic_slot` 前缀→`ArrowRight`；向导：`开始→ArrowRight` / `查看脱敏告知→Lock` / `下一步→ArrowRight` / `上一步→ArrowLeft` / `同意并进围炉→Check` / `关闭→Close`。有更贴切替换请指出，否则按表执行。
 - **Q2 交互时序**：上述自绘按钮面统一改 press→release（与 clipboard/loglens 一致，呈现 pressed 态）；消息区文本选区/拖选不改。是否接受？
 - **Q3 NoticeToast**：除 pressed 反馈外，一并补右侧 `Close` 12px 图标（与 loglens toast 对齐、给可点暗示）；是否接受？
+
+## 交付回填（2026-12-15）
+
+- **批复**：Q1 图标映射按表执行；Q2 自绘按钮面统一 press→release（文本选区拖选不变）；Q3 NoticeToast 一并补 Close 图标，均随用户「go」批准。
+- **提交（danqing-weilu `dev`）**：`9a70394`（plan/todo）→ `0c3585d`（T0 钉 danqing `bb24885` + clippy 1.97 基线 lint 清理）→ `2500947`（T1 feedback + AttachBar）→ `a7f8a64`（T2 TopicList）→ `2a6e8df`（T3 NoticeToast）→ `f9ea802`（T4 MessageList）→ `e146964`（T5 空态 chips/topic_slot/向导钮）→ T6 收口提交（simplify + 新锁 + 回填）。
+- **测试**：基线 560 passed → **576 passed / 0 failed**（+16 新锁：AttachBar 3、TopicList 3、NoticeToast 2、MessageList 5（含折叠两态锁）、chips/topic_slot/向导 3）；既有 press-only 测试按新口径同步（AttachBar ×/缩略块、MessageList chip 展开/附件打开/操作钮、NoticeToast 点消）；旧手绘笔画锁改写为图标掩码/实例位置锁。
+- **成功判据**：
+  1. ✅ 将就/手绘字形清零：`attach_bar.rs` 占位图与 × 手绘（`push_diagonal` 已移除）、`topic_list.rs` 的 `\u{00d7}` 文本、`message_list.rs` 的 `chevron` 手绘 diagonal 与行附件占位页片/横线均改 `IconKind` 掩码。
+  2. ✅ 缺图标补全：附件占位 Image/File、× Close、议题删除 Close、折叠箭头 ChevronRight/ChevronDown、消息行附件占位 Image/File、空态 chips List/Calendar、`topic_slot` ArrowRight、向导六钮 ArrowRight/Lock/ArrowLeft/Check/Close。
+  3. ✅ 反馈补齐：AttachBar / TopicList / NoticeToast / MessageList 各可点区 hover + pressed + Pointer + press→release；`CursorLeft` 清 pressed；框架 Button/Tabs/IconButton 不重复改造。
+  4. ✅ 颜色纪律：新建 `view/feedback.rs` 单点（hover_bg / pressed_bg / pressed_over / paint_icon），全走 Theme token；NoticeToast 圆角叠层保持不透明底。
+  5. ✅ 业务零变化：`Msg`/数据流/脱敏/落盘/模型调用不变；文本选区/拖选路径保持；`Cargo.toml` 纯 git 依赖 + `Cargo.lock` 钉 `bb24885f`（无 path/patch）。
+  6. ✅ 三件套全绿（fmt check / clippy 0 / 576 passed）；红→绿记录见 todo；review 变异验证 6 组全捕获。
+  7. ⏳ 人工走查 W1–W4 留用户执行（todo 末尾清单）。
+- **Review（变异验证，全捕获后已还原）**：
+  - A：附件图片占位错用 File 掩码 → `placeholders_and_remove_paint_icon_masks_only` 红；
+  - B：议题按下即发 `OpenTopic` → `row_and_delete_pressed_feedback_and_release_semantics` 红；
+  - C：折叠箭头两态互换 → `chevron_kind_follows_block_open_state` 红；
+  - D：消息操作钮 pressed 视觉不画 → `op_chip_pressed_feedback_and_release_copy` 红；
+  - E：NoticeToast hover/pressed 叠层不画 → `toast_paints_close_mask_and_hover_pressed_overlays` 红；
+  - F：`topic_slot` 标签恢复 `→ ` 前缀 → `topic_slot_label_drops_arrow_prefix` 红。
+- **code-simplify（行为零变化）**：MessageList 操作钮图标改走 `feedback::paint_icon` 单点并移除 `Icon`/`push_diagonal` 旧导入；移除 feedback 临时 `allow(dead_code)`；补折叠两态独立锁 `chevron_kind_follows_block_open_state`；旧 chevron 顶点注释改按图标中心说明。
+- **备注**：T0 另修 4 处 clippy 1.97 新 lint 基线告警（`tests/pull_privacy.rs` needless_borrows、`tests/memory.rs` drain_collect、`src/view/message_list.rs` redundant_pattern_matching），零行为变化，使三件套在干净基线上可运行。
