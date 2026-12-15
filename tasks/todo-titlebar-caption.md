@@ -30,13 +30,14 @@ Source spec: `docs/specs/SPEC-titlebar-caption-2026-12-15.md` · Plan: `tasks/pl
 **Description：** `src/widget/title_bar.rs`：新增常量 `CAPTION_GLYPH_RATIO: f32 = 0.8`（本任务先启用它；Traffic 常量 T2 加）；新增 `TitleBar::button_icon_kind(&self, role: ButtonRole) -> IconKind`（Close→Close、Minimize→Minimize、Maximize→`is_maximized ? Restore : Maximize`）；Standard 分支 `paint` 改 `push_icon_mask_centered(texts, self.button_icon_kind(role), icon, icon.size.width * CAPTION_GLYPH_RATIO, self.button_symbol_color(role))`（`icon = button_icon_rect(bg)`）；导入 `crate::widget::base::push_icon_mask_centered`。TDD：先新增映射测试 `button_icon_kind_maps_style_and_role` + 改写 `default_maximize_shows_single_square` / `maximized_shows_restore_icon` 为掩码 id + 16×16 落点断言 → 红；再实现 → 绿。`paint_button_symbol` 此任务保留（TrafficLights 仍用）。
 
 **Acceptance：**
-- [ ] `button_icon_kind` 映射与 spec §1 一致（Standard 常态 Maximize、最大化 Restore；TrafficLights Maximize 恒 Plus）
-- [ ] Standard 默认三键 `TextBatch::icon_mask_ids()` = `[Close, Minimize, Maximize]` id 升序集合；`set_maximized(true)` 后 = `[Close, Minimize, Restore]`（Maximize id 消失、Restore 出现）
-- [ ] 图标实例落点 = 各 button 中心居中 `button_size × 0.8`（默认 16×16）方形；`RectBatch` 不再含 Standard 符号手绘矩形
-- [ ] 既有测试零回退（hover / click / 拖拽 / 双击 / embed / LOGO）
-- [ ] 测试红→绿记录
+- [x] `button_icon_kind` 映射与 spec §1 一致（Standard 常态 Maximize、最大化 Restore；TrafficLights Maximize 恒 Plus）
+- [x] Standard 默认三键 `TextBatch::icon_mask_ids()` = `[Close, Minimize, Maximize]` id 升序集合；`set_maximized(true)` 后 = `[Close, Minimize, Restore]`（Maximize id 消失、Restore 出现）
+- [x] 图标实例落点 = 各 button 中心居中 `button_size × 0.8`（默认 16×16）方形；`RectBatch` 不再含 Standard 符号手绘矩形
+- [x] 既有测试零回退（hover / click / 拖拽 / 双击 / embed / LOGO；`embedded_tab_text_shares_title_baseline` 过滤掉右侧三键图标实例后的文字基线断言仍精确）
+- [x] 测试红→绿记录（红灯：`button_icon_kind` / `CAPTION_GLYPH_RATIO` / `IconKind` 缺失 + 旧手绘断言；绿：title_bar 42 测全过）
+- 注：旧手绘几何 helper `count_hollow_square_rects_at` / `maximize_symbol_rects` 随测试改写在本任务一并删除
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-15；Standard 三键改 `push_icon_mask_centered`，默认 16×16 居中图标；`paint_button_symbol` 暂留给 TrafficLights）
 **Verification：** `cargo test --lib widget::title_bar`
 **Dependencies：** T0
 **Files：** `src/widget/title_bar.rs`
@@ -46,9 +47,9 @@ Source spec: `docs/specs/SPEC-titlebar-caption-2026-12-15.md` · Plan: `tasks/pl
 
 ## Checkpoint A
 
-- [ ] Standard 三键掩码 id / 落点测试通过
-- [ ] `cargo test --lib widget::title_bar` 全绿
-- [ ] 三件套绿
+- [x] Standard 三键掩码 id / 落点测试通过
+- [x] `cargo test --lib widget::title_bar` 全绿（42 测）
+- [x] 三件套绿（lib 1032 passed / 1 ignored；集成 62 passed）
 
 ---
 

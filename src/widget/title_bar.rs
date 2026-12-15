@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 use crate::event::{Event, MouseButton};
 use crate::render::{RectBatch, TextBatch};
-use crate::widget::{EventResult, MsgQueue, Node, Widget};
+use crate::widget::base::push_icon_mask_centered;
+use crate::widget::{EventResult, IconKind, MsgQueue, Node, Widget};
 use crate::{Color, Constraints, LightTheme, Point, Rect, Size, Theme};
 
 /// LOGO 变体 — 标题栏程序化绘制。
@@ -119,6 +120,8 @@ impl ButtonRole {
 
 /// 红绿灯 hover 符号颜色 (macOS 惯例：半透明深灰，不随主题变化)。
 const TRAFFIC_GLYPH_COLOR: Color = Color::rgba(0.0, 0.0, 0.0, 0.55);
+/// Standard 标题栏按钮图标相对 `button_icon_rect` 槽边长的占比。
+const CAPTION_GLYPH_RATIO: f32 = 0.8;
 /// 内嵌槽与标题文字、窗口按钮之间的水平留白。
 const EMBED_SLOT_GAP: f32 = 8.0;
 
@@ -527,6 +530,22 @@ impl TitleBar {
         let x = bg.origin.x + (bg.size.width - size) / 2.0;
         let y = bg.origin.y + (bg.size.height - size) / 2.0;
         Rect::from_xywh(x, y, size, size)
+    }
+
+    /// 指定角色按钮要绘制的图标掩码种类。
+    ///
+    /// Standard：关闭 / 最小化 / 最大化（最大化态切 `Restore`）；
+    /// TrafficLights：关闭 / 最小化 / 最大化恒 `Plus`（+ 形，不受 `is_maximized` 影响）。
+    fn button_icon_kind(&self, role: ButtonRole) -> IconKind {
+        match role {
+            ButtonRole::Close => IconKind::Close,
+            ButtonRole::Minimize => IconKind::Minimize,
+            ButtonRole::Maximize => match self.style {
+                TitleBarStyle::TrafficLights => IconKind::Plus,
+                TitleBarStyle::Standard if self.is_maximized => IconKind::Restore,
+                TitleBarStyle::Standard => IconKind::Maximize,
+            },
+        }
     }
 
     /// 计算 LOGO 矩形。
@@ -1286,7 +1305,7 @@ impl Widget for TitleBar {
         // 按钮绘制按样式分支。
         match self.style {
             TitleBarStyle::Standard => {
-                // 正常仅显示几何符号，悬停 / 按下时出现矩形背景。
+                // 正常仅显示图标符号，悬停 / 按下时出现矩形背景。
                 // 背景一律直角：窗口圆角由 DWM 裁剪 (Windows) 或原生装饰
                 // (其他平台) 处理，自绘圆角反而无法与真实窗体圆角 / 最大化
                 // 直角状态保持一致。
@@ -1295,11 +1314,17 @@ impl Widget for TitleBar {
                         continue;
                     }
                     let bg = self.button_rect(area, role);
-                    let icon = self.button_icon_rect(bg);
                     if let Some(bg_color) = self.button_background_color(role) {
                         rects.push_rect(bg, bg_color, 0.0);
                     }
-                    self.paint_button_symbol(rects, role, icon, self.button_symbol_color(role));
+                    let icon = self.button_icon_rect(bg);
+                    push_icon_mask_centered(
+                        texts,
+                        self.button_icon_kind(role),
+                        icon,
+                        icon.size.width * CAPTION_GLYPH_RATIO,
+                        self.button_symbol_color(role),
+                    );
                 }
             }
             TitleBarStyle::TrafficLights => {
@@ -1931,6 +1956,8 @@ mod tests {
         bar.paint(area, &mut rects, &mut texts);
 
         let embed_x = bar.embed_area.origin.x;
+        // 图标实例与文字同走 TextBatch：标题栏右侧三键图标不参与「文字共基线」判定。
+        let buttons_left = area.origin.x + area.size.width - 3.0 * bar.height;
         let glyphs = texts.instance_rects();
         let title_ys: Vec<f32> = glyphs
             .iter()
@@ -1939,7 +1966,7 @@ mod tests {
             .collect();
         let tab_ys: Vec<f32> = glyphs
             .iter()
-            .filter(|r| r.origin.x >= embed_x)
+            .filter(|r| r.origin.x >= embed_x && r.origin.x < buttons_left)
             .map(|r| r.origin.y)
             .collect();
         assert!(
@@ -1993,45 +2020,66 @@ mod tests {
 
     // ── 最大化 / 还原图标区分 ──
 
-    /// 已知方框中心的四色，返回该中心附近绘制了空心方框的实例数。
-    fn count_hollow_square_rects_at(
-        rects: &RectBatch,
-        cx: f32,
-        cy: f32,
-        extent: f32,
-        thickness: f32,
-    ) -> usize {
-        let side = extent * 2.0;
-        let left = cx - extent;
-        let top = cy - extent;
-        let expected_rects = [
-            // 上边
-            Rect::from_xywh(left, top, side, thickness),
-            // 下边
-            Rect::from_xywh(left, top + side - thickness, side, thickness),
-            // 左边
-            Rect::from_xywh(left, top + thickness, thickness, side - 2.0 * thickness),
-            // 右边
-            Rect::from_xywh(
-                left + side - thickness,
-                top + thickness,
-                thickness,
-                side - 2.0 * thickness,
-            ),
-        ];
-        rects
-            .instance_rects()
+    /// Standard 三个按钮的预期图标矩形（各 button 中心、边长 = button_size × 0.8）。
+    fn standard_caption_icon_rects(bar: &TitleBar, area: Rect) -> Vec<Rect> {
+        ButtonRole::ALL
             .iter()
-            .filter(|r| expected_rects.contains(r))
-            .count()
+            .map(|role| {
+                let icon = bar.button_icon_rect(bar.button_rect(area, *role));
+                let side = icon.size.width * CAPTION_GLYPH_RATIO;
+                Rect::from_xywh(
+                    icon.origin.x + (icon.size.width - side) * 0.5,
+                    icon.origin.y + (icon.size.height - side) * 0.5,
+                    side,
+                    side,
+                )
+            })
+            .collect()
     }
 
-    /// 从 paint 产出的矩形批中提取最大化按钮符号附近的所有矩形。
-    fn maximize_symbol_rects(bar: &TitleBar, area: Rect) -> RectBatch {
-        let mut rects = RectBatch::new();
-        let mut texts = TextBatch::new();
-        bar.paint(area, &mut rects, &mut texts);
-        rects
+    fn sorted_unique(mut ids: Vec<u16>) -> Vec<u16> {
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    #[test]
+    fn button_icon_kind_maps_style_and_role() {
+        let mut bar = TitleBar::themed(&LightTheme, "丹青");
+        assert_eq!(bar.button_icon_kind(ButtonRole::Close), IconKind::Close);
+        assert_eq!(
+            bar.button_icon_kind(ButtonRole::Minimize),
+            IconKind::Minimize
+        );
+        assert_eq!(
+            bar.button_icon_kind(ButtonRole::Maximize),
+            IconKind::Maximize,
+            "Standard 常态最大化按 Maximize 图标"
+        );
+        bar.set_maximized(true);
+        assert_eq!(
+            bar.button_icon_kind(ButtonRole::Maximize),
+            IconKind::Restore,
+            "Standard 最大化态按 Restore 图标"
+        );
+
+        let mut traffic = TitleBar::themed(&LightTheme, "丹青").style(TitleBarStyle::TrafficLights);
+        assert_eq!(traffic.button_icon_kind(ButtonRole::Close), IconKind::Close);
+        assert_eq!(
+            traffic.button_icon_kind(ButtonRole::Minimize),
+            IconKind::Minimize
+        );
+        assert_eq!(
+            traffic.button_icon_kind(ButtonRole::Maximize),
+            IconKind::Plus,
+            "TrafficLights 最大化恒为 + 形"
+        );
+        traffic.set_maximized(true);
+        assert_eq!(
+            traffic.button_icon_kind(ButtonRole::Maximize),
+            IconKind::Plus,
+            "TrafficLights 不受 is_maximized 影响"
+        );
     }
 
     #[test]
@@ -2042,24 +2090,24 @@ mod tests {
         bar.layout(Constraints::tight(area.size), &mut texts);
         assert!(!bar.is_maximized());
 
-        let icon = bar.button_icon_rect(bar.button_rect(area, ButtonRole::Maximize));
-        let cx = icon.origin.x + icon.size.width * 0.5;
-        let cy = icon.origin.y + icon.size.height * 0.5;
-        let extent = icon.size.width.min(icon.size.height) * 0.58 * 0.5;
-        let thickness = icon.size.width.min(icon.size.height) * 0.075;
+        let mut rects = RectBatch::new();
+        texts.clear();
+        bar.paint(area, &mut rects, &mut texts);
 
-        let rects = maximize_symbol_rects(&bar, area);
-        // 默认状态：仅一个空心方框 (□)。
-        let count = count_hollow_square_rects_at(&rects, cx, cy, extent, thickness);
-        assert_eq!(count, 4, "默认态应绘制一个空心方框的 4 条边");
-        // 没有第二个方框。
-        let offset = extent * 0.55;
-        let front =
-            count_hollow_square_rects_at(&rects, cx + offset, cy - offset, extent, thickness);
-        let back =
-            count_hollow_square_rects_at(&rects, cx - offset, cy + offset, extent, thickness);
-        assert_eq!(front, 0, "默认态不应出现还原图标前框");
-        assert_eq!(back, 0, "默认态不应出现还原图标后框");
+        let expected = sorted_unique(vec![
+            IconKind::Close.id(),
+            IconKind::Minimize.id(),
+            IconKind::Maximize.id(),
+        ]);
+        assert_eq!(
+            texts.icon_mask_ids(),
+            expected,
+            "Standard 默认三键应画 Close / Minimize / Maximize 掩码"
+        );
+        let painted = texts.instance_rects();
+        for rect in standard_caption_icon_rects(&bar, area) {
+            assert!(painted.contains(&rect), "缺少图标矩形 {rect:?}");
+        }
     }
 
     #[test]
@@ -2071,43 +2119,28 @@ mod tests {
         bar.set_maximized(true);
         assert!(bar.is_maximized());
 
-        let icon = bar.button_icon_rect(bar.button_rect(area, ButtonRole::Maximize));
-        let cx = icon.origin.x + icon.size.width * 0.5;
-        let cy = icon.origin.y + icon.size.height * 0.5;
-        let extent = icon.size.width.min(icon.size.height) * 0.58 * 0.5;
-        let thickness = icon.size.width.min(icon.size.height) * 0.075;
+        let mut rects = RectBatch::new();
+        texts.clear();
+        bar.paint(area, &mut rects, &mut texts);
 
-        let rects = maximize_symbol_rects(&bar, area);
-        // 居中完整方框 4 条边。
-        let center = count_hollow_square_rects_at(&rects, cx, cy, extent, thickness);
-        assert_eq!(center, 4, "还原图标应有居中完整方框 4 条边");
-
-        // ┌ 形折线在右上角汇合。
-        let offset = extent * 0.55;
-        let half_thick = thickness * 0.5;
-        let corner_x = cx + extent + offset;
-        let corner_y = cy - extent - offset;
-        let expected_top = Rect::from_xywh(
-            cx - extent + offset,
-            corner_y - half_thick,
-            corner_x - (cx - extent + offset),
-            thickness,
-        );
-        let expected_right = Rect::from_xywh(
-            corner_x - half_thick,
-            corner_y - half_thick,
-            thickness,
-            extent * 1.2 + 3.0,
-        );
-        let all_rects = rects.instance_rects();
-        assert!(
-            all_rects.contains(&expected_top),
-            "还原图标应有上方水平线段，右端到 ({corner_x:.1})"
+        let expected = sorted_unique(vec![
+            IconKind::Close.id(),
+            IconKind::Minimize.id(),
+            IconKind::Restore.id(),
+        ]);
+        assert_eq!(
+            texts.icon_mask_ids(),
+            expected,
+            "最大化态应画 Restore 掩码（不再画 Maximize）"
         );
         assert!(
-            all_rects.contains(&expected_right),
-            "还原图标应有右侧垂直线段，从 ({corner_y:.1}) 开始"
+            !texts.icon_mask_ids().contains(&IconKind::Maximize.id()),
+            "最大化态不得残留 Maximize 掩码"
         );
+        let painted = texts.instance_rects();
+        for rect in standard_caption_icon_rects(&bar, area) {
+            assert!(painted.contains(&rect), "缺少图标矩形 {rect:?}");
+        }
     }
 
     #[test]
