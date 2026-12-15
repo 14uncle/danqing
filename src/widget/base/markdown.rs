@@ -435,12 +435,15 @@ impl Markdown {
     }
 }
 
-/// 样式 → 字族（`SPEC-reading-font`）：等宽样式（行内码/代码 token）恒 Mono，
-/// 其余 prose 用文档所选族。measure / paint / 行模型三方共用，防止几何与
-/// 绘制各走一族（选区漂移病灶）。
+/// 样式 → 字族（`SPEC-reading-font` / `SPEC-reading-bold`）：等宽样式
+/// （行内码/代码 token）恒 Mono；Reading 文档的粗体样式（标题/`**strong**`）
+/// 走真 Bold 脸 [`FontFamily::ReadingBold`]；其余 prose 用文档所选族。
+/// measure / paint / 行模型三方共用，防止几何与绘制各走一族（选区漂移病灶）。
 fn family_of(doc_family: FontFamily, style: TextStyle) -> FontFamily {
     if style.mono {
         FontFamily::Mono
+    } else if doc_family == FontFamily::Reading && style.bold {
+        FontFamily::ReadingBold
     } else {
         doc_family
     }
@@ -706,8 +709,10 @@ impl Widget for Markdown {
                     let color = self.color_of(style, in_code);
                     let fam = family_of(self.font_family, style);
                     texts.push_text_in(fam, &span.text, x, baseline, px, color);
-                    if style.bold {
-                        // faux-bold：同字形错位双绘（单字体现实）。
+                    if style.bold && fam != FontFamily::ReadingBold {
+                        // faux-bold：同字形错位双绘（Mono 文档与行内码无真粗体脸）。
+                        // Reading 文档粗体已走真 Bold 脸（family_of 路由），不再双绘
+                        //（SPEC-reading-bold：双绘在整数像素吸附下会 0/1px 跳变发虚）。
                         texts.push_text_in(fam, &span.text, x + 0.5, baseline, px, color);
                     }
                     if style.is_link() {
@@ -1818,6 +1823,104 @@ mod tests {
             "Reading 基线应含 half-leading: 实得 y={} 期望 {}",
             inst.origin.y,
             expect_y
+        );
+    }
+
+    // ---- 真 Bold（SPEC-reading-bold-2026-12-15）：Reading 粗体/标题走 ReadingBold ----
+
+    /// Reading 文档的 `**strong**` 逐字几何按真 Bold 脸前进宽度量
+    /// （与 Reading SemiBold 前进宽可区分）。
+    #[test]
+    fn reading_bold_routes_to_real_bold_face_measures() {
+        let mut md = Markdown::new("**WW**").font_family(FontFamily::Reading);
+        let mut texts = TextBatch::new();
+        md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut texts);
+        let px = md.base_px;
+        let w_bold = texts.measure_in(FontFamily::ReadingBold, "W", px);
+        let w_read = texts.measure_in(FontFamily::Reading, "W", px);
+        assert!(
+            (w_bold - w_read).abs() > 0.01,
+            "前提: ReadingBold 与 Reading 的 W 前进宽应不同: {w_bold} vs {w_read}"
+        );
+        let row = &md.rows[0];
+        assert_eq!(row.text, "WW");
+        assert_eq!(row.widths[0], w_bold, "粗体逐字宽应按真 Bold 度量");
+        assert_eq!(row.widths[1], w_bold);
+    }
+
+    /// Reading 粗体不再错位双绘（每字 1 实例），位图取真 Bold 脸；
+    /// 对照 Mono 默认文档的 faux-bold 双绘保持不变。
+    #[test]
+    fn reading_bold_paints_once_with_real_bold_glyph() {
+        let mut md = Markdown::new("**WW**").font_family(FontFamily::Reading);
+        let mut texts = TextBatch::new();
+        let size = md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut texts);
+        let mut rects = RectBatch::new();
+        let mut painted = TextBatch::new();
+        md.paint(
+            Rect::from_xywh(0.0, 0.0, size.width, size.height),
+            &mut rects,
+            &mut painted,
+        );
+        let inst = painted.instance_rects();
+        assert_eq!(
+            inst.len(),
+            2,
+            "Reading 真 Bold 每字只绘一遍（不再双绘）: {inst:?}"
+        );
+        let bold_font = crate::text::Font::embedded_reading_bold();
+        let m = bold_font.inner().metrics('W', f32::from(md.base_px));
+        assert_eq!(
+            inst[0].size.width, m.width as f32,
+            "绘制字形位图应来自真 Bold 脸"
+        );
+        // 对照：Mono 默认文档粗体仍是 faux-bold 双绘（2 字 → 4 实例）。
+        let mut mono = Markdown::new("**WW**");
+        let mut mt = TextBatch::new();
+        let ms = mono.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut mt);
+        let mut mr = RectBatch::new();
+        let mut mp = TextBatch::new();
+        mono.paint(
+            Rect::from_xywh(0.0, 0.0, ms.width, ms.height),
+            &mut mr,
+            &mut mp,
+        );
+        assert_eq!(
+            mp.instance_rects().len(),
+            4,
+            "Mono 文档粗体保持 faux-bold 双绘"
+        );
+    }
+
+    /// Reading 文档标题（样式带 bold）同样走真 Bold 脸：度量 + 单绘。
+    #[test]
+    fn reading_heading_routes_to_real_bold_face() {
+        let mut md = Markdown::new("## W").font_family(FontFamily::Reading);
+        let mut texts = TextBatch::new();
+        md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut texts);
+        let (_, rendered) = md.cached.as_ref().expect("应有排版缓存");
+        let heading_style = rendered.styles[rendered.blocks[0].lines[0].spans[0].style];
+        assert!(heading_style.bold, "前提: 标题样式带 bold");
+        let px = md.px_of(heading_style);
+        let w_bold = texts.measure_in(FontFamily::ReadingBold, "W", px);
+        let w_read = texts.measure_in(FontFamily::Reading, "W", px);
+        assert!(
+            (w_bold - w_read).abs() > 0.01,
+            "前提: 标题字号下两脸 W 宽应不同: {w_bold} vs {w_read}"
+        );
+        assert_eq!(md.rows[0].widths[0], w_bold, "标题字形宽应按真 Bold 度量");
+        let size = md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut texts);
+        let mut rects = RectBatch::new();
+        let mut painted = TextBatch::new();
+        md.paint(
+            Rect::from_xywh(0.0, 0.0, size.width, size.height),
+            &mut rects,
+            &mut painted,
+        );
+        assert_eq!(
+            painted.instance_rects().len(),
+            1,
+            "标题真 Bold 只绘一遍（不再双绘）"
         );
     }
 }
