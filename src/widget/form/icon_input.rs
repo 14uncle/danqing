@@ -12,8 +12,9 @@ use std::cell::Cell;
 
 use crate::event::{Event, MouseButton};
 use crate::render::{RectBatch, TextBatch};
+use crate::widget::base::push_icon_mask;
 use crate::widget::form::TextInput;
-use crate::widget::{EventResult, MsgQueue, Widget};
+use crate::widget::{EventResult, IconKind, MsgQueue, Widget};
 use crate::{Color, Constraints, Edges, LightTheme, Point, Rect, Size, Theme};
 
 /// 消息工厂: 图标点击时产出一条应用消息。
@@ -26,14 +27,6 @@ type TextBinding = Box<dyn Fn(&dyn Any) -> String>;
 type ThemeBinding = Box<dyn Fn(&dyn Any) -> IconInputColors>;
 /// 眼睛开合绑定: 每帧从应用状态读取 (true = 睁眼, 内容明文可见)。
 type EyeOpenBinding = Box<dyn Fn(&dyn Any) -> bool>;
-
-/// 图标形态: 放大镜 (默认) / 眼睛 (密码框「显示/隐藏」开关)。
-enum IconKind {
-    /// 放大镜 (搜索框)。
-    Magnifier,
-    /// 眼睛: 睁/闭两态由 [`IconInput::bind_eye_open`] 每帧取态。
-    Eye,
-}
 
 /// 随主题流动的图标输入框颜色子集 (构建后仍可经 [`IconInput::bind_theme`] 每帧刷新)。
 ///
@@ -64,22 +57,14 @@ impl IconInputColors {
 
 /// 图标按钮区域宽度 (逻辑像素)。
 const ICON_AREA_WIDTH: f32 = 32.0;
-/// 放大镜圆圈半径 (相对图标区域中心)。
-const MAG_RADIUS: f32 = 5.0;
-/// 放大镜手柄粗细。
-const MAG_THICKNESS: f32 = 2.0;
-/// 眼睛镜片宽 (相对图标区域中心)。
-const EYE_LENS_W: f32 = 14.0;
-/// 眼睛镜片高。
-const EYE_LENS_H: f32 = 9.0;
-/// 睁眼瞳孔直径。
-const EYE_PUPIL_D: f32 = 3.0;
+/// 图标槽边长（逻辑像素）：在右侧 32 宽图标区内居中绘制。
+const ICON_GLYPH_SIZE: f32 = 16.0;
 
 /// 图标输入框: 左侧文本输入 + 右侧可点击图标。
 ///
 /// 文本输入复用 [`TextInput`] (chromeless 模式), 外框由本组件统一绘制。
-/// 图标通过矢量几何绘制 (放大镜: 圆圈 + 斜线; 眼睛: 镜片 + 瞳孔/斜杠),
-/// 点击产出独立消息。
+/// 图标经 IconPark 掩码经文本管线绘制（放大镜 [`IconKind::Search`]；
+/// 眼睛 [`IconKind::Eye`] / [`IconKind::EyeClose`]），点击产出独立消息。
 pub struct IconInput {
     /// 内部文本输入框 (chromeless)。
     input: TextInput,
@@ -113,7 +98,7 @@ pub struct IconInput {
     icon_hover_bg: Color,
     /// 文本绑定: 从应用状态读取文本, 与内部 TextInput 同步。
     text_binding: Option<TextBinding>,
-    /// 图标形态 (默认放大镜; 眼睛走 [`IconInput::eye`])。
+    /// 图标形态（默认 [`IconKind::Search`]；眼睛走 [`IconInput::eye`] 置 [`IconKind::Eye`]）。
     icon_kind: IconKind,
     /// 眼睛开合 (true = 睁眼, 内容明文可见)。
     eye_open: bool,
@@ -153,7 +138,7 @@ impl IconInput {
             icon_hover_binding: None,
             icon_hover_bg: Color::TRANSPARENT,
             text_binding: None,
-            icon_kind: IconKind::Magnifier,
+            icon_kind: IconKind::Search,
             eye_open: false,
             eye_open_binding: None,
             width: None,
@@ -237,8 +222,9 @@ impl IconInput {
     /// 换用眼睛图标形态 (密码框「显示/隐藏」开关): 睁/闭两态由
     /// [`IconInput::bind_eye_open`] 每帧取态; 点击产出消息机制不变。
     ///
-    /// 默认放大镜 (搜索框观感零变化)。闭眼态取 eye-slash 通行画法
-    /// (镜片 + 斜杠), 与睁眼 (镜片 + 瞳孔) 一眼可辨。
+    /// 默认放大镜 (搜索框观感零变化)。睁眼取 [`IconKind::Eye`]
+    /// (IconPark preview-open)，闭眼取 [`IconKind::EyeClose`]
+    /// (preview-close)，两态一眼可辨。
     pub fn eye(mut self) -> Self {
         self.icon_kind = IconKind::Eye;
         self
@@ -334,52 +320,11 @@ impl IconInput {
         self.input.value()
     }
 
-    /// 绘制放大镜图标 (圆圈 + 斜线手柄)。
-    fn paint_magnifier(area: Rect, rects: &mut RectBatch, color: Color) {
-        let cx = area.origin.x + area.size.width / 2.0;
-        let cy = area.origin.y + area.size.height / 2.0;
-        // 圆圈: 用圆角矩形近似
-        let circle_rect = Rect::from_xywh(
-            cx - MAG_RADIUS,
-            cy - MAG_RADIUS,
-            MAG_RADIUS * 2.0,
-            MAG_RADIUS * 2.0,
-        );
-        rects.push_rounded_border(circle_rect, color, MAG_RADIUS, MAG_THICKNESS);
-        // 手柄: 右下斜线
-        let handle_start = Point::new(cx + MAG_RADIUS * 0.6, cy + MAG_RADIUS * 0.6);
-        let handle_end = Point::new(cx + MAG_RADIUS * 1.5, cy + MAG_RADIUS * 1.5);
-        crate::widget::push_diagonal(rects, handle_start, handle_end, MAG_THICKNESS, color);
-    }
-
-    /// 绘制眼睛图标: 镜片 (圆角矩形轮廓) + 睁眼瞳孔 / 闭眼斜杠 (eye-slash)。
-    fn paint_eye(area: Rect, rects: &mut RectBatch, color: Color, open: bool) {
-        let cx = area.origin.x + area.size.width / 2.0;
-        let cy = area.origin.y + area.size.height / 2.0;
-        let lens = Rect::from_xywh(
-            cx - EYE_LENS_W / 2.0,
-            cy - EYE_LENS_H / 2.0,
-            EYE_LENS_W,
-            EYE_LENS_H,
-        );
-        rects.push_rounded_border(lens, color, EYE_LENS_H / 2.0, MAG_THICKNESS);
-        if open {
-            // 瞳孔: 中心圆点
-            rects.push_rect(
-                Rect::from_xywh(
-                    cx - EYE_PUPIL_D / 2.0,
-                    cy - EYE_PUPIL_D / 2.0,
-                    EYE_PUPIL_D,
-                    EYE_PUPIL_D,
-                ),
-                color,
-                EYE_PUPIL_D / 2.0,
-            );
-        } else {
-            // 闭眼/隐藏: 斜杠穿过镜片 (eye-slash 通行画法)
-            let p1 = Point::new(cx - EYE_LENS_W / 2.0, cy - EYE_LENS_H / 2.0);
-            let p2 = Point::new(cx + EYE_LENS_W / 2.0, cy + EYE_LENS_H / 2.0);
-            crate::widget::push_diagonal(rects, p1, p2, MAG_THICKNESS, color);
+    /// 有效图标种类：默认 [`IconKind::Search`]；眼睛形态按开合取 `Eye` / `EyeClose`。
+    fn glyph_kind(icon_kind: IconKind, eye_open: bool) -> IconKind {
+        match icon_kind {
+            IconKind::Eye if !eye_open => IconKind::EyeClose,
+            other => other,
         }
     }
 }
@@ -494,7 +439,7 @@ impl Widget for IconInput {
             rects.push_rect(icon_bg, self.icon_hover_bg, self.radius);
         }
 
-        // 图标 (放大镜 / 眼睛)
+        // 图标（搜索放大镜 / 眼睛睁闭掩码）：在图标槽内居中 16×16。
         let scale = if self.icon_pressed { 0.7 } else { 1.0 };
         let color = Color::rgba(
             self.icon_color.r * scale,
@@ -502,10 +447,18 @@ impl Widget for IconInput {
             self.icon_color.b * scale,
             self.icon_color.a,
         );
-        match self.icon_kind {
-            IconKind::Magnifier => Self::paint_magnifier(icon_rect, rects, color),
-            IconKind::Eye => Self::paint_eye(icon_rect, rects, color, self.eye_open),
-        }
+        let kind = Self::glyph_kind(self.icon_kind, self.eye_open);
+        let side = ICON_GLYPH_SIZE
+            .min(icon_rect.size.width)
+            .min(icon_rect.size.height)
+            .max(0.0);
+        let glyph = Rect::from_xywh(
+            icon_rect.origin.x + (icon_rect.size.width - side) * 0.5,
+            icon_rect.origin.y + (icon_rect.size.height - side) * 0.5,
+            side,
+            side,
+        );
+        push_icon_mask(texts, kind, glyph, color);
 
         // 内部文本输入 (chromeless, 只画文本/光标/选区)
         // 裁剪到输入区域, 防止长文本溢出到图标区域
@@ -810,10 +763,67 @@ mod tests {
         assert!(!msgs.is_empty(), "应产生 on_change 消息");
     }
 
-    /// 眼睛两态可辨: 睁眼画瞳孔 (3×3 圆点), 闭眼画斜杠 (无瞳孔, 圆点串多出笔画)。
-    /// A/B: 两态画同一份几何须精确红 (瞳孔计数)。
+    /// 图标形态选择：默认放大镜；眼睛形态睁/闭分别取 Eye / EyeClose 掩码。
     #[test]
-    fn eye_icon_renders_pupil_when_open_and_slash_when_closed() {
+    fn glyph_kind_maps_search_and_eye_states() {
+        assert_eq!(
+            IconInput::glyph_kind(IconKind::Search, false),
+            IconKind::Search,
+            "默认放大镜不随 eye_open 变"
+        );
+        assert_eq!(
+            IconInput::glyph_kind(IconKind::Search, true),
+            IconKind::Search,
+            "默认放大镜不随 eye_open 变"
+        );
+        assert_eq!(
+            IconInput::glyph_kind(IconKind::Eye, true),
+            IconKind::Eye,
+            "睁眼取 Eye 掩码"
+        );
+        assert_eq!(
+            IconInput::glyph_kind(IconKind::Eye, false),
+            IconKind::EyeClose,
+            "闭眼取 EyeClose 掩码"
+        );
+    }
+
+    /// 图标改走文本管线掩码：空输入框 paint 只产出 1 个 16×16 居中图标实例，
+    /// 图标槽内不再有手绘矩形几何。
+    #[test]
+    fn paint_draws_one_centered_16px_icon_mask() {
+        let mut ii = IconInput::new().width(200.0);
+        ii.sync(&());
+        ii.layout(
+            Constraints::loose(Size::new(400.0, 400.0)),
+            &mut TextBatch::new(),
+        );
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        ii.paint(icon_input_area(), &mut rects, &mut texts);
+
+        assert_eq!(texts.len(), 1, "空输入框应恰有 1 个图标实例");
+        assert_eq!(
+            texts.instance_rects()[0],
+            Rect::from_xywh(176.0, 8.0, 16.0, 16.0),
+            "图标应在右侧 32 宽槽内居中 16×16"
+        );
+        let hand_drawn_in_slot = rects
+            .instance_rects()
+            .iter()
+            .filter(|r| {
+                r.origin.x >= 169.0
+                    && r.origin.x + r.size.width <= 199.0
+                    && r.origin.y >= 2.0
+                    && r.origin.y + r.size.height <= 30.0
+            })
+            .count();
+        assert_eq!(hand_drawn_in_slot, 0, "图标槽内不应再有手绘几何");
+    }
+
+    /// 睁/闭两态都恰产出 1 个居中图标实例，且图标槽内无手绘矩形差异。
+    #[test]
+    fn eye_open_state_switches_mask_icon_without_hand_drawn_rects() {
         let build = |open: bool| {
             let mut ii = IconInput::new()
                 .width(200.0)
@@ -827,22 +837,30 @@ mod tests {
             let mut rects = RectBatch::new();
             let mut texts = TextBatch::new();
             ii.paint(icon_input_area(), &mut rects, &mut texts);
-            rects
+            (rects, texts)
         };
-        let pupils = |r: &RectBatch| {
+        let (rects_open, texts_open) = build(true);
+        let (rects_closed, texts_closed) = build(false);
+        assert_eq!(texts_open.len(), 1, "睁眼恰 1 个图标实例");
+        assert_eq!(texts_closed.len(), 1, "闭眼恰 1 个图标实例");
+        assert_eq!(
+            texts_open.instance_rects(),
+            texts_closed.instance_rects(),
+            "两态图标落点一致"
+        );
+        let count_hand_drawn = |r: &RectBatch| {
             r.instance_rects()
                 .iter()
-                .filter(|x| x.size.width == 3.0 && x.size.height == 3.0)
+                .filter(|r| {
+                    r.origin.x >= 169.0
+                        && r.origin.x + r.size.width <= 199.0
+                        && r.origin.y >= 2.0
+                        && r.origin.y + r.size.height <= 30.0
+                })
                 .count()
         };
-        let open = build(true);
-        let closed = build(false);
-        assert_eq!(pupils(&open), 1, "睁眼恰一个瞳孔");
-        assert_eq!(pupils(&closed), 0, "闭眼无瞳孔");
-        assert!(
-            closed.instance_rects().len() > open.instance_rects().len(),
-            "闭眼斜杠应比睁眼多出笔画"
-        );
+        assert_eq!(count_hand_drawn(&rects_open), 0, "睁眼态无手绘几何");
+        assert_eq!(count_hand_drawn(&rects_closed), 0, "闭眼态无手绘几何");
     }
 
     /// 眼睛开合经每帧绑定通道切换 (密码框「显示/隐藏」开关的显示侧)。
@@ -911,8 +929,12 @@ mod tests {
         let mut texts = TextBatch::new();
         ii.paint(icon_input_area(), &mut rects, &mut texts);
         let dot_adv = texts.measure("*", LightTheme.font_size_body());
-        let xs: Vec<f32> = texts.glyph_clips().map(|g| g.0[0]).collect();
-        // 眼睛/放大镜不画文字; 正文恰 2 个掩码字形 (占位不显示, 文本非空)。
+        let xs: Vec<f32> = texts
+            .glyph_clips()
+            .filter(|g| g.0[0] < 160.0)
+            .map(|g| g.0[0])
+            .collect();
+        // 图标实例在右侧槽（x≥168），不计入正文掩码字形；正文恰 2 个掩码字形。
         let text_glyphs = xs.len();
         assert_eq!(text_glyphs, 2, "内部输入应画 2 个掩码字形, 实际 {xs:?}");
         if let (Some(&x0), Some(&x1)) = (xs.first(), xs.get(1)) {

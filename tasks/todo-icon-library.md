@@ -77,13 +77,13 @@ Source spec: `docs/specs/SPEC-icon-library-2026-12-15.md` · Plan: `tasks/plan-i
 **Description：** `src/widget/form/icon_input.rs`：删私有 `enum IconKind { Magnifier, Eye }`、`paint_magnifier`、`paint_eye`、`MAG_RADIUS` / `MAG_THICKNESS` / `EYE_LENS_W` / `EYE_LENS_H` / `EYE_PUPIL_D` 与 `push_diagonal` 引用；字段 `icon_kind` 类型改为 `crate::widget::IconKind`（默认 `Search`，`.eye()` 置 `Eye`）；增纯函数 `glyph_kind(icon_kind, eye_open) -> IconKind`（`Search` 恒 `Search`；`Eye` → 睁 `Eye` / 闭 `EyeClose`）；`paint` 在 `icon_rect` 内居中画 16×16 槽（新常量 `ICON_GLYPH_SIZE = 16.0`），经 `push_icon_mask` + 既有颜色 / pressed 0.7 缩放；hover 底 / 焦点边框 / 裁剪 / 事件状态机不变。TDD：先改/加红测（`glyph_kind` 形态选择 + `paint` 产 1 个图标实例落点断言 + 旧 pupil 几何测试改写），实现后转绿。
 
 **Acceptance：**
-- [ ] `icon_input.rs` 内无私有 `IconKind`、`paint_magnifier`、`paint_eye`、`MAG_*` / `EYE_*` 常量、`push_diagonal` 调用
-- [ ] 默认形态走 `Search`；`.eye()` + `eye_open` 真 → `Eye`，假 → `EyeClose`
-- [ ] `paint` 后 `TextBatch` 收到恰 1 个图标实例，rect = `icon_rect` 内居中 16×16；`RectBatch` 不再含放大镜/眼睛几何
-- [ ] 既有测试零回退：睁闭绑定、点击产消息、hover 底、pressed 缩放、焦点、裁剪、布局尺寸
-- [ ] 新增/改写测试红→绿（记录红灯断言）
+- [x] `icon_input.rs` 内无私有 `IconKind`、`paint_magnifier`、`paint_eye`、`MAG_*` / `EYE_*` 常量、`push_diagonal` 调用
+- [x] 默认形态走 `Search`；`.eye()` + `eye_open` 真 → `Eye`，假 → `EyeClose`
+- [x] `paint` 后 `TextBatch` 收到恰 1 个图标实例，rect = `icon_rect` 内居中 16×16；`RectBatch` 不再含放大镜/眼睛几何
+- [x] 既有测试零回退：睁闭绑定、点击产消息、hover 底、pressed 缩放、焦点、裁剪、布局尺寸（`masked_passthrough` 过滤掉右侧图标实例，正文 2 掩码字形断言保留）
+- [x] 新增/改写测试红→绿（红灯：`glyph_kind` 缺失 + 公开 `IconKind` 变体不可解析；绿：14 测全过）
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-15；`glyph_kind` 纯函数 + 16×16 掩码居中槽 `ICON_GLYPH_SIZE`；`push_icon_mask` 经 `base/mod.rs` pub(crate) 导出）
 **Verification：** `cargo test --lib widget::form::icon_input`
 **Dependencies：** T2
 **Files：** `src/widget/form/icon_input.rs`
