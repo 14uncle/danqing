@@ -491,6 +491,22 @@ impl TextBatch {
             })
             .collect()
     }
+
+    /// 测试用：读取所有字形实例的**图集 UV 矩形** (`uv_min`/`uv_max`) ——
+    /// 图集键是 (字族, 字符, 物理字号)，同键必同 UV、异键必异 UV。
+    ///
+    /// **为什么需要它**: 等宽配对下 Bold 与 SemiBold 的 advance 逐值相同、
+    /// 位图尺寸常被 AA 边距抹平，「画的是不是 Bold 脸」度量不出来。借 UV 把
+    /// 字面身份变成可断言的事：同批 push 参考字形（显式指定族）对照即可
+    /// （SPEC-mono-bold，2026-12-15；同 `instance_rects` 的「可断言」先例）。
+    /// (不参与公开 API 契约)。
+    #[doc(hidden)]
+    pub fn instance_uv_rects(&self) -> Vec<((f32, f32), (f32, f32))> {
+        self.instances
+            .iter()
+            .map(|i| ((i.uv_min[0], i.uv_min[1]), (i.uv_max[0], i.uv_max[1])))
+            .collect()
+    }
 }
 
 impl Default for TextBatch {
