@@ -242,14 +242,24 @@ impl TextBatch {
     /// 实机)。与 [`Self::vcenter_baseline`] 并排放 —— 两种居中口径摆在一起,
     /// 抄错时才看得见。
     pub fn title_baseline(&self, box_h: f32, px: f32) -> f32 {
-        box_h / 2.0 + self.ascent(px) / 2.0
+        self.title_baseline_in(FontFamily::Mono, box_h, px)
+    }
+
+    /// 标题文字基线(垂直居中口径, 指定字族; 同 [`Self::title_baseline`])。
+    pub fn title_baseline_in(&self, family: FontFamily, box_h: f32, px: f32) -> f32 {
+        box_h / 2.0 + self.ascent_in(family, px) / 2.0
     }
 
     /// 指定逻辑字号下的 descent(基线到行底的距离, **逻辑像素**; `px` 预期整数值, 同 [`Self::line_height`])。
     pub fn descent(&self, px: f32) -> f32 {
+        self.descent_in(FontFamily::Mono, px)
+    }
+
+    /// 指定字族下的 descent(同 [`Self::descent`])。
+    pub fn descent_in(&self, family: FontFamily, px: f32) -> f32 {
         let phys = self.phys_px(px);
         self.fonts
-            .get(FontFamily::Mono)
+            .get(family)
             .inner()
             .horizontal_line_metrics(phys)
             .map(|m| m.descent.abs())
@@ -1091,6 +1101,41 @@ mod tests {
         assert!(
             (d - expected).abs() < 0.01,
             "descent 应为加载字体的 descent {expected}, 实际 {d}"
+        );
+    }
+
+    /// 族化度量助手（SPEC-ui-type-hierarchy）：descent_in/title_baseline_in
+    /// 按所选族取该族字体指标；默认委托 = Mono，行为不变。
+    #[test]
+    fn descent_in_and_title_baseline_in_follow_family() {
+        let batch = TextBatch::new();
+        let d_read = batch.descent_in(FontFamily::Reading, 16.0);
+        let expected = batch
+            .fonts
+            .get(FontFamily::Reading)
+            .inner()
+            .horizontal_line_metrics(16.0)
+            .unwrap()
+            .descent
+            .abs();
+        assert!(
+            (d_read - expected).abs() < 0.01,
+            "descent_in 应为所选族的 descent {expected}, 实际 {d_read}"
+        );
+        let a_read = batch.ascent_in(FontFamily::Reading, 16.0);
+        let tb_read = batch.title_baseline_in(FontFamily::Reading, 40.0, 16.0);
+        assert!(
+            (tb_read - (20.0 + a_read / 2.0)).abs() < 0.01,
+            "title_baseline_in 应用所选族 ascent: {tb_read}"
+        );
+        assert_eq!(
+            batch.descent(16.0),
+            batch.descent_in(FontFamily::Mono, 16.0)
+        );
+        assert_eq!(
+            batch.title_baseline(40.0, 16.0),
+            batch.title_baseline_in(FontFamily::Mono, 40.0, 16.0),
+            "默认 title_baseline 委托 Mono 口径不变"
         );
     }
 

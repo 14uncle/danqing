@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::event::{Event, MouseButton};
 use crate::render::{RectBatch, TextBatch};
+use crate::text::FontFamily;
 use crate::widget::base::push_icon_mask_centered;
 use crate::widget::{EventResult, IconKind, MsgQueue, Node, Widget};
 use crate::{Color, Constraints, LightTheme, Point, Rect, Size, Theme};
@@ -198,6 +199,8 @@ pub struct TitleBar {
     traffic_leading: f32,
     /// 标题字号。
     font_size: u16,
+    /// 标题字族（SPEC-ui-type-hierarchy：族由调用方指定）；默认 Mono。
+    font_family: FontFamily,
     /// 三个按钮状态，按角色序索引 (0= 关闭，1= 最大化，2= 最小化)。
     buttons: [TitleButton; 3],
     /// 是否显示最小化按钮。
@@ -320,6 +323,7 @@ impl TitleBar {
             traffic_gap: theme.spacing_sm(),
             traffic_leading: theme.spacing_md(),
             font_size: theme.font_size_body(),
+            font_family: FontFamily::Mono,
             buttons: [TitleButton::default(); 3],
             show_minimize: true,
             show_maximize: true,
@@ -337,6 +341,13 @@ impl TitleBar {
             embed_cursor_in: false,
             embed_area: Rect::default(),
         }
+    }
+
+    /// 设置标题字族（SPEC-ui-type-hierarchy）：measure 与 paint 同族。
+    /// 默认 [`FontFamily::Mono`]（行为不变）。
+    pub fn font_family(mut self, family: FontFamily) -> Self {
+        self.font_family = family;
+        self
     }
 
     /// 绑定主题：每帧从应用状态重取主题，刷新随场景流动的颜色
@@ -600,7 +611,7 @@ impl TitleBar {
     /// 标题碰到按钮区 (`x0 >= x1`) 时返回零宽 —— 槽消失, 不覆盖窗口按钮。
     fn embed_slot_span(&self, area: Rect, texts: &mut TextBatch) -> (f32, f32) {
         let logo_r = self.logo_rect(area);
-        let title_w = texts.measure(&self.title, self.font_size);
+        let title_w = texts.measure_in(self.font_family, &self.title, self.font_size);
         let x0 = logo_r.origin.x + logo_r.size.width + self.logo_gap + title_w + EMBED_SLOT_GAP;
         let x1 = self.embed_slot_right(area);
         if x0 >= x1 { (x0, x0) } else { (x0, x1) }
@@ -1154,8 +1165,10 @@ impl Widget for TitleBar {
 
         // 标题文字，垂直居中。
         let font_size = self.font_size;
-        let baseline = area.origin.y + texts.title_baseline(area.size.height, f32::from(font_size));
-        texts.push_text(
+        let baseline = area.origin.y
+            + texts.title_baseline_in(self.font_family, area.size.height, f32::from(font_size));
+        texts.push_text_in(
+            self.font_family,
             &self.title,
             logo_rect.origin.x + logo_rect.size.width + self.logo_gap,
             baseline,
@@ -2805,5 +2818,28 @@ mod tests {
         assert!(close(fires[0].origin.x, px(106.0)) && close(fires[0].origin.y, py(106.0)));
         let center = fires[0].origin.x + fires[0].size.width / 2.0;
         assert!(close(center, px(128.0)), "火点须在 logo 中心");
+    }
+
+    /// 族旋钮（SPEC-ui-type-hierarchy）：标题 measure 与 paint 同族；默认 Mono 不变。
+    /// 字面身份借同批 UV 参考对照断言（图集键 = 族/字/号；logo 等图标实例不参与比对）。
+    #[test]
+    fn title_bar_font_family_routes_title() {
+        let mut bar = TitleBar::new("W").font_family(FontFamily::Reading);
+        let px = bar.font_size;
+        let area = title_bar_area();
+        let mut texts = TextBatch::new();
+        let mut rects = RectBatch::new();
+        bar.layout(
+            Constraints::loose(Size::new(area.size.width, area.size.height)),
+            &mut texts,
+        );
+        bar.paint(area, &mut rects, &mut texts);
+        texts.push_text_in(FontFamily::Reading, "W", 0.0, -50.0, px, Color::BLACK);
+        texts.push_text_in(FontFamily::Mono, "W", 0.0, -50.0, px, Color::BLACK);
+        let uvs = texts.instance_uv_rects();
+        let (ref_read, ref_mono) = (uvs[uvs.len() - 2], uvs[uvs.len() - 1]);
+        let painted = &uvs[..uvs.len() - 2];
+        assert!(painted.contains(&ref_read), "标题字面应来自 Reading 脸");
+        assert!(!painted.contains(&ref_mono), "不得是 Mono 脸");
     }
 }

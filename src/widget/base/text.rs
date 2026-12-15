@@ -6,7 +6,7 @@
 use std::any::Any;
 
 use crate::render::{RectBatch, TextBatch};
-use crate::text::break_lines;
+use crate::text::{FontFamily, break_lines};
 use crate::widget::Widget;
 use crate::{Color, Constraints, LightTheme, Rect, Size, Theme};
 
@@ -27,6 +27,8 @@ pub struct Text {
     color_binding: Option<ColorBinding>,
     font_size: u16,
     color: Color,
+    /// 文本字族（SPEC-ui-type-hierarchy：族由调用方指定）；默认 Mono。
+    font_family: FontFamily,
     /// 是否按约束宽度自动换行 (默认单行，行为不变)。
     wrap: bool,
 }
@@ -40,6 +42,7 @@ impl Text {
             color_binding: None,
             font_size: LightTheme.font_size_body(),
             color: Color::BLACK,
+            font_family: FontFamily::Mono,
             wrap: false,
         }
     }
@@ -68,6 +71,13 @@ impl Text {
     /// 设置字号 (逻辑像素)。
     pub fn font_size(mut self, size: u16) -> Self {
         self.font_size = size;
+        self
+    }
+
+    /// 设置文本字族（SPEC-ui-type-hierarchy）：measure 与 paint 同族。
+    /// 默认 [`FontFamily::Mono`]（行为不变）；壳层 Reading 推广/字重分层由调用方指定。
+    pub fn font_family(mut self, family: FontFamily) -> Self {
+        self.font_family = family;
         self
     }
 
@@ -102,20 +112,20 @@ impl Widget for Text {
     }
 
     fn layout(&mut self, constraints: Constraints, texts: &mut TextBatch) -> Size {
-        let line_height = texts.line_height(f32::from(self.font_size));
+        let line_height = texts.line_height_in(self.font_family, f32::from(self.font_size));
         if self.wrap {
             // 换行宽度取约束上限；上限不可得时退回内容宽度（不换行）。
             let width = if constraints.max_width.is_finite() {
                 constraints.max_width
             } else {
-                texts.measure(&self.content, self.font_size)
+                texts.measure_in(self.font_family, &self.content, self.font_size)
             };
             let lines = break_lines(&self.content, width, &mut |ch| {
-                texts.measure(&ch.to_string(), self.font_size)
+                texts.measure_in(self.font_family, &ch.to_string(), self.font_size)
             });
             return constraints.constrain(Size::new(width, line_height * lines.len() as f32));
         }
-        let width = texts.measure(&self.content, self.font_size);
+        let width = texts.measure_in(self.font_family, &self.content, self.font_size);
         constraints.constrain(Size::new(width, line_height))
     }
 
@@ -123,13 +133,14 @@ impl Widget for Text {
         let font = f32::from(self.font_size);
         if self.wrap {
             let lines = break_lines(&self.content, area.size.width, &mut |ch| {
-                texts.measure(&ch.to_string(), self.font_size)
+                texts.measure_in(self.font_family, &ch.to_string(), self.font_size)
             });
-            let line_height = texts.line_height(font);
-            let ascent = texts.ascent(font);
+            let line_height = texts.line_height_in(self.font_family, font);
+            let ascent = texts.ascent_in(self.font_family, font);
             for (index, line) in lines.iter().enumerate() {
                 let segment = char_slice(&self.content, line.start, line.end);
-                texts.push_text(
+                texts.push_text_in(
+                    self.font_family,
                     segment,
                     area.origin.x,
                     area.origin.y + ascent + index as f32 * line_height,
@@ -139,20 +150,28 @@ impl Widget for Text {
             }
             return;
         }
-        let baseline = area.origin.y + texts.ascent(font);
+        let baseline = area.origin.y + texts.ascent_in(self.font_family, font);
 
         // 检测 "..." 并拆分渲染：前段 baseline 不变，省略号底边对齐
         if let Some(prefix) = self.content.strip_suffix("...") {
             // 前段：正常 baseline
             if !prefix.is_empty() {
-                texts.push_text(prefix, area.origin.x, baseline, self.font_size, self.color);
+                texts.push_text_in(
+                    self.font_family,
+                    prefix,
+                    area.origin.x,
+                    baseline,
+                    self.font_size,
+                    self.color,
+                );
             }
 
             // 省略号：底边对齐
-            let desc = texts.descent(f32::from(self.font_size));
+            let desc = texts.descent_in(self.font_family, font);
             let ellipsis_baseline = area.origin.y + area.size.height - desc;
-            let prefix_width = texts.measure(prefix, self.font_size);
-            texts.push_text(
+            let prefix_width = texts.measure_in(self.font_family, prefix, self.font_size);
+            texts.push_text_in(
+                self.font_family,
                 "...",
                 area.origin.x + prefix_width,
                 ellipsis_baseline,
@@ -161,7 +180,8 @@ impl Widget for Text {
             );
         } else {
             // 无省略号：正常渲染
-            texts.push_text(
+            texts.push_text_in(
+                self.font_family,
                 &self.content,
                 area.origin.x,
                 baseline,
@@ -297,5 +317,46 @@ mod tests {
         let area = Rect::from_xywh(0.0, 0.0, 200.0, 40.0);
         text.paint(area, &mut RectBatch::new(), &mut texts);
         assert!(!texts.is_empty(), "纯省略号应有字形输出");
+    }
+
+    /// 族旋钮（SPEC-ui-type-hierarchy）：measure 与 paint 同族；默认 Mono 逐值不变。
+    #[test]
+    fn text_font_family_routes_measure_and_paint() {
+        let mut texts = TextBatch::new();
+        let px = 15;
+        let w_read = texts.measure_in(FontFamily::Reading, "W", px);
+        let w_mono = texts.measure_in(FontFamily::Mono, "W", px);
+        assert!(
+            (w_read - w_mono).abs() > 0.5,
+            "前提: 两族 W 宽应不同: {w_read} vs {w_mono}"
+        );
+        let mut text = Text::new("W")
+            .font_size(px)
+            .font_family(FontFamily::Reading);
+        let size = text.layout(Constraints::loose(Size::new(400.0, 100.0)), &mut texts);
+        assert_eq!(size.width, w_read, "layout 应按 Reading 度量");
+        let mut painted = TextBatch::new();
+        text.paint(
+            Rect::from_xywh(0.0, 0.0, size.width, size.height),
+            &mut RectBatch::new(),
+            &mut painted,
+        );
+        // 同批 UV 参考（图集键 = 族/字/号）：绘制字面应为 Reading 脸。
+        painted.push_text_in(FontFamily::Reading, "W", 0.0, 20.0, px, Color::BLACK);
+        painted.push_text_in(FontFamily::Mono, "W", 0.0, 20.0, px, Color::BLACK);
+        let uvs = painted.instance_uv_rects();
+        assert_eq!(uvs[0], uvs[1], "绘制字面应来自 Reading 脸");
+        assert_ne!(uvs[0], uvs[2], "不得是 Mono 脸");
+    }
+
+    /// 默认族 = Mono：不调 font_family 与显式 Mono 逐值一致（零变化锁）。
+    #[test]
+    fn text_default_family_is_mono_unchanged() {
+        let mut texts = TextBatch::new();
+        let mut default = Text::new("W");
+        let mut explicit = Text::new("W").font_family(FontFamily::Mono);
+        let sd = default.layout(Constraints::loose(Size::new(400.0, 100.0)), &mut texts);
+        let se = explicit.layout(Constraints::loose(Size::new(400.0, 100.0)), &mut texts);
+        assert_eq!(sd, se, "默认族与显式 Mono 应逐值一致");
     }
 }

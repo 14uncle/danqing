@@ -13,6 +13,7 @@ use std::any::Any;
 use crate::app::AnimationCtx;
 use crate::event::{Event, MouseButton};
 use crate::render::{RectBatch, TextBatch};
+use crate::text::FontFamily;
 use crate::widget::base::{IconKind, push_icon_mask};
 use crate::widget::state;
 use crate::widget::{EventResult, MsgQueue, Node, Widget};
@@ -134,6 +135,9 @@ pub struct Tabs {
     hover_radius: f32,
     /// tab 文字字号。
     font_size: u16,
+    /// tab 文字字族（SPEC-ui-type-hierarchy：族由调用方指定）；默认 Mono。
+    /// 选中/未选中同族（异宽会造成切换回流），选中信号由色 + 指示线承担。
+    font_family: FontFamily,
     /// icon 尺寸 (正方形，逻辑像素)。
     icon_size: f32,
     /// icon 与文字间距。
@@ -211,6 +215,7 @@ impl Tabs {
             hover_highlight: false,
             hover_radius: theme.radius_sm(),
             font_size,
+            font_family: FontFamily::Mono,
             icon_size: 16.0,
             icon_gap: 4.0,
             icon_rects: Vec::new(),
@@ -228,6 +233,13 @@ impl Tabs {
     /// 追加一个 tab 标签。
     pub fn tab(mut self, label: impl Into<String>) -> Self {
         self.labels.push(label.into());
+        self
+    }
+
+    /// 设置 tab 文字字族（SPEC-ui-type-hierarchy）：measure 与 paint 同族。
+    /// 默认 [`FontFamily::Mono`]（行为不变）。
+    pub fn font_family(mut self, family: FontFamily) -> Self {
+        self.font_family = family;
         self
     }
 
@@ -475,7 +487,7 @@ impl Tabs {
         if self.vertical {
             let mut title_ws = Vec::with_capacity(n);
             for (i, label) in self.labels.iter().enumerate() {
-                let text_w = texts.measure(label, self.font_size);
+                let text_w = texts.measure_in(self.font_family, label, self.font_size);
                 let has_icon = self.icons.get(i).and_then(|o| o.as_ref()).is_some();
                 title_ws.push(if has_icon {
                     self.icon_size + self.icon_gap + text_w
@@ -491,7 +503,11 @@ impl Tabs {
                 content_w
             };
             // 行内基线口径与横向一致 (行高 = tab_bar_height)。
-            let baseline = texts.title_baseline(self.tab_bar_height, f32::from(self.font_size));
+            let baseline = texts.title_baseline_in(
+                self.font_family,
+                self.tab_bar_height,
+                f32::from(self.font_size),
+            );
             for (i, title_w) in title_ws.iter().enumerate() {
                 // 行偏移必须进 tab_areas/icon_rects: paint 消费的是这两个数组,
                 // 漏加行偏移会让全部标签叠印在第一行 (review Critical)。
@@ -518,7 +534,7 @@ impl Tabs {
         }
         let mut x = 0.0f32;
         for (i, label) in self.labels.iter().enumerate() {
-            let text_w = texts.measure(label, self.font_size);
+            let text_w = texts.measure_in(self.font_family, label, self.font_size);
             let has_icon = self.icons.get(i).and_then(|o| o.as_ref()).is_some();
             let title_w = if has_icon {
                 self.icon_size + self.icon_gap + text_w
@@ -528,7 +544,11 @@ impl Tabs {
             let title_x = x + tab_pad;
             // 与标题栏标题文字同一条基线口径, 否则嵌进标题栏时页签比标题高
             // 半个 descent (见 `crate::widget::title_text_baseline`)。
-            let baseline = texts.title_baseline(self.tab_bar_height, f32::from(self.font_size));
+            let baseline = texts.title_baseline_in(
+                self.font_family,
+                self.tab_bar_height,
+                f32::from(self.font_size),
+            );
             // origin.x 存标题起始 x (用于 paint 定位 icon 和文字)
             // size.width 存标题总宽 (用于指示线宽度计算)
             self.tab_areas[i] = Rect::new(Point::new(title_x, baseline), Size::new(title_w, 0.0));
@@ -783,14 +803,22 @@ impl Widget for Tabs {
                     );
                     push_icon_mask(texts, *kind, dst, color);
                 }
-                texts.push_text(label, text_x, text_y, self.font_size, color);
+                texts.push_text_in(
+                    self.font_family,
+                    label,
+                    text_x,
+                    text_y,
+                    self.font_size,
+                    color,
+                );
 
                 // 角标: D1 同参圆点锚标题右上 (顶齐平 baseline−ascent, 右缘外 2px) ——
                 // 绝对定位零布局位移; 色与选中指示线同源 (theme.accent)。
                 // 坐标一律「相对量 + area.origin」一次 (text_info.origin 即 baseline 点,
                 // 2026-09-22 实机 bug: y 取已含 area.origin.y 的 text_y 再加一次 = 双加跌出面板)。
                 if self.badges.get(i).copied().unwrap_or(false) {
-                    let title_top = text_info.origin.y - texts.ascent(f32::from(self.font_size));
+                    let title_top = text_info.origin.y
+                        - texts.ascent_in(self.font_family, f32::from(self.font_size));
                     let title_right = text_info.origin.x + text_info.size.width;
                     rects.push_rect(
                         Rect::from_xywh(
@@ -1797,5 +1825,28 @@ mod tests {
             (icons[1].0.origin.y - icons[0].0.origin.y - tabs.tab_bar_height).abs() < 0.01,
             "纵向第二行图标须含行偏移 (防叠印回归)"
         );
+    }
+
+    /// 族旋钮（SPEC-ui-type-hierarchy）：标签 measure 与 paint 同族；默认 Mono 不变。
+    /// 字面身份借同批 UV 参考对照断言（图集键 = 族/字/号）。
+    #[test]
+    fn tabs_font_family_routes_label() {
+        let mut tabs = Tabs::default().tab("W").font_family(FontFamily::Reading);
+        let px = tabs.font_size;
+        let mut texts = TextBatch::new();
+        let mut rects = RectBatch::new();
+        tabs.layout(Constraints::loose(Size::new(400.0, 200.0)), &mut texts);
+        tabs.paint(
+            Rect::from_xywh(0.0, 0.0, 400.0, 200.0),
+            &mut rects,
+            &mut texts,
+        );
+        texts.push_text_in(FontFamily::Reading, "W", 0.0, -50.0, px, Color::BLACK);
+        texts.push_text_in(FontFamily::Mono, "W", 0.0, -50.0, px, Color::BLACK);
+        let uvs = texts.instance_uv_rects();
+        let (ref_read, ref_mono) = (uvs[uvs.len() - 2], uvs[uvs.len() - 1]);
+        let painted = &uvs[..uvs.len() - 2];
+        assert!(painted.contains(&ref_read), "标签字面应来自 Reading 脸");
+        assert!(!painted.contains(&ref_mono), "不得是 Mono 脸");
     }
 }
