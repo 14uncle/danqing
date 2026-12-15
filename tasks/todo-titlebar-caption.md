@@ -86,13 +86,13 @@ Source spec: `docs/specs/SPEC-titlebar-caption-2026-12-15.md` · Plan: `tasks/pl
 **Description：** `cargo build --example danqing-showcase`；按 `/agent-skills:code-review-and-quality` 评审并做变异验证（至少：Maximize/Restore 互换、TrafficLights pressed 不加深、TrafficLights hover 不画图标、Standard 画错图标各应红）；code-simplify 收尾；回填 spec `Status: implemented` + 成功判据 1–8 + todo 全勾。
 
 **Acceptance：**
-- [ ] `cargo build --example danqing-showcase` 通过（实机视觉走查归用户 W1–W2）
-- [ ] `cargo fmt --check` + `cargo clippy -- -D warnings` + `cargo test --lib --tests` 全绿
-- [ ] 变异验证记录（4 组结论 + 缺口补齐）
-- [ ] code-simplify 记录（行为零变化）
-- [ ] spec `Status: implemented` + 判据回填；todo 全部勾选
+- [x] `cargo build --example danqing-showcase` 通过（实机视觉走查归用户 W1–W2）
+- [x] `cargo fmt --check` + `cargo clippy -- -D warnings` + `cargo test --lib --tests` 全绿（lib 1033 passed / 1 ignored；集成 62 passed）
+- [x] 变异验证记录（4 组全部抓红：A Maximize↔Restore 互换；B TrafficLights pressed 不加深；C hover 丢符号；D Standard 画错图标）
+- [x] code-simplify 记录（行为零变化）——`scale_rgb` 收口 0.7 / 0.85 / TRAFFIC_PRESSED_SCALE 三处 RGB 缩放
+- [x] spec `Status: implemented` + 判据回填；todo 全部勾选
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-15；review 变异验证全捕获 + simplify + spec/todo 回填；W1–W2 实机观感待用户走查）
 **Verification：** 三件套 + showcase 编译；`git status --short`
 **Dependencies：** T1 / T2
 **Files：** `docs/specs/SPEC-titlebar-caption-2026-12-15.md`、`tasks/todo-titlebar-caption.md`、`tasks/plan-titlebar-caption.md`
@@ -102,10 +102,10 @@ Source spec: `docs/specs/SPEC-titlebar-caption-2026-12-15.md` · Plan: `tasks/pl
 
 ## Checkpoint C：完成
 
-- [ ] spec 成功判据 1–8 逐条有归属且勾选
-- [ ] 标题栏手绘符号清零（`paint_button_symbol` / `paint_hollow_square` 删除）
-- [ ] 三件套绿 + review / code-simplify 收口
-- [ ] 下一步：进入产品模块 `clipboard-adoption` / `loglens-adoption` / `weilu-adoption`（先写 spec）
+- [x] spec 成功判据 1–8 逐条有归属且勾选（第 8 条机器侧通过，实机观感归 W1–W2）
+- [x] 标题栏手绘符号清零（`paint_button_symbol` / `paint_hollow_square` 删除）
+- [x] 三件套绿 + review / code-simplify 收口
+- [x] 下一步：进入产品模块 `clipboard-adoption` / `loglens-adoption` / `weilu-adoption`（先写 spec）
 
 ## 人工走查（用户执行，可在 T3 后）
 

@@ -126,6 +126,11 @@ const CAPTION_GLYPH_RATIO: f32 = 0.8;
 const TRAFFIC_GLYPH_RATIO: f32 = 0.75;
 /// 红绿灯按下时圆形填充色 RGB 的加深系数。
 const TRAFFIC_PRESSED_SCALE: f32 = 0.8;
+
+/// 颜色 RGB 按比例缩放，alpha 保持不变（按钮按下加深同口径）。
+fn scale_rgb(color: Color, scale: f32) -> Color {
+    Color::rgba(color.r * scale, color.g * scale, color.b * scale, color.a)
+}
 /// 内嵌槽与标题文字、窗口按钮之间的水平留白。
 const EMBED_SLOT_GAP: f32 = 8.0;
 
@@ -626,7 +631,7 @@ impl TitleBar {
             self.button_color
         };
         if btn.pressed {
-            Color::rgba(base.r * 0.7, base.g * 0.7, base.b * 0.7, base.a)
+            scale_rgb(base, 0.7)
         } else {
             base
         }
@@ -642,12 +647,7 @@ impl TitleBar {
             } else {
                 self.button_bg_color
             };
-            Some(Color::rgba(
-                base.r * 0.85,
-                base.g * 0.85,
-                base.b * 0.85,
-                base.a,
-            ))
+            Some(scale_rgb(base, 0.85))
         } else if btn.hovered {
             if is_close {
                 Some(self.close_hover_color)
@@ -1199,12 +1199,7 @@ impl Widget for TitleBar {
                     let btn = &self.buttons[role.index()];
                     let base = self.traffic_color(role);
                     let fill = if btn.pressed {
-                        Color::rgba(
-                            base.r * TRAFFIC_PRESSED_SCALE,
-                            base.g * TRAFFIC_PRESSED_SCALE,
-                            base.b * TRAFFIC_PRESSED_SCALE,
-                            base.a,
-                        )
+                        scale_rgb(base, TRAFFIC_PRESSED_SCALE)
                     } else {
                         base
                     };

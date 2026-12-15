@@ -1,6 +1,6 @@
 # Spec: 标题栏三键图标化（titlebar-caption） — 2026-12-15
 
-Status: proposed
+Status: **implemented**（2026-12-15 五阶段全过：build T0–T2 → review（变异验证 4 组全捕获）→ code-simplify（`scale_rgb` 收口三处按压/悬停色阶）；三件套绿：lib 1033 passed / 1 ignored，集成 62 passed）
 所属能力地图：`docs/specs/capability-map-ui-enrich-v2-2026-12-15.md` → module `titlebar-caption`
 前置：`icon-library`（已 implemented；`Minimize` / `Maximize` / `Restore` / `Close` / `Plus` 五枚掩码与 `push_icon_mask_centered` helper 已就位）。
 继承：`TitleBar` 既有几何 / 命中 / 事件 / 主题绑定 / 内嵌槽 / LOGO 行为不变，本 spec 只换「按钮符号画法」并补红绿灯 pressed 反馈。
@@ -184,3 +184,24 @@ for role in self.style.placed_roles() {
 ## Open Questions
 
 - 无（图标清单与来源已由 `icon-library` 落地；比例常量若实机走查觉得偏大/偏小，可在走查后微调并同步测试期望）。
+
+## 交付回填（2026-12-15）
+
+- **提交**：`020c333`（spec/plan/todo + T0 基线）→ `3806933`（T1 Standard 三键）→ `e0956f3`（T2 TrafficLights + 删手绘）→ T3 收口提交（review/simplify/回填）。
+- **成功判据**：
+  1. ✅ `paint_button_symbol` / `paint_hollow_square` 已删除；`TitleBar` 符号全部走 `push_icon_mask_centered`（`TextBatch` 图标实例）；`RectBatch` 无符号手绘几何。
+  2. ✅ `button_icon_kind` 映射：Standard 常态 `Close/Minimize/Maximize`、最大化 `Close/Minimize/Restore`；TrafficLights `Close/Minimize/Plus` 恒不受 `is_maximized` 影响。
+  3. ✅ Standard 图标 = `button_icon_rect` 边长 × 0.8（默认 16×16）居中；TrafficLights = 圆直径 × 0.75（默认 9×9）居中；颜色沿用 `button_symbol_color` / `TRAFFIC_GLYPH_COLOR`。
+  4. ✅ TrafficLights：resting 无符号；hover 显示映射图标；pressed 圆色 RGB × 0.8（alpha 不变）且符号在 `hovered || pressed` 时可见（含 hover 丢失子断言）。
+  5. ✅ 测试改写/新增红→绿；`TextBatch::icon_mask_ids` 锁每键掩码；既有行为测试零回退（`embedded_tab_text_shares_title_baseline` 过滤右侧图标实例后仍锁文字共基线）。
+  6. ✅ 公开 API、命中区、事件流、内嵌槽、LOGO / 标题 / 背景绘制零变化。
+  7. ✅ `cargo fmt --check` + `cargo clippy -- -D warnings` + `cargo test --lib --tests` 全绿（lib 1033 passed / 1 ignored；集成 62 passed）；`cargo build --example danqing-showcase` 通过。
+  8. ✅ 机器侧全部通过；人工实机走查 W1–W2（Standard 三态、TrafficLights 三态、深浅主题）留用户执行，不阻塞机器侧收口。
+- **Review（含变异验证）**：
+  - 变异 A：`Maximize` ↔ `Restore` 映射互换 → `button_icon_kind_maps_style_and_role` 红；
+  - 变异 B：TrafficLights pressed 不加深 → `traffic_lights_pressed_darkens_circle_and_keeps_glyph` 红；
+  - 变异 C：TrafficLights 仅 pressed 显符号（hover 丢符号）→ `traffic_lights_hover_shows_glyph` 红（`[]` vs `[9]`）；
+  - 变异 D：Standard paint 忽略 `button_icon_kind` 恒画 `Plus` → `default_maximize_shows_single_square` 红（`[8]` vs `[9,60,61]`）；
+  - 过程中发现并修正：`push_icon` 落点吸附物理像素格（13.5→14 / 15.5→16），Traffic 测试 helper 补 `snapped_icon_rect` 与实现同口径；`embedded_tab_text_shares_title_baseline` 过滤右侧三键图标实例，保持原文字共基线断言精确。
+- **code-simplify**：抽 `scale_rgb(color, scale)` 收口 `button_symbol_color`（0.7）、`button_background_color`（0.85）、TrafficLights pressed（`TRAFFIC_PRESSED_SCALE`）三处重复的 RGB 缩放；行为零变化。
+- **备注**：图标落点由 `push_icon` 吸附物理像素格；TrafficLights 符号尺寸按圆直径 `TRAFFIC_GLYPH_RATIO = 0.75`（默认 9×9，原 6.96px 视觉占幅近似）；比例常量单点可调。
