@@ -1,5 +1,6 @@
 # IconKind=IconPark id
 # 生成源：https://github.com/bytedance/iconpark commit 8dc132d
+# 以 ! 开头的 id 为框架自绘窗口图标：路径相对 assets/icons/（restore.svg/.a8），不经 IconPark 提取
 # 本文件驱动 tools/gen_iconpark_svg.py 与 src/widget/base/icon_assets.rs
 Copy=copy
 Retry=refresh
@@ -63,7 +64,7 @@ Topic=topic
 Tips=tips
 Minimize=minus
 Maximize=square
-Restore=copy
+Restore=!window/restore
 Eye=preview-open
 EyeClose=preview-close
 Keyboard=keyboard

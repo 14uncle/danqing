@@ -7,7 +7,7 @@ Status: **implemented**（2026-12-15 五阶段全过：build T0–T4 → review�
 ## 0. 先说假设（不认可请直接纠正）
 
 1. **IconPark 源 = commit `8dc132d`**（沿用既有 manifest 生成源）；8 枚新增图标已逐一在 IconPark 仓库树中核实存在（见 §1）。
-2. **`Restore` 复用 IconPark `copy` 源**：IconPark `Copy` 即两枚叠放圆角方框，语义与 Windows「还原」一致；manifest 记 `Restore=copy`，与既有 `Copy=copy` 共用 `svg/copy.svg` 与 `masks/copy.a8`，不新增资产文件、不手改几何。
+2. **`Restore` 用框架自绘窗口图形**（2026-12-15 用户走查修订，详见 `SPEC-restore-icon-2026-12-15.md`）：原「复用 IconPark `copy`」假设废止；现为 `assets/icons/window/restore.svg` 自绘（前景矩形 `M6 14H34V42H6Z` + 后景上/右折线 `M14 6H42V27`，48 viewBox、stroke 4 round，与 `square` 同口径），manifest 记 `Restore=!window/restore`（`!` 前缀 = 自绘资产）。
 3. **`IconInput` 与 `CloseButton` 并入本周收编**：`SPEC-iconpark-2026-12-08.md` 曾把二者列为 deferred；本轮用户指令「将就的图标按需换掉」，在此落地并删除手绘实现，不留双轨。
 4. **窗口三键的绘制迁移归 `titlebar-caption` 模块**：本 spec 只保证 `Minimize / Maximize / Restore / Close` 四枚图标可用与可测；`TitleBar` 绘制本身下一模块实现。
 5. 新增变体**一律追加到 `IconKind` 与 `ALL` 末尾**，既有 60 枚名字、顺序、id 不变；总数 60 → 68。
@@ -34,7 +34,7 @@ Status: **implemented**（2026-12-15 五阶段全过：build T0–T4 → review�
 |---|---|---|---|---|
 | 61 | `Minimize` | `minus` | 最小化（横线） | `TitleBar` |
 | 62 | `Maximize` | `square` | 最大化（方框） | `TitleBar` |
-| 63 | `Restore` | `copy` | 还原（两枚叠放方框） | `TitleBar` |
+| 63 | `Restore` | `!window/restore`（自绘） | 还原（前景矩形 + 上/右折线） | `TitleBar` |
 | 64 | `Eye` | `preview-open` | 睁眼（明文可见） | `IconInput::eye` |
 | 65 | `EyeClose` | `preview-close` | 闭眼 / 隐藏 | `IconInput::eye` |
 | 66 | `Keyboard` | `keyboard` | 键盘 | 剪贴板设置页签「快捷键」 |
@@ -42,7 +42,7 @@ Status: **implemented**（2026-12-15 五阶段全过：build T0–T4 → review�
 | 68 | `Columns` | `column` | 列（分栏方框） | LogLens 表头「列…」 |
 
 - `IconKind::ALL: [IconKind; 68]`；`assets/icons/iconpark/manifest.txt` 末尾追加 8 行，顺序与 `ALL` 一致：
-  `Minimize=minus` / `Maximize=square` / `Restore=copy` / `Eye=preview-open` / `EyeClose=preview-close` / `Keyboard=keyboard` / `Merge=merge` / `Columns=column`。
+  `Minimize=minus` / `Maximize=square` / `Restore=!window/restore` / `Eye=preview-open` / `EyeClose=preview-close` / `Keyboard=keyboard` / `Merge=merge` / `Columns=column`。
 - 每个变体写中文文档注释；`id()` 自动随判别值 60..67。
 
 ### 2. 资产生成（构建期拉源，源不入仓）
@@ -176,7 +176,7 @@ super::base::push_icon_mask(texts, kind, glyph, color);
 
 ## Open Questions
 
-- 无（新增清单与 IconPark 来源已由用户 2026-12-15「其他按你建议」批准；`Restore=copy` 共用源见 §0 假设 2，若不认可请指出）。
+- 无（新增清单与 IconPark 来源已由用户 2026-12-15「其他按你建议」批准；`Restore` 源已按用户走查改为自绘，见 `SPEC-restore-icon-2026-12-15.md`）。
 
 ## 交付回填（2026-12-15）
 
@@ -198,3 +198,4 @@ super::base::push_icon_mask(texts, kind, glyph, color);
   - 修复：新增 `TextBatch::icon_mask_ids`（`#[doc(hidden)]`，观测面先例同 `glyph_clips`）/ `GlyphAtlas::mask_ids`，CloseButton 与 IconInput 测试改为锁具体掩码 id；修正 `IconInput` 文档重复「经」字。
 - **code-simplify**：抽出 `push_icon_mask_centered(texts, kind, area, size, color)` 收口 `Icon` / `IconInput` / `CloseButton` 三处重复的「夹取 + 居中」几何；新增 helper 单测（居中 / 夹取 / 零面积）；行为零变化。
 - **备注**：`IconInput` 既有 `masked_passthrough_shows_dots_in_inner_input` 过滤掉右侧图标槽实例（x≥168）后保持「正文恰 2 个掩码字形」原断言；`IconInput` 仍保留 `push_diagonal` 零引用（已清）；图标槽 16×16 实机观感待 W1–W3 走查。
+- **修订（2026-12-15）**：`Restore` 不再复用 IconPark `copy`（两枚叠放矩形）；按用户走查改为自绘 `assets/icons/window/restore.svg`（前景矩形 + 后景上/右折线），manifest `Restore=!window/restore`，管线支持 `!` 自绘条目；详见 delta `SPEC-restore-icon-2026-12-15.md`。`icon.rs` 测试改为 `restore_is_custom_window_glyph_not_copy`。

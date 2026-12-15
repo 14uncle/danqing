@@ -37,9 +37,15 @@ def main() -> int:
         f"static MASKS: [&[u8]; {len(entries)}] = [",
     ]
     for _kind, icon_id in entries:
-        lines.append(
-            f'    include_bytes!("../../../../assets/icons/iconpark/masks/{icon_id}.a8"),'
-        )
+        if icon_id.startswith("!"):
+            rel = icon_id[1:]
+            lines.append(
+                f'    include_bytes!("../../../../assets/icons/{rel}.a8"),'
+            )
+        else:
+            lines.append(
+                f'    include_bytes!("../../../../assets/icons/iconpark/masks/{icon_id}.a8"),'
+            )
     lines += [
         "];",
         "",

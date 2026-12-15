@@ -31,7 +31,7 @@ Status: **implemented**（2026-12-15 五阶段全过：build T0–T2 → review�
   - `paint`（:1286-1318）：Standard 每键画背景后调 `paint_button_symbol`；TrafficLights 画圆后仅 `hovered` 时叠加深色符号。
   - TrafficLights 无 pressed 视觉变化（圆色与常态相同，pressed 期间若 hover 为真仍显示符号但圆无变化；若无 hover 则符号消失）。
   - 相关测试：`default_maximize_shows_single_square`（:2038）、`maximized_shows_restore_icon`（:2066）、`traffic_lights_hover_shows_glyph`（:1605）、`traffic_lights_unaffected_by_is_maximized`（:2129）、`traffic_lights_paint_circles_with_theme_colors`（:1568）均按手绘矩形几何/颜色断言。
-- 图标资产：`IconKind::Minimize`（minus）/ `Maximize`（square）/ `Restore`（copy）/ `Close`（close）/ `Plus`（plus）已可用；`push_icon_mask_centered(texts, kind, area, size, color)` 已由 `icon-library` 提供。
+- 图标资产：`IconKind::Minimize`（minus）/ `Maximize`（square）/ `Restore`（自绘 window/restore）/ `Close`（close）/ `Plus`（plus）已可用；`push_icon_mask_centered(texts, kind, area, size, color)` 已由 `icon-library` 提供。
 
 ## New Behavior
 
@@ -205,3 +205,4 @@ for role in self.style.placed_roles() {
   - 过程中发现并修正：`push_icon` 落点吸附物理像素格（13.5→14 / 15.5→16），Traffic 测试 helper 补 `snapped_icon_rect` 与实现同口径；`embedded_tab_text_shares_title_baseline` 过滤右侧三键图标实例，保持原文字共基线断言精确。
 - **code-simplify**：抽 `scale_rgb(color, scale)` 收口 `button_symbol_color`（0.7）、`button_background_color`（0.85）、TrafficLights pressed（`TRAFFIC_PRESSED_SCALE`）三处重复的 RGB 缩放；行为零变化。
 - **备注**：图标落点由 `push_icon` 吸附物理像素格；TrafficLights 符号尺寸按圆直径 `TRAFFIC_GLYPH_RATIO = 0.75`（默认 9×9，原 6.96px 视觉占幅近似）；比例常量单点可调。
+- **修订（2026-12-15）**：`Restore` 掩码资产改为自绘窗口图形（前景矩形 + 后景上/右折线），使用方代码零改动；详见 `SPEC-restore-icon-2026-12-15.md`。

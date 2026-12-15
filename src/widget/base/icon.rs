@@ -528,10 +528,14 @@ mod tests {
     }
 
     #[test]
-    fn restore_shares_copy_mask() {
+    fn restore_is_custom_window_glyph_not_copy() {
         assert!(
-            IconKind::Restore.mask() == IconKind::Copy.mask(),
-            "还原复用 IconPark copy 掩码（两枚叠放圆角方框）"
+            IconKind::Restore.mask() != IconKind::Copy.mask(),
+            "还原使用自绘窗口图形（前景矩形 + 上/右折线），不复用 Copy 掩码"
+        );
+        assert!(
+            IconKind::Restore.mask().iter().any(|&alpha| alpha > 0),
+            "还原掩码不得全透明"
         );
     }
 

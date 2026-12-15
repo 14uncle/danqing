@@ -44,10 +44,21 @@ fn manifest_order_matches_icon_kind_all() {
 #[test]
 fn every_manifest_entry_has_svg_and_mask() {
     for (kind, id) in manifest_entries() {
-        let svg = iconpark_dir().join("svg").join(format!("{id}.svg"));
+        let (svg, mask_path) = if let Some(rel) = id.strip_prefix('!') {
+            // 框架自绘窗口图标：assets/icons/<rel>.svg / .a8
+            let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/icons");
+            (
+                base.join(format!("{rel}.svg")),
+                base.join(format!("{rel}.a8")),
+            )
+        } else {
+            (
+                iconpark_dir().join("svg").join(format!("{id}.svg")),
+                iconpark_dir().join("masks").join(format!("{id}.a8")),
+            )
+        };
         assert!(svg.exists(), "{kind}: 缺少 SVG {}", svg.display());
 
-        let mask_path = iconpark_dir().join("masks").join(format!("{id}.a8"));
         let data = std::fs::read(&mask_path)
             .unwrap_or_else(|err| panic!("{kind}: 缺少掩码 {}: {err}", mask_path.display()));
         assert_eq!(

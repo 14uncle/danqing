@@ -1,0 +1,6 @@
+窗口控制自绘图标（assets/icons/window/）
+
+restore.svg / restore.a8 为 danqing 框架原创几何（前景方框 + 后景上边/右边折线，
+对应 Windows 窗口「还原」图形），不来自 IconPark，随 danqing 仓库同一许可发布。
+
+IconPark 来源图标见 ../iconpark/ 及其 LICENSE / NOTICE。

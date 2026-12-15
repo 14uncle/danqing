@@ -105,6 +105,8 @@ def main() -> int:
         raise SystemExit(f"IconPark icons dir not found: {icons_dir}")
 
     for kind, icon_id in entries:
+        if icon_id.startswith("!"):
+            continue  # 框架自绘资产（assets/icons/<path>.*），不走 IconPark 提取
         ts_path = icons_dir / f"{pascal(icon_id)}.ts"
         if not ts_path.exists():
             raise SystemExit(f"{kind}: missing component {ts_path}")

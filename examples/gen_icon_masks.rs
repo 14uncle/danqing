@@ -1,7 +1,7 @@
 //! @author 十四叔
 //! @date 2026/12/08
 
-//! 把 IconPark outline SVG 栅格化成 64×64 A8 掩码，并输出预览图。
+//! 把 IconPark outline SVG 与框架自绘窗口 SVG 栅格化成 64×64 A8 掩码，并输出预览图。
 //!
 //! ```bash
 //! cargo run --example gen_icon_masks
@@ -9,6 +9,7 @@
 //!
 //! 输出：
 //! - `assets/icons/iconpark/masks/<id>.a8`（64×64，行主序 alpha）
+//! - `assets/icons/window/<id>.a8`（框架自绘窗口图标，同口径）
 //! - `target/tmp/iconpark-preview.png`（全量图标预览，浅底黑图标）
 
 use std::path::PathBuf;
@@ -23,19 +24,37 @@ const PREVIEW_PAD: u32 = 8;
 const PREVIEW_BG: u8 = 245;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let iconpark = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/icons/iconpark");
-    let svg_dir = iconpark.join("svg");
-    let mask_dir = iconpark.join("masks");
-    std::fs::create_dir_all(&mask_dir)?;
+    let icons_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/icons");
+    let iconpark = icons_root.join("iconpark");
+    std::fs::create_dir_all(iconpark.join("masks"))?;
 
-    let mut svg_paths: Vec<PathBuf> = std::fs::read_dir(&svg_dir)?
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("svg"))
-        .collect();
-    svg_paths.sort();
+    // (SVG 源, 掩码输出)：IconPark 图标 + 框架自绘窗口图标。
+    let mut jobs: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for (svg_dir, mask_dir) in [
+        (iconpark.join("svg"), iconpark.join("masks")),
+        (icons_root.join("window"), icons_root.join("window")),
+    ] {
+        if !svg_dir.is_dir() {
+            continue;
+        }
+        std::fs::create_dir_all(&mask_dir)?;
+        let mut svgs: Vec<PathBuf> = std::fs::read_dir(&svg_dir)?
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("svg"))
+            .collect();
+        svgs.sort();
+        for svg in svgs {
+            let stem = svg
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .expect("SVG 文件名")
+                .to_string();
+            jobs.push((svg, mask_dir.join(format!("{stem}.a8"))));
+        }
+    }
 
-    let rows = (svg_paths.len() as u32).div_ceil(PREVIEW_COLS);
+    let rows = (jobs.len() as u32).div_ceil(PREVIEW_COLS);
     let preview_w = PREVIEW_COLS * (MASK_PX + PREVIEW_PAD) + PREVIEW_PAD;
     let preview_h = rows * (MASK_PX + PREVIEW_PAD) + PREVIEW_PAD;
     let mut preview = RgbaImage::from_pixel(
@@ -44,11 +63,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Rgba([PREVIEW_BG, PREVIEW_BG, PREVIEW_BG, 255]),
     );
 
-    for (index, svg_path) in svg_paths.iter().enumerate() {
-        let id = svg_path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .expect("SVG 文件名");
+    for (index, (svg_path, mask_path)) in jobs.iter().enumerate() {
         let svg = std::fs::read_to_string(svg_path)?;
         let tree = Tree::from_str(&svg, &Options::default())?;
 
@@ -65,7 +80,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for pixel in data.chunks_exact(4) {
             mask.push(pixel[3]);
         }
-        std::fs::write(mask_dir.join(format!("{id}.a8")), &mask)?;
+        std::fs::write(mask_path, &mask)?;
 
         let col = index as u32 % PREVIEW_COLS;
         let row = index as u32 / PREVIEW_COLS;
@@ -88,9 +103,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     preview.save(&preview_path)?;
 
     println!(
-        "generated {} masks -> {}",
-        svg_paths.len(),
-        mask_dir.display()
+        "generated {} masks -> {} (+ window)",
+        jobs.len(),
+        iconpark.join("masks").display()
     );
     println!("preview -> {}", preview_path.display());
     Ok(())

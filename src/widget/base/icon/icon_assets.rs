@@ -72,7 +72,7 @@ static MASKS: [&[u8]; 68] = [
     include_bytes!("../../../../assets/icons/iconpark/masks/tips.a8"),
     include_bytes!("../../../../assets/icons/iconpark/masks/minus.a8"),
     include_bytes!("../../../../assets/icons/iconpark/masks/square.a8"),
-    include_bytes!("../../../../assets/icons/iconpark/masks/copy.a8"),
+    include_bytes!("../../../../assets/icons/window/restore.a8"),
     include_bytes!("../../../../assets/icons/iconpark/masks/preview-open.a8"),
     include_bytes!("../../../../assets/icons/iconpark/masks/preview-close.a8"),
     include_bytes!("../../../../assets/icons/iconpark/masks/keyboard.a8"),
