@@ -3,8 +3,10 @@
 
 //! 矢量图标：IconPark outline 掩码 + 可组合 `Icon` 叶子组件。
 //!
-//! 图标不再是手绘矩形，而是 `assets/icons/iconpark/masks/` 下的 64×64 A8
-//! 掩码（Apache 2.0，IconPark outline 主题）。绘制时经 `TextBatch::push_icon`
+//! 图标不再是手绘矩形，而是 64×64 A8 掩码（多数位于
+//! `assets/icons/iconpark/masks/`，Apache 2.0，IconPark outline 主题；
+//! 例外：`Restore` 为框架自绘窗口图形，位于 `assets/icons/window/restore.a8`，
+//! 见 `SPEC-restore-icon`）。绘制时经 `TextBatch::push_icon`
 //! 缩放到目标物理像素并入字形图集，实例色 tint——颜色、DPI、层级都由文本
 //! 管线保证。
 
@@ -147,7 +149,7 @@ pub enum IconKind {
     Minimize,
     /// 最大化（窗口控制方框）。
     Maximize,
-    /// 还原（窗口控制两枚叠放方框；与 [`IconKind::Copy`] 共用 IconPark copy 掩码）。
+    /// 还原（窗口控制：自绘前景矩形 + 上/右折线，`assets/icons/window/restore.a8`）。
     Restore,
     /// 睁眼（明文可见）。
     Eye,
@@ -564,6 +566,72 @@ mod tests {
                 kind.mask().iter().any(|&alpha| alpha > 0),
                 "{kind:?} 掩码不得全透明"
             );
+        }
+    }
+
+    #[test]
+    fn manifest_entries_match_kind_mask_bytes() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let manifest = std::fs::read_to_string(root.join("assets/icons/iconpark/manifest.txt"))
+            .expect("manifest");
+        let mut entries = Vec::new();
+        for line in manifest.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (kind, id) = line.split_once('=').expect("manifest 行应为 Kind=id");
+            let kind = IconKind::ALL
+                .into_iter()
+                .find(|k| format!("{k:?}") == kind.trim())
+                .unwrap_or_else(|| panic!("manifest 含有未知 IconKind：{}", kind.trim()));
+            entries.push((kind, id.trim().to_string()));
+        }
+        assert_eq!(
+            entries.len(),
+            IconKind::ALL.len(),
+            "manifest 条目数应与 IconKind::ALL 一致"
+        );
+        for (kind, id) in entries {
+            let mask_path = if let Some(rel) = id.strip_prefix('!') {
+                root.join("assets/icons").join(format!("{rel}.a8"))
+            } else {
+                root.join("assets/icons/iconpark/masks")
+                    .join(format!("{id}.a8"))
+            };
+            let on_disk = std::fs::read(&mask_path).unwrap_or_else(|err| {
+                panic!("{kind:?}: 无法读取掩码 {}: {err}", mask_path.display())
+            });
+            assert_eq!(
+                kind.mask(),
+                on_disk.as_slice(),
+                "{kind:?} 的 include_bytes 掩码必须与 manifest id '{id}' 指向的文件一致"
+            );
+        }
+    }
+
+    #[test]
+    fn new_kinds_lock_manifest_ids() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let manifest = std::fs::read_to_string(root.join("assets/icons/iconpark/manifest.txt"))
+            .expect("manifest");
+        let pairs: Vec<(&str, &str)> = manifest
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(|l| l.split_once('=').expect("manifest 行应为 Kind=id"))
+            .map(|(k, v)| (k.trim(), v.trim()))
+            .collect();
+        for expected in [
+            ("Minimize", "minus"),
+            ("Maximize", "square"),
+            ("Restore", "!window/restore"),
+            ("Eye", "preview-open"),
+            ("EyeClose", "preview-close"),
+            ("Keyboard", "keyboard"),
+            ("Merge", "merge"),
+            ("Columns", "column"),
+        ] {
+            assert!(pairs.contains(&expected), "manifest 应包含 {expected:?}");
         }
     }
 
