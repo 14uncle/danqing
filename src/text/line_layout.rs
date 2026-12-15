@@ -88,11 +88,24 @@ fn cannot_end_line(ch: char) -> bool {
 /// 新行。
 ///
 /// 从贪心断点 `k = line.len()`（旧行全留、新行仅 `next`）向下搜最大合法 `k`：
-/// 新行首字符不得属禁行首，旧行末字符不得属禁行尾。`k` 最小为 1（旧行至少留
-/// 一字）；整行都找不到合法断点时回退贪心 `line.len()`（保证进展、不空行）。
-fn kinsoku_break_index<T>(line: &[T], next: char, char_at: impl Fn(&T) -> char) -> usize {
+/// 新行首字符不得属禁行首，旧行末字符不得属禁行尾，且新行宽（`line[k..]` +
+/// `next_width`）不得超 `max_width`。`k` 最小为 1（旧行至少留一字）；更小 `k`
+/// 只会把更多字符追出、新行更宽，故一旦超预算或整行找不到合法断点即回退贪心
+/// `line.len()`（保证进展、不空行、行宽不越界优先于禁则；超宽单字照旧独占）。
+fn kinsoku_break_index<T>(
+    line: &[T],
+    next: char,
+    next_width: f32,
+    char_at: impl Fn(&T) -> char,
+    width_at: impl Fn(&T) -> f32,
+    max_width: f32,
+) -> usize {
     let n = line.len();
     for k in (1..=n).rev() {
+        let pushed_width: f32 = next_width + line[k..].iter().map(&width_at).sum::<f32>();
+        if pushed_width > max_width {
+            return n;
+        }
         let first_new = if k < n { char_at(&line[k]) } else { next };
         let last_old = char_at(&line[k - 1]);
         if !cannot_start_line(first_new) && !cannot_end_line(last_old) {
@@ -139,7 +152,14 @@ pub fn break_lines(text: &str, max_width: f32, measure: &mut dyn FnMut(char) -> 
 
         if wrap && !line_buf.is_empty() && line_width + char_width > max_width {
             // 当前行已满；按禁则选断点，把追出部分挪到新行。
-            let keep = kinsoku_break_index(&line_buf, ch, |(c, _)| *c);
+            let keep = kinsoku_break_index(
+                &line_buf,
+                ch,
+                char_width,
+                |(c, _)| *c,
+                |(_, w)| *w,
+                max_width,
+            );
             let keep_width: f32 = line_buf[..keep].iter().map(|(_, w)| *w).sum();
             lines.push(Line {
                 start: line_start,
@@ -280,7 +300,7 @@ pub fn break_runs(
             let w = measure(ch, style);
             if wrap && !buf.is_empty() && line_width + w > max_width {
                 // 行满断行:按禁则选断点,追出部分连同样式一起挪到新行。
-                let keep = kinsoku_break_index(&buf, ch, |p| p.ch);
+                let keep = kinsoku_break_index(&buf, ch, w, |p| p.ch, |p| p.width, max_width);
                 let keep_width: f32 = buf[..keep].iter().map(|p| p.width).sum();
                 lines.push(RunLine {
                     spans: line_spans(&buf[..keep]),
@@ -700,6 +720,23 @@ mod tests {
         let text = "ab(c";
         let lines = break_lines(text, 30.0, &mut fixed_width);
         assert_eq!(line_texts(text, &lines), vec!["ab", "(c"]);
+    }
+
+    /// 追出会让新行超预算时回退贪心（行宽不越界优先于禁则）。
+    #[test]
+    fn kinsoku_push_out_that_would_overflow_falls_back_to_greedy() {
+        // 'a'=2, '('=12, '。'=16, max 50：贪心行 "a((("=38；追出 '。' 会把
+        // "(((" + "。" = 52 超 50 → 回退贪心：行1 "a((("、行2 "。"，行宽均 ≤50。
+        let mut measure = |ch: char| match ch {
+            'a' => 2.0,
+            '(' => 12.0,
+            '。' => 16.0,
+            _ => 10.0,
+        };
+        let text = "a(((。";
+        let lines = break_lines(text, 50.0, &mut measure);
+        assert_eq!(line_texts(text, &lines), vec!["a(((", "。"]);
+        assert!(lines.iter().all(|l| l.width <= 50.0));
     }
 
     /// break_runs 追出：样式段按新行边界重切、样式归属随字符走、相邻同样式合并。
