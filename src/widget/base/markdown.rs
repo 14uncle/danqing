@@ -1897,7 +1897,7 @@ mod tests {
     fn reading_heading_routes_to_real_bold_face() {
         let mut md = Markdown::new("## W").font_family(FontFamily::Reading);
         let mut texts = TextBatch::new();
-        md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut texts);
+        let size = md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut texts);
         let (_, rendered) = md.cached.as_ref().expect("应有排版缓存");
         let heading_style = rendered.styles[rendered.blocks[0].lines[0].spans[0].style];
         assert!(heading_style.bold, "前提: 标题样式带 bold");
@@ -1909,7 +1909,6 @@ mod tests {
             "前提: 标题字号下两脸 W 宽应不同: {w_bold} vs {w_read}"
         );
         assert_eq!(md.rows[0].widths[0], w_bold, "标题字形宽应按真 Bold 度量");
-        let size = md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut texts);
         let mut rects = RectBatch::new();
         let mut painted = TextBatch::new();
         md.paint(

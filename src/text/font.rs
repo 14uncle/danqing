@@ -449,10 +449,8 @@ mod tests {
         let rw = reading.inner.metrics('A', 16.0).advance_width;
         let bw = bold.inner.metrics('A', 16.0).advance_width;
         assert!(
-            (rw - bw).abs() > 0.01
-                || reading.inner.metrics('假', 16.0).advance_width
-                    != bold.inner.metrics('假', 16.0).advance_width,
-            "真 Bold 与 SemiBold 字形度量应有差异: {rw} vs {bw}"
+            (rw - bw).abs() > 0.01,
+            "真 Bold 与 SemiBold 拉丁字形前进宽应有差异: {rw} vs {bw}"
         );
     }
 
