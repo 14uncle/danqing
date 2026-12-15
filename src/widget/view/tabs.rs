@@ -1848,5 +1848,18 @@ mod tests {
         let painted = &uvs[..uvs.len() - 2];
         assert!(painted.contains(&ref_read), "标签字面应来自 Reading 脸");
         assert!(!painted.contains(&ref_mono), "不得是 Mono 脸");
+
+        // 度量/绘制同族锁（review M5 变异捕获缺口）：tab 标题宽必须按族度量，
+        // 否则热区/指示线几何与字面漂移。
+        let mut tabs = Tabs::default().tab("W").font_family(FontFamily::Reading);
+        let mut texts = TextBatch::new();
+        let w_read = texts.measure_in(FontFamily::Reading, "W", px);
+        let w_mono = texts.measure_in(FontFamily::Mono, "W", px);
+        assert!((w_read - w_mono).abs() > 0.5, "前提: 两族 W 宽应不同");
+        tabs.layout(Constraints::loose(Size::new(400.0, 200.0)), &mut texts);
+        assert_eq!(
+            tabs.tab_areas[0].size.width, w_read,
+            "tab 标题宽必须按 Reading 度量（与绘制同族）"
+        );
     }
 }

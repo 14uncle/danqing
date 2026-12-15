@@ -1961,8 +1961,9 @@ mod tests {
             "占位不得走内容族或默认 Mono"
         );
 
-        // 有内容 → 内容字面应走 font_family（Reading）。
-        let mut input = TextInput::new().font_family(FontFamily::Reading).text("占");
+        // 有内容 → 内容字面应走 font_family（Latin "W"：两族异宽可度量；
+        // CJK 全角两族同宽，锁不住度量漂移）。
+        let mut input = TextInput::new().font_family(FontFamily::Reading).text("W");
         let mut texts = TextBatch::new();
         let size = input.layout(Constraints::loose(Size::new(300.0, 40.0)), &mut texts);
         let mut rects = RectBatch::new();
@@ -1971,12 +1972,23 @@ mod tests {
             &mut rects,
             &mut texts,
         );
-        texts.push_text_in(FontFamily::Reading, "占", 0.0, -50.0, px, Color::BLACK);
-        texts.push_text_in(FontFamily::Mono, "占", 0.0, -50.0, px, Color::BLACK);
+        texts.push_text_in(FontFamily::Reading, "W", 0.0, -50.0, px, Color::BLACK);
+        texts.push_text_in(FontFamily::Mono, "W", 0.0, -50.0, px, Color::BLACK);
         let uvs = texts.instance_uv_rects();
         let n = uvs.len();
         let painted = &uvs[..n - 2];
         assert!(painted.contains(&uvs[n - 2]), "内容字面应来自 Reading 脸");
         assert!(!painted.contains(&uvs[n - 1]), "不得是 Mono 脸");
+
+        // 度量/绘制同族锁（review M5 变异捕获缺口）：char_offsets 是光标/选区/
+        // 点击定位的几何源，必须按族度量。
+        let w_read = texts.measure_in(FontFamily::Reading, "W", px);
+        let w_mono = texts.measure_in(FontFamily::Mono, "W", px);
+        assert!((w_read - w_mono).abs() > 0.5, "前提: 两族 W 宽应不同");
+        assert_eq!(
+            input.char_offsets.last().copied().unwrap_or(0.0),
+            w_read,
+            "字符偏移缓存必须按族度量（光标/点击几何同源）"
+        );
     }
 }
