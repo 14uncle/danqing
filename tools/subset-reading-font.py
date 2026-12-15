@@ -3,13 +3,14 @@
 # @date 2026/12/14
 """从 Sarasa Gothic SC (静态 TTF) 导出 assets/fonts/ofl-reading.ttf (GB2312 子集)。
 
-与 subset-mono-font.py 同一工艺；正文字体取 **Regular** 字重（长文阅读，
-非小字号日志场景，不需要 SemiBold 的笔画加粗）。
+与 subset-mono-font.py 同一工艺；正文字体取 **SemiBold** 字重（与默认 UI
+等宽脸 Sarasa Mono SC SemiBold 字重齐平，消除「左粗右细」割裂——
+SPEC-reading-weight-2026-12-15；Sarasa 无 Medium 档，用 SemiBold 替）。
 
 用法:
     python tools/subset-reading-font.py [源字体路径]
 
-源字体默认: _font_tmp/sarasa-gothic-sc-1.0.44/SarasaGothicSC-Regular.ttf。下载来源:
+源字体默认: _font_tmp/sarasa-gothic-sc-1.0.44/SarasaGothicSC-SemiBold.ttf。下载来源:
     https://github.com/be5invis/Sarasa-Gothic/releases
     v1.0.44 的 SarasaGothicSC-TTF-Unhinted-1.0.44.7z (OFL)
 
@@ -28,7 +29,7 @@ DEFAULT_SOURCE = (
     REPO_ROOT.parent
     / "_font_tmp"
     / "sarasa-gothic-sc-1.0.44"
-    / "SarasaGothicSC-Regular.ttf"
+    / "SarasaGothicSC-SemiBold.ttf"
 )
 CHARSET_FILE = REPO_ROOT / "tools" / "gb2312-charset.txt"
 OUTPUT_FILE = REPO_ROOT / "assets" / "fonts" / "ofl-reading.ttf"
@@ -38,7 +39,7 @@ SIZE_LIMIT = 3 * 1024 * 1024  # 3 MB, 与 tests/assets.rs 断言一致
 def main() -> None:
     source = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_SOURCE
     if not source.exists():
-        sys.exit(f"源字体不存在: {source} (先解出 SarasaGothicSC-Regular.ttf)")
+        sys.exit(f"源字体不存在: {source} (先解出 SarasaGothicSC-SemiBold.ttf)")
 
     charset = CHARSET_FILE.read_text(encoding="utf-8")
     # 补 blank: 正文段首/词间空格常见, charset 未含; 一并纳入子集。

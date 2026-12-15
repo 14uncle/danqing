@@ -77,6 +77,33 @@ fn ofl_reading_font_exists_and_within_size_budget() {
     );
 }
 
+/// 字重锁（SPEC-reading-weight-2026-12-15）：正文 Reading 脸须为 SemiBold
+/// （OS/2 usWeightClass = 600）——与默认 UI 等宽脸（ofl-mono.ttf，同为
+/// SemiBold）字重齐平，消除「左粗右细」。读 SFNT 表目录找 OS/2 表再读 weight。
+#[test]
+fn ofl_reading_font_weight_is_semibold() {
+    let path = assets_dir().join("fonts").join("ofl-reading.ttf");
+    let data = std::fs::read(&path).unwrap();
+    let u16_at = |off: usize| u16::from_be_bytes([data[off], data[off + 1]]);
+    let u32_at = |off: usize| {
+        u32::from_be_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]]) as usize
+    };
+    // SFNT 头：0..4 版本、4..6 numTables，表记录自 12 起每条 16 字节
+    // （tag 4 + checksum 4 + offset 4 + length 4）。
+    let num_tables = u16_at(4) as usize;
+    let os2 = (0..num_tables)
+        .map(|i| 12 + i * 16)
+        .find(|&rec| &data[rec..rec + 4] == b"OS/2")
+        .map(|rec| u32_at(rec + 8))
+        .expect("ofl-reading.ttf 应含 OS/2 表");
+    // OS/2：version 0..2、xAvgCharWidth 2..4、usWeightClass 4..6。
+    let weight = u16_at(os2 + 4);
+    assert_eq!(
+        weight, 600,
+        "正文 Reading 脸应为 SemiBold (usWeightClass 600)，实际 {weight}"
+    );
+}
+
 #[test]
 fn ofl_license_exists() {
     let path = assets_dir().join("fonts").join("OFL.txt");
