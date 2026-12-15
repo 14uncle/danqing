@@ -11,6 +11,7 @@ use std::any::Any;
 
 use crate::event::Event;
 use crate::render::{RectBatch, TextBatch};
+use crate::text::FontFamily;
 use crate::widget::base::{IconKind, push_icon_mask};
 use crate::widget::{Button, EventResult, MsgQueue, Node, Widget};
 use crate::{Color, Constraints, LightTheme, Rect, Shadow, Size, Theme};
@@ -59,6 +60,10 @@ pub struct EmptyState {
     // ── 字号 token ──
     title_size: u16,
     desc_size: u16,
+    /// 标题字族（SPEC-ui-type-hierarchy：族由调用方指定）；默认 Mono。
+    font_family: FontFamily,
+    /// 描述等辅助文字字族；默认 Mono。
+    aux_font_family: FontFamily,
     // ── layout 缓存（相对内容原点）──
     icon_rect: Option<Rect>,
     title_rect: Rect,
@@ -92,6 +97,8 @@ impl EmptyState {
             gap_desc_action: theme.spacing_lg(),
             title_size: theme.font_size_heading(),
             desc_size: theme.font_size_small(),
+            font_family: FontFamily::Mono,
+            aux_font_family: FontFamily::Mono,
             icon_rect: None,
             title_rect: Rect::default(),
             desc_rect: None,
@@ -119,6 +126,19 @@ impl EmptyState {
     }
 
     /// 设置说明文字（可选）。
+    /// 设置标题字族（SPEC-ui-type-hierarchy）：measure 与 paint 同族。
+    /// 默认 [`FontFamily::Mono`]（行为不变）。
+    pub fn font_family(mut self, family: FontFamily) -> Self {
+        self.font_family = family;
+        self
+    }
+
+    /// 设置描述等辅助文字字族；默认 [`FontFamily::Mono`]。
+    pub fn aux_font_family(mut self, family: FontFamily) -> Self {
+        self.aux_font_family = family;
+        self
+    }
+
     pub fn description(mut self, text: impl Into<String>) -> Self {
         self.description = Some(text.into());
         self
@@ -183,12 +203,12 @@ impl Widget for EmptyState {
 
     fn layout(&mut self, constraints: Constraints, texts: &mut TextBatch) -> Size {
         // 各段自然尺寸。
-        let title_w = texts.measure(&self.title, self.title_size);
-        let title_h = texts.line_height(f32::from(self.title_size));
+        let title_w = texts.measure_in(self.font_family, &self.title, self.title_size);
+        let title_h = texts.line_height_in(self.font_family, f32::from(self.title_size));
         let desc = self.description.as_deref().map(|d| {
             (
-                texts.measure(d, self.desc_size),
-                texts.line_height(f32::from(self.desc_size)),
+                texts.measure_in(self.aux_font_family, d, self.desc_size),
+                texts.line_height_in(self.aux_font_family, f32::from(self.desc_size)),
             )
         });
         let button_size = self
@@ -250,19 +270,21 @@ impl Widget for EmptyState {
             push_icon_mask(texts, kind, rect.translate(origin.x, origin.y), color);
         }
         let px = f32::from(self.title_size);
-        texts.push_text(
+        texts.push_text_in(
+            self.font_family,
             &self.title,
             self.title_rect.origin.x + origin.x,
-            self.title_rect.origin.y + origin.y + texts.ascent(px),
+            self.title_rect.origin.y + origin.y + texts.ascent_in(self.font_family, px),
             self.title_size,
             self.colors.title,
         );
         if let (Some(desc), Some(rect)) = (self.description.as_deref(), self.desc_rect) {
             let dpx = f32::from(self.desc_size);
-            texts.push_text(
+            texts.push_text_in(
+                self.aux_font_family,
                 desc,
                 rect.origin.x + origin.x,
-                rect.origin.y + origin.y + texts.ascent(dpx),
+                rect.origin.y + origin.y + texts.ascent_in(self.aux_font_family, dpx),
                 self.desc_size,
                 self.colors.description,
             );
@@ -512,5 +534,50 @@ mod tests {
         let mut es = es.icon_color(custom);
         es.sync(&S { dark: true });
         assert_eq!(es.icon_color, Some(custom), "icon_color 覆盖保留");
+    }
+
+    /// 族旋钮（SPEC-ui-type-hierarchy）：标题与描述分族；默认 Mono 不变。
+    /// 字面身份借同批 UV 参考对照断言（图集键 = 族/字/号；观测用单字——
+    /// 每条参考 push 恰 1 实例，索引才稳）。
+    #[test]
+    fn empty_state_font_family_routes_title_and_desc() {
+        let mut es = EmptyState::new("标")
+            .description("描")
+            .font_family(FontFamily::Reading)
+            .aux_font_family(FontFamily::ReadingRegular);
+        let mut texts = TextBatch::new();
+        let size = es.layout(Constraints::loose(Size::new(300.0, 200.0)), &mut texts);
+        let mut rects = RectBatch::new();
+        es.paint(
+            Rect::from_xywh(0.0, 0.0, size.width, size.height),
+            &mut rects,
+            &mut texts,
+        );
+        let (title_px, desc_px) = (es.title_size, es.desc_size);
+        texts.push_text_in(
+            FontFamily::Reading,
+            "标",
+            0.0,
+            -50.0,
+            title_px,
+            Color::WHITE,
+        );
+        texts.push_text_in(FontFamily::Mono, "标", 0.0, -50.0, title_px, Color::WHITE);
+        texts.push_text_in(
+            FontFamily::ReadingRegular,
+            "描",
+            0.0,
+            -50.0,
+            desc_px,
+            Color::WHITE,
+        );
+        texts.push_text_in(FontFamily::Mono, "描", 0.0, -50.0, desc_px, Color::WHITE);
+        let uvs = texts.instance_uv_rects();
+        let n = uvs.len();
+        let painted = &uvs[..n - 4];
+        assert!(painted.contains(&uvs[n - 4]), "标题字面应来自 Reading 脸");
+        assert!(!painted.contains(&uvs[n - 3]), "标题不得是 Mono 脸");
+        assert!(painted.contains(&uvs[n - 2]), "描述字面应来自轻脸");
+        assert!(!painted.contains(&uvs[n - 1]), "描述不得是 Mono 脸");
     }
 }

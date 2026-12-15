@@ -11,6 +11,7 @@ use std::any::Any;
 use super::icon::{IconKind, push_icon_mask};
 use crate::event::{Event, Key, NamedKey};
 use crate::render::{RectBatch, TextBatch};
+use crate::text::FontFamily;
 use crate::widget::state;
 use crate::widget::{EventResult, Widget};
 use crate::{Color, Constraints, Point, Rect, Size, Theme};
@@ -49,6 +50,8 @@ pub struct IconButton {
     tip: &'static str,
     tip_binding: Option<TipBinding>,
     tip_px: u16,
+    /// 提示文字字族（SPEC-ui-type-hierarchy：族由调用方指定）；默认 Mono。
+    font_family: FontFamily,
     hovered: bool,
     pressed: bool,
     focused: bool,
@@ -90,6 +93,7 @@ impl IconButton {
             tip: "",
             tip_binding: None,
             tip_px: 12,
+            font_family: FontFamily::Mono,
             hovered: false,
             pressed: false,
             focused: false,
@@ -130,6 +134,13 @@ impl IconButton {
     /// 设置提示字号。
     pub fn tip_size(mut self, px: u16) -> Self {
         self.tip_px = px;
+        self
+    }
+
+    /// 设置提示文字字族（SPEC-ui-type-hierarchy）：measure 与 paint 同族。
+    /// 默认 [`FontFamily::Mono`]（行为不变）。
+    pub fn font_family(mut self, family: FontFamily) -> Self {
+        self.font_family = family;
         self
     }
 
@@ -387,8 +398,8 @@ impl Widget for IconButton {
         if self.hovered && !self.blocked() && !self.tip.is_empty() {
             let pad_x = 7.0;
             let pad_y = 3.0;
-            let text_w = texts.measure(self.tip, self.tip_px);
-            let line_h = texts.line_height(f32::from(self.tip_px));
+            let text_w = texts.measure_in(self.font_family, self.tip, self.tip_px);
+            let line_h = texts.line_height_in(self.font_family, f32::from(self.tip_px));
             let tip_w = text_w + pad_x * 2.0;
             let tip_h = line_h + pad_y * 2.0;
             let (tip_x, tip_y) = tip_anchor(area);
@@ -397,10 +408,11 @@ impl Widget for IconButton {
                 Color::rgba(0.06, 0.09, 0.16, 0.96),
                 4.0,
             );
-            texts.push_text(
+            texts.push_text_in(
+                self.font_family,
                 self.tip,
                 tip_x + pad_x,
-                tip_y + pad_y + texts.ascent(f32::from(self.tip_px)),
+                tip_y + pad_y + texts.ascent_in(self.font_family, f32::from(self.tip_px)),
                 self.tip_px,
                 Color::WHITE,
             );
@@ -718,5 +730,35 @@ mod tests {
         assert!(button.is_loading());
         button.sync(&Flag { busy: false });
         assert!(!button.is_loading());
+    }
+
+    /// 族旋钮（SPEC-ui-type-hierarchy）：提示字面按族绘制；默认 Mono 不变。
+    /// 字面身份借同批 UV 参考对照断言（图集键 = 族/字/号）。
+    #[test]
+    fn icon_button_font_family_routes_tip() {
+        use crate::event::{Event, MouseButton};
+        use crate::widget::{EventResult, MsgQueue};
+
+        let mut button = IconButton::new(IconKind::Copy)
+            .tip("提")
+            .font_family(FontFamily::Reading);
+        let area = Rect::from_xywh(0.0, 0.0, 32.0, 32.0);
+        let mut msgs: MsgQueue = Vec::new();
+        let result = button.event(&Event::CursorMoved(Point::new(16.0, 16.0)), area, &mut msgs);
+        assert!(matches!(
+            result,
+            EventResult::Consumed | EventResult::Ignored
+        ));
+        let mut texts = TextBatch::new();
+        let mut rects = RectBatch::new();
+        button.paint(area, &mut rects, &mut texts);
+        texts.push_text_in(FontFamily::Reading, "提", 0.0, -50.0, 12, Color::WHITE);
+        texts.push_text_in(FontFamily::Mono, "提", 0.0, -50.0, 12, Color::WHITE);
+        let uvs = texts.instance_uv_rects();
+        let n = uvs.len();
+        let painted = &uvs[..n - 2];
+        assert!(painted.contains(&uvs[n - 2]), "提示字面应来自 Reading 脸");
+        assert!(!painted.contains(&uvs[n - 1]), "不得是 Mono 脸");
+        let _ = MouseButton::Left;
     }
 }
