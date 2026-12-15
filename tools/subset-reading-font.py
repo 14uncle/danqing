@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 # @author 十四叔
 # @date 2026/12/14
-"""从 Sarasa Gothic SC (静态 TTF) 导出 assets/fonts/ofl-reading.ttf (GB2312 子集)。
+"""从 Sarasa Gothic SC (静态 TTF) 导出两张正文子集：
+- assets/fonts/ofl-reading.ttf       = SemiBold (600) 正文字重（与默认 UI 等宽脸
+  Sarasa Mono SC SemiBold 字重齐平，SPEC-reading-weight-2026-12-15）
+- assets/fonts/ofl-reading-bold.ttf  = Bold (700) 正文粗体，替换 Markdown 的
+  faux-bold 错位双绘（SPEC-reading-bold-2026-12-15）
 
-与 subset-mono-font.py 同一工艺；正文字体取 **SemiBold** 字重（与默认 UI
-等宽脸 Sarasa Mono SC SemiBold 字重齐平，消除「左粗右细」割裂——
-SPEC-reading-weight-2026-12-15；Sarasa 无 Medium 档，用 SemiBold 替）。
+与 subset-mono-font.py 同一工艺；两张脸同字符集、同参数、同 3MB 上限。
 
 用法:
-    python tools/subset-reading-font.py [源字体路径]
+    python tools/subset-reading-font.py [源字体目录]
 
-源字体默认: _font_tmp/sarasa-gothic-sc-1.0.44/SarasaGothicSC-SemiBold.ttf。下载来源:
+源字体默认目录: _font_tmp/sarasa-gothic-sc-1.0.44/
+（SarasaGothicSC-SemiBold.ttf + SarasaGothicSC-Bold.ttf）。下载来源:
     https://github.com/be5invis/Sarasa-Gothic/releases
     v1.0.44 的 SarasaGothicSC-TTF-Unhinted-1.0.44.7z (OFL)
 
@@ -25,43 +28,47 @@ from fontTools import subset
 from fontTools.ttLib import TTFont
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_SOURCE = (
-    REPO_ROOT.parent
-    / "_font_tmp"
-    / "sarasa-gothic-sc-1.0.44"
-    / "SarasaGothicSC-SemiBold.ttf"
-)
+DEFAULT_SOURCE_DIR = REPO_ROOT.parent / "_font_tmp" / "sarasa-gothic-sc-1.0.44"
 CHARSET_FILE = REPO_ROOT / "tools" / "gb2312-charset.txt"
-OUTPUT_FILE = REPO_ROOT / "assets" / "fonts" / "ofl-reading.ttf"
+OUTPUT_DIR = REPO_ROOT / "assets" / "fonts"
 SIZE_LIMIT = 3 * 1024 * 1024  # 3 MB, 与 tests/assets.rs 断言一致
+# (源字体文件名, 输出文件名, 用途) —— 两张正文脸一起重出。
+FACES = [
+    ("SarasaGothicSC-SemiBold.ttf", "ofl-reading.ttf", "正文 SemiBold (600)"),
+    ("SarasaGothicSC-Bold.ttf", "ofl-reading-bold.ttf", "正文粗体 Bold (700)"),
+]
 
 
 def main() -> None:
-    source = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_SOURCE
-    if not source.exists():
-        sys.exit(f"源字体不存在: {source} (先解出 SarasaGothicSC-SemiBold.ttf)")
+    source_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_SOURCE_DIR
 
     charset = CHARSET_FILE.read_text(encoding="utf-8")
     # 补 blank: 正文段首/词间空格常见, charset 未含; 一并纳入子集。
     charset += " \t"
-    print(f"字符集: {len(charset)} 字, 源字体: {source}")
+    print(f"字符集: {len(charset)} 字, 源字体目录: {source_dir}")
 
-    # 静态字体验证 (可被 fontdue 打开的前提: 合法 TTF)。
-    TTFont(source)
-    subset.main(
-        [
-            str(source),
-            f"--text={charset}",
-            f"--output-file={OUTPUT_FILE}",
-            "--no-hinting",
-            "--desubroutinize",
-        ]
-    )
+    for source_name, output_name, role in FACES:
+        source = source_dir / source_name
+        if not source.exists():
+            sys.exit(f"源字体不存在: {source} (先解出 {source_name})")
+        output = OUTPUT_DIR / output_name
 
-    size = OUTPUT_FILE.stat().st_size
-    print(f"输出: {OUTPUT_FILE} ({size / 1024 / 1024:.2f} MB)")
-    if size > SIZE_LIMIT:
-        sys.exit("超过 3 MB 上限, 请收缩字符集")
+        # 静态字体验证 (可被 fontdue 打开的前提: 合法 TTF)。
+        TTFont(source)
+        subset.main(
+            [
+                str(source),
+                f"--text={charset}",
+                f"--output-file={output}",
+                "--no-hinting",
+                "--desubroutinize",
+            ]
+        )
+
+        size = output.stat().st_size
+        print(f"{role}: {output.name} ({size / 1024 / 1024:.2f} MB)")
+        if size > SIZE_LIMIT:
+            sys.exit(f"{output.name} 超过 3 MB 上限, 请收缩字符集")
 
 
 if __name__ == "__main__":
