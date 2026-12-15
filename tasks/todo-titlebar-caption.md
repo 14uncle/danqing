@@ -58,14 +58,14 @@ Source spec: `docs/specs/SPEC-titlebar-caption-2026-12-15.md` · Plan: `tasks/pl
 **Description：** `src/widget/title_bar.rs`：新增常量 `TRAFFIC_GLYPH_RATIO: f32 = 0.75`、`TRAFFIC_PRESSED_SCALE: f32 = 0.8`；TrafficLights 分支 `paint`：圆填充色按下时 RGB × 0.8（alpha 不变）、否则 `traffic_color(role)`；`hovered || pressed` 时用 `push_icon_mask_centered(texts, self.button_icon_kind(role), circle, circle.size.width * TRAFFIC_GLYPH_RATIO, TRAFFIC_GLYPH_COLOR)` 画符号；删除 `paint_button_symbol`、`paint_hollow_square` 及测试 helper `count_hollow_square_rects_at` / `maximize_symbol_rects`；同步字段注释（`is_maximized` 决定 □/□□ → Maximize/Restore 掩码）。TDD：先改写 3 个 traffic 测试 + 新增 `traffic_lights_pressed_darkens_circle_and_keeps_glyph` → 红；再实现 → 绿。
 
 **Acceptance：**
-- [ ] `paint_button_symbol` / `paint_hollow_square` / `count_hollow_square_rects_at` / `maximize_symbol_rects` 已删
-- [ ] TrafficLights resting：三圆主题色不变；`icon_mask_ids()` 为空；`RectBatch` 无符号矩形
-- [ ] TrafficLights hover：`icon_mask_ids()` 恰为该键映射 id；图标 9×9 居中于圆
-- [ ] TrafficLights pressed：该圆颜色 = 主题色 RGB × 0.8（alpha 不变），其余两圆不变；符号仍显示（`hovered || pressed`）
-- [ ] `traffic_lights_unaffected_by_is_maximized` 改写后仍锁「TrafficLights 最大化恒 Plus，不受 `is_maximized` 影响」
-- [ ] 测试红→绿记录
+- [x] `paint_button_symbol` / `paint_hollow_square` / `count_hollow_square_rects_at` / `maximize_symbol_rects` 已删（后两者 T1 随测试改写删）
+- [x] TrafficLights resting：三圆主题色不变；`icon_mask_ids()` 为空；`RectBatch` 无符号矩形
+- [x] TrafficLights hover：`icon_mask_ids()` 恰为该键映射 id；图标 9×9 居中于圆（落点吸附像素格，测试 helper 同口径 `.round()`）
+- [x] TrafficLights pressed：该圆颜色 = 主题色 RGB × 0.8（alpha 不变），其余两圆不变；符号仍显示（`hovered || pressed`，含 hover 丢失子断言）
+- [x] `traffic_lights_unaffected_by_is_maximized` 改写后仍锁「TrafficLights 最大化恒 Plus，不受 `is_maximized` 影响」
+- [x] 测试红→绿记录（红灯：常量缺失；实现后 `traffic_lights_hover_shows_glyph` 因像素吸附 13.5→14 / 15.5→16 暴露测试 helper 未按 `push_icon` 吸附口径计算 → helper 加 `snapped_icon_rect` 后绿）
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-15；TrafficLights 符号掩码化 + pressed 圆色 × 0.8 / `hovered || pressed` 显符号；手绘函数清零）
 **Verification：** `cargo test --lib widget::title_bar`
 **Dependencies：** T1
 **Files：** `src/widget/title_bar.rs`
@@ -75,9 +75,9 @@ Source spec: `docs/specs/SPEC-titlebar-caption-2026-12-15.md` · Plan: `tasks/pl
 
 ## Checkpoint B
 
-- [ ] `grep -n "paint_button_symbol\|paint_hollow_square" src/widget/title_bar.rs` 无命中
-- [ ] 三件套绿（`fmt --check` + `clippy -D warnings` + `test --lib --tests`）
-- [ ] 既有行为测试零回退
+- [x] `grep -n "paint_button_symbol\|paint_hollow_square" src/widget/title_bar.rs` 无命中
+- [x] 三件套绿（`fmt --check` + `clippy -D warnings` + `test --lib --tests`：lib 1033 passed / 1 ignored；集成 62 passed）
+- [x] 既有行为测试零回退
 
 ---
 

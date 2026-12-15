@@ -122,6 +122,10 @@ impl ButtonRole {
 const TRAFFIC_GLYPH_COLOR: Color = Color::rgba(0.0, 0.0, 0.0, 0.55);
 /// Standard 标题栏按钮图标相对 `button_icon_rect` 槽边长的占比。
 const CAPTION_GLYPH_RATIO: f32 = 0.8;
+/// 红绿灯 hover / pressed 符号相对圆直径的占比。
+const TRAFFIC_GLYPH_RATIO: f32 = 0.75;
+/// 红绿灯按下时圆形填充色 RGB 的加深系数。
+const TRAFFIC_PRESSED_SCALE: f32 = 0.8;
 /// 内嵌槽与标题文字、窗口按钮之间的水平留白。
 const EMBED_SLOT_GAP: f32 = 8.0;
 
@@ -209,7 +213,7 @@ pub struct TitleBar {
     last_left_press: Option<(Instant, Point)>,
     /// 主题绑定：设置后每帧 sync 重取流动色 (场景色调流动)。
     theme_binding: Option<ThemeBinding>,
-    /// 窗口当前是否最大化 (决定按钮绘制 □ 还是 □□)。
+    /// 窗口当前是否最大化 (决定 Standard 最大化按钮画 Maximize 还是 Restore 掩码)。
     is_maximized: bool,
     /// 最大化状态绑定：每帧从应用状态读取，覆盖 `is_maximized`。
     maximized_binding: Option<MaximizedBinding>,
@@ -703,149 +707,6 @@ impl TitleBar {
         }
         self.last_left_press = Some((Instant::now(), position));
     }
-
-    /// 用纯轴对齐几何图形绘制指定角色按钮的符号。
-    ///
-    /// 为避开旋转实例在部分 GPU 驱动下的表现不一致，所有符号均用
-    /// `push_rect` 实现：水平 / 垂直线段用细长矩形，对角线用小圆点队列近似。
-    ///
-    fn paint_button_symbol(
-        &self,
-        rects: &mut RectBatch,
-        role: ButtonRole,
-        rect: Rect,
-        color: Color,
-    ) {
-        let cx = rect.origin.x + rect.size.width * 0.5;
-        let cy = rect.origin.y + rect.size.height * 0.5;
-        // 符号占用按钮内接正方形的约 58%, 线粗约 7.5%, 更纤细。
-        let extent = rect.size.width.min(rect.size.height) * 0.58 * 0.5;
-        let thickness = rect.size.width.min(rect.size.height) * 0.075;
-        let half_thick = thickness * 0.5;
-
-        match role {
-            // 关闭:× 形两条对角线，用小圆点队列近似。
-            ButtonRole::Close => {
-                super::push_diagonal(
-                    rects,
-                    Point::new(cx - extent, cy - extent),
-                    Point::new(cx + extent, cy + extent),
-                    thickness,
-                    color,
-                );
-                super::push_diagonal(
-                    rects,
-                    Point::new(cx - extent, cy + extent),
-                    Point::new(cx + extent, cy - extent),
-                    thickness,
-                    color,
-                );
-            }
-            // 最大化：Standard 为 □ 形方框 (已最大化时 □□ 双框), 红绿灯为 + 形。
-            ButtonRole::Maximize => {
-                if self.style == TitleBarStyle::TrafficLights {
-                    rects.push_rect(
-                        Rect::from_xywh(cx - extent, cy - half_thick, extent * 2.0, thickness),
-                        color,
-                        half_thick,
-                    );
-                    rects.push_rect(
-                        Rect::from_xywh(cx - half_thick, cy - extent, thickness, extent * 2.0),
-                        color,
-                        half_thick,
-                    );
-                    return;
-                }
-                if self.is_maximized {
-                    // 还原图标：居中完整方框 (前窗) + 右上角 ┌ 形折线 (后窗上边 + 右边),
-                    // 两条线在右上角汇合，右边线较短，暗示背后还有一个窗口。
-                    let offset = extent * 0.55;
-                    let corner_x = cx + extent + offset;
-                    let corner_y = cy - extent - offset;
-                    // 居中完整方框 (前窗)。
-                    self.paint_hollow_square(rects, cx, cy, extent, thickness, color);
-                    // 上方水平线段：从左 (略内缩) 到拐角点。
-                    rects.push_rect(
-                        Rect::from_xywh(
-                            cx - extent + offset,
-                            corner_y - half_thick,
-                            corner_x - (cx - extent + offset),
-                            thickness,
-                        ),
-                        color,
-                        half_thick,
-                    );
-                    // 右侧垂直线段：从拐角点向下，长度较短。
-                    let right_len = extent * 1.2 + 3.0;
-                    rects.push_rect(
-                        Rect::from_xywh(
-                            corner_x - half_thick,
-                            corner_y - half_thick,
-                            thickness,
-                            right_len,
-                        ),
-                        color,
-                        half_thick,
-                    );
-                } else {
-                    self.paint_hollow_square(rects, cx, cy, extent, thickness, color);
-                }
-            }
-            // 最小化：水平线段。
-            ButtonRole::Minimize => {
-                rects.push_rect(
-                    Rect::from_xywh(cx - extent, cy - half_thick, extent * 2.0, thickness),
-                    color,
-                    half_thick,
-                );
-            }
-        }
-    }
-
-    /// 绘制一个空心方框 (四条线段), 中心在 `(cx, cy)`。
-    fn paint_hollow_square(
-        &self,
-        rects: &mut RectBatch,
-        cx: f32,
-        cy: f32,
-        extent: f32,
-        thickness: f32,
-        color: Color,
-    ) {
-        let side = extent * 2.0;
-        let half_thick = thickness * 0.5;
-        let top = cy - extent;
-        let left = cx - extent;
-        // 上
-        rects.push_rect(
-            Rect::from_xywh(left, top, side, thickness),
-            color,
-            half_thick,
-        );
-        // 下
-        rects.push_rect(
-            Rect::from_xywh(left, top + side - thickness, side, thickness),
-            color,
-            half_thick,
-        );
-        // 左
-        rects.push_rect(
-            Rect::from_xywh(left, top + thickness, thickness, side - 2.0 * thickness),
-            color,
-            half_thick,
-        );
-        // 右
-        rects.push_rect(
-            Rect::from_xywh(
-                left + side - thickness,
-                top + thickness,
-                thickness,
-                side - 2.0 * thickness,
-            ),
-            color,
-            half_thick,
-        );
-    }
 }
 
 impl Widget for TitleBar {
@@ -1328,15 +1189,34 @@ impl Widget for TitleBar {
                 }
             }
             TitleBarStyle::TrafficLights => {
-                // 红绿灯：始终绘制主题色实心圆，仅 hover 时叠加深色符号。
+                // 红绿灯：始终绘制主题色实心圆；pressed 时圆色加深；
+                // hover 或 pressed 时叠加深色图标符号（图标走文本管线掩码）。
                 for role in self.style.placed_roles() {
                     if !self.is_button_visible(role) {
                         continue;
                     }
                     let circle = self.button_rect(area, role);
-                    rects.push_rect(circle, self.traffic_color(role), circle.size.width / 2.0);
-                    if self.buttons[role.index()].hovered {
-                        self.paint_button_symbol(rects, role, circle, TRAFFIC_GLYPH_COLOR);
+                    let btn = &self.buttons[role.index()];
+                    let base = self.traffic_color(role);
+                    let fill = if btn.pressed {
+                        Color::rgba(
+                            base.r * TRAFFIC_PRESSED_SCALE,
+                            base.g * TRAFFIC_PRESSED_SCALE,
+                            base.b * TRAFFIC_PRESSED_SCALE,
+                            base.a,
+                        )
+                    } else {
+                        base
+                    };
+                    rects.push_rect(circle, fill, circle.size.width / 2.0);
+                    if btn.hovered || btn.pressed {
+                        push_icon_mask_centered(
+                            texts,
+                            self.button_icon_kind(role),
+                            circle,
+                            circle.size.width * TRAFFIC_GLYPH_RATIO,
+                            TRAFFIC_GLYPH_COLOR,
+                        );
                     }
                 }
             }
@@ -1621,9 +1501,22 @@ mod tests {
                 "缺少主题色圆形按钮：{expected:?}"
             );
         }
-        // 非 hover: 不绘制任何符号。
-        let glyph = rgba_of(TRAFFIC_GLYPH_COLOR);
-        assert!(!rects.instance_colors().contains(&glyph));
+        // 非 hover/pressed: 不绘制任何图标符号。
+        assert!(
+            texts.icon_mask_ids().is_empty(),
+            "非 hover/pressed 的红绿灯不画图标掩码"
+        );
+    }
+
+    /// 红绿灯符号预期矩形：圆内居中、边长 = 直径 × TRAFFIC_GLYPH_RATIO（落点吸附像素格）。
+    fn traffic_glyph_rect(bar: &TitleBar, area: Rect, role: ButtonRole) -> Rect {
+        let circle = bar.button_rect(area, role);
+        let side = circle.size.width * TRAFFIC_GLYPH_RATIO;
+        snapped_icon_rect(
+            circle.origin.x + (circle.size.width - side) * 0.5,
+            circle.origin.y + (circle.size.height - side) * 0.5,
+            side,
+        )
     }
 
     #[test]
@@ -1641,10 +1534,82 @@ mod tests {
         texts.clear();
         bar.paint(area, &mut rects, &mut texts);
 
-        let glyph = rgba_of(TRAFFIC_GLYPH_COLOR);
+        assert_eq!(
+            texts.icon_mask_ids(),
+            vec![IconKind::Close.id()],
+            "hover 关闭按钮应绘制 Close 掩码"
+        );
+        let expected = traffic_glyph_rect(&bar, area, ButtonRole::Close);
         assert!(
-            rects.instance_colors().contains(&glyph),
-            "hover 关闭按钮应绘制深色 × 符号"
+            texts.instance_rects().contains(&expected),
+            "hover 符号应为圆内居中的 9×9 图标：{expected:?}"
+        );
+    }
+
+    #[test]
+    fn traffic_lights_pressed_darkens_circle_and_keeps_glyph() {
+        let mut bar = TitleBar::themed(&LightTheme, "丹青").style(TitleBarStyle::TrafficLights);
+        let area = title_bar_area();
+        let mut texts = TextBatch::new();
+        bar.layout(Constraints::tight(area.size), &mut texts);
+
+        let center = bar.button_center(area, ButtonRole::Close.index());
+        let mut msgs = MsgQueue::new();
+        bar.event(&Event::CursorMoved(center), area, &mut msgs);
+        bar.event(
+            &Event::MouseInput {
+                button: MouseButton::Left,
+                pressed: true,
+                position: center,
+            },
+            area,
+            &mut msgs,
+        );
+
+        let mut rects = RectBatch::new();
+        texts.clear();
+        bar.paint(area, &mut rects, &mut texts);
+
+        let d = bar.traffic_diameter;
+        let circles: Vec<_> = rects
+            .instance_rects()
+            .iter()
+            .zip(rects.instance_radii())
+            .zip(rects.instance_colors())
+            .filter(|((r, radii), _)| r.size == Size::new(d, d) && *radii == [d / 2.0; 4])
+            .map(|(_, c)| c)
+            .collect();
+        let close = LightTheme.traffic_close();
+        let pressed_close = Color::rgba(
+            close.r * TRAFFIC_PRESSED_SCALE,
+            close.g * TRAFFIC_PRESSED_SCALE,
+            close.b * TRAFFIC_PRESSED_SCALE,
+            close.a,
+        );
+        assert!(
+            circles.contains(&rgba_of(pressed_close)),
+            "pressed 关闭圆应加深为 RGB × {TRAFFIC_PRESSED_SCALE}"
+        );
+        assert!(
+            circles.contains(&rgba_of(LightTheme.traffic_minimize()))
+                && circles.contains(&rgba_of(LightTheme.traffic_maximize())),
+            "其余两圆保持主题色"
+        );
+        assert_eq!(
+            texts.icon_mask_ids(),
+            vec![IconKind::Close.id()],
+            "pressed 态符号仍显示 Close 掩码"
+        );
+
+        // 即使 hover 丢失，pressed 仍驱动符号可见。
+        bar.buttons[ButtonRole::Close.index()].hovered = false;
+        let mut texts_pressed = TextBatch::new();
+        let mut rects_pressed = RectBatch::new();
+        bar.paint(area, &mut rects_pressed, &mut texts_pressed);
+        assert_eq!(
+            texts_pressed.icon_mask_ids(),
+            vec![IconKind::Close.id()],
+            "hover 丢失时 pressed 仍显示符号"
         );
     }
 
@@ -2020,6 +1985,16 @@ mod tests {
 
     // ── 最大化 / 还原图标区分 ──
 
+    /// 图标实例落点（`TextBatch::push_icon` 会吸附物理像素格）。
+    fn snapped_icon_rect(origin_x: f32, origin_y: f32, side: f32) -> Rect {
+        Rect::from_xywh(
+            origin_x.round(),
+            origin_y.round(),
+            side.round(),
+            side.round(),
+        )
+    }
+
     /// Standard 三个按钮的预期图标矩形（各 button 中心、边长 = button_size × 0.8）。
     fn standard_caption_icon_rects(bar: &TitleBar, area: Rect) -> Vec<Rect> {
         ButtonRole::ALL
@@ -2027,10 +2002,9 @@ mod tests {
             .map(|role| {
                 let icon = bar.button_icon_rect(bar.button_rect(area, *role));
                 let side = icon.size.width * CAPTION_GLYPH_RATIO;
-                Rect::from_xywh(
+                snapped_icon_rect(
                     icon.origin.x + (icon.size.width - side) * 0.5,
                     icon.origin.y + (icon.size.height - side) * 0.5,
-                    side,
                     side,
                 )
             })
@@ -2171,32 +2145,22 @@ mod tests {
         let mut msgs = MsgQueue::new();
         bar.event(&Event::CursorMoved(center), area, &mut msgs);
 
-        let glyph_count = |bar: &TitleBar| -> usize {
+        let icon_ids = |bar: &TitleBar| -> Vec<u16> {
             let mut rects = RectBatch::new();
             let mut texts_batch = TextBatch::new();
             bar.paint(area, &mut rects, &mut texts_batch);
-            // 统计 TRAFFIC_GLYPH_COLOR 颜色的矩形数 = 符号矩形数。
-            let glyph = TRAFFIC_GLYPH_COLOR;
-            rects
-                .instance_colors()
-                .iter()
-                .filter(|c| {
-                    (c[0] - glyph.r).abs() < f32::EPSILON
-                        && (c[1] - glyph.g).abs() < f32::EPSILON
-                        && (c[2] - glyph.b).abs() < f32::EPSILON
-                        && (c[3] - glyph.a).abs() < f32::EPSILON
-                })
-                .count()
+            texts_batch.icon_mask_ids()
         };
 
-        let count_normal = glyph_count(&bar);
-        bar.set_maximized(true);
-        let count_maximized = glyph_count(&bar);
+        let normal = icon_ids(&bar);
         assert_eq!(
-            count_normal, count_maximized,
-            "红绿灯 + 形符号数不受 is_maximized 影响"
+            normal,
+            vec![IconKind::Plus.id()],
+            "hover 最大化应画 + 形掩码"
         );
-        assert!(count_normal > 0, "hover 态应至少绘制一个符号矩形");
+        bar.set_maximized(true);
+        let maximized = icon_ids(&bar);
+        assert_eq!(maximized, normal, "红绿灯 + 形掩码不受 is_maximized 影响");
     }
 
     // ── embed 内嵌栏槽 (titlebar-embed) ──
