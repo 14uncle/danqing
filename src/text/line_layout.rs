@@ -38,12 +38,78 @@ impl Line {
     }
 }
 
+/// 行首禁则：这些字符（收尾标点 / 闭括号 / 收引号 / 省略号与破折号）不可出现在行首。
+///
+/// `…`/`—` 同时（因禁行首）天然防止成对 `……`/`——` 被拆到两行。
+fn cannot_start_line(ch: char) -> bool {
+    matches!(
+        ch,
+        '，' | '。'
+            | '、'
+            | '；'
+            | '：'
+            | '？'
+            | '！'
+            | '）'
+            | '］'
+            | '｝'
+            | '」'
+            | '』'
+            | '】'
+            | '》'
+            | '〉'
+            | '”'
+            | '’'
+            | '…'
+            | '—'
+            | '·'
+            | ','
+            | '.'
+            | ';'
+            | ':'
+            | '?'
+            | '!'
+            | ')'
+            | ']'
+            | '}'
+    )
+}
+
+/// 行尾禁则：这些字符（开头括号 / 开引号）不可出现在行尾。
+fn cannot_end_line(ch: char) -> bool {
+    matches!(
+        ch,
+        '（' | '［' | '｛' | '「' | '『' | '【' | '《' | '〈' | '“' | '‘' | '(' | '[' | '{'
+    )
+}
+
+/// 选断点（行首/行尾禁则，SPEC-line-break-kinsoku）：下一字符将超宽时，返回旧行
+/// 应保留的字符数 `keep`（`1..=line.len()`），`line[keep..]` 连同 `next` 追出到
+/// 新行。
+///
+/// 从贪心断点 `k = line.len()`（旧行全留、新行仅 `next`）向下搜最大合法 `k`：
+/// 新行首字符不得属禁行首，旧行末字符不得属禁行尾。`k` 最小为 1（旧行至少留
+/// 一字）；整行都找不到合法断点时回退贪心 `line.len()`（保证进展、不空行）。
+fn kinsoku_break_index<T>(line: &[T], next: char, char_at: impl Fn(&T) -> char) -> usize {
+    let n = line.len();
+    for k in (1..=n).rev() {
+        let first_new = if k < n { char_at(&line[k]) } else { next };
+        let last_old = char_at(&line[k - 1]);
+        if !cannot_start_line(first_new) && !cannot_end_line(last_old) {
+            return k;
+        }
+    }
+    n
+}
+
 /// 对文本进行换行,返回每行的字符区间与宽度。
 ///
 /// - 遇到 `\n` 强制换行。
 /// - 当前行累积宽度超过 `max_width` 时按字符换行。
+/// - 串行边界遵守行首/行尾禁则（[`kinsoku_break_index`]）：收尾标点不起行、
+///   开括号/开引号不收行，必要时把行尾若干字符追出到新行；无可选断点回退贪心。
 /// - 单个字符宽度即超过 `max_width` 时,该字符独占一行(避免死循环)。
-/// - `max_width <= 0.0` 时不换行,仅按 `\n` 分段。
+/// - `max_width <= 0.0` 时不换行,仅按 `\n` 分段（不做禁则）。
 pub fn break_lines(text: &str, max_width: f32, measure: &mut dyn FnMut(char) -> f32) -> Vec<Line> {
     if text.is_empty() {
         return vec![Line::empty()];
@@ -52,7 +118,8 @@ pub fn break_lines(text: &str, max_width: f32, measure: &mut dyn FnMut(char) -> 
     let mut lines = Vec::new();
     let mut line_start = 0usize;
     let mut line_width = 0.0f32;
-    let mut line_chars = 0usize;
+    // 当前行缓冲（字符 + 宽度）：禁则追出时回溯挪字，宽度复用已测值不重测。
+    let mut line_buf: Vec<(char, f32)> = Vec::new();
     let wrap = max_width > 0.0;
 
     for (char_idx, ch) in text.chars().enumerate() {
@@ -62,28 +129,32 @@ pub fn break_lines(text: &str, max_width: f32, measure: &mut dyn FnMut(char) -> 
                 end: char_idx,
                 width: line_width,
             });
+            line_buf.clear();
             line_start = char_idx + 1;
             line_width = 0.0;
-            line_chars = 0;
             continue;
         }
 
         let char_width = measure(ch);
 
-        if wrap && line_chars > 0 && line_width + char_width > max_width {
-            // 当前行已满,在插入该字符前换行。
+        if wrap && !line_buf.is_empty() && line_width + char_width > max_width {
+            // 当前行已满；按禁则选断点，把追出部分挪到新行。
+            let keep = kinsoku_break_index(&line_buf, ch, |(c, _)| *c);
+            let keep_width: f32 = line_buf[..keep].iter().map(|(_, w)| *w).sum();
             lines.push(Line {
                 start: line_start,
-                end: char_idx,
-                width: line_width,
+                end: line_start + keep,
+                width: keep_width,
             });
-            line_start = char_idx;
-            line_width = char_width;
-            line_chars = 1;
+            let mut carried: Vec<(char, f32)> = line_buf.split_off(keep);
+            line_start += keep;
+            carried.push((ch, char_width));
+            line_width = carried.iter().map(|(_, w)| *w).sum();
+            line_buf = carried;
         } else {
             // 继续当前行(即使单个字符超宽,也先让它占一行)。
+            line_buf.push((ch, char_width));
             line_width += char_width;
-            line_chars += 1;
         }
     }
 
@@ -91,7 +162,7 @@ pub fn break_lines(text: &str, max_width: f32, measure: &mut dyn FnMut(char) -> 
     // - 仍有未结束的内容(行已开启但循环未关闭)
     // - 空文本(必须有一行占位)
     // - 文本以 '\n' 结尾(光标需要落在换行后的新行,故追加空行占位)
-    let has_unfinished = line_start < text.chars().count();
+    let has_unfinished = !line_buf.is_empty();
     let ends_with_newline = text.ends_with('\n');
     if has_unfinished || lines.is_empty() || ends_with_newline {
         // 占位空行(start == end, width = 0)用于文本以 '\n' 结尾或全空场景;
@@ -133,12 +204,46 @@ pub struct RunSpan {
     pub width: f32,
 }
 
+/// 当前行缓冲的一段（`break_runs` 追出重排用）。
+struct RunPiece {
+    /// 全局字符序号。
+    gi: usize,
+    /// 字符。
+    ch: char,
+    /// 样式 id。
+    style: usize,
+    /// 段像素宽。
+    width: f32,
+}
+
+/// 把一行缓冲按样式合并切段：相邻同样式并入同一段，返回 [`RunSpan`] 序列。
+fn line_spans(buf: &[RunPiece]) -> Vec<RunSpan> {
+    let mut spans: Vec<RunSpan> = Vec::new();
+    for p in buf {
+        match spans.last_mut() {
+            Some(s) if s.style == p.style && s.end == p.gi => {
+                s.end = p.gi + 1;
+                s.width += p.width;
+            }
+            _ => spans.push(RunSpan {
+                start: p.gi,
+                end: p.gi + 1,
+                style: p.style,
+                width: p.width,
+            }),
+        }
+    }
+    spans
+}
+
 /// 对多样式文本换行,返回每行的样式段与宽度。
 ///
 /// - `runs` 为 (样式 id, 文本) 序列;文本内 `\n` 强制换行(计入全局字符序号,不占宽)。
-/// - 换行规则与 [`break_lines`] 一致:贪心按宽度换行、单字符超宽独占、
-///   `max_width <= 0.0` 不换行仅按 `\n` 分段;尾行落行口径同款。
-/// - 样式段在样式切换与行边界处切开;相邻同样式 runs 并入同一段。
+/// - 换行规则与 [`break_lines`] 一致:贪心按宽度换行、行首/行尾禁则追出
+///   ([`kinsoku_break_index`])、单字符超宽独占、`max_width <= 0.0` 不换行仅按 `\n`
+///   分段;尾行落行口径同款。
+/// - 样式段在样式切换与行边界处切开;相邻同样式 runs 并入同一段;追出时样式段
+///   随字符一起挪到新行按新行边界重切。
 pub fn break_runs(
     runs: &[(usize, &str)],
     max_width: f32,
@@ -152,95 +257,60 @@ pub fn break_runs(
     }
     let wrap = max_width > 0.0;
     let mut lines: Vec<RunLine> = Vec::new();
-    let mut spans: Vec<RunSpan> = Vec::new();
+    // 当前行缓冲（序、字符、样式、宽度）：追出时按新行边界重切样式段。
+    let mut buf: Vec<RunPiece> = Vec::new();
     let mut line_width = 0.0f32;
-    let mut line_chars = 0usize;
-    let mut open: Option<RunSpan> = None;
     let mut gi = 0usize;
     let mut ends_with_newline = false;
 
     for &(style, text) in runs {
         for ch in text.chars() {
             if ch == '\n' {
-                if let Some(span) = open.take()
-                    && span.end > span.start
-                {
-                    spans.push(span);
-                }
                 lines.push(RunLine {
-                    spans: std::mem::take(&mut spans),
+                    spans: line_spans(&buf),
                     width: line_width,
                 });
+                buf.clear();
                 line_width = 0.0;
-                line_chars = 0;
                 gi += 1;
                 ends_with_newline = true;
                 continue;
             }
             ends_with_newline = false;
             let w = measure(ch, style);
-            // 样式切换:关旧段开新段(相邻同样式 runs 并入同一段)。
-            match open {
-                Some(ref mut s) if s.style == style => {}
-                Some(s) => {
-                    if s.end > s.start {
-                        spans.push(s);
-                    }
-                    open = Some(RunSpan {
-                        start: gi,
-                        end: gi,
-                        style,
-                        width: 0.0,
-                    });
-                }
-                None => {
-                    open = Some(RunSpan {
-                        start: gi,
-                        end: gi,
-                        style,
-                        width: 0.0,
-                    })
-                }
-            }
-            // 行满断行:当前段在 gi 处切,本字符落到新行新段。
-            if wrap && line_chars > 0 && line_width + w > max_width {
-                if let Some(s) = open.take()
-                    && s.end > s.start
-                {
-                    spans.push(s);
-                }
+            if wrap && !buf.is_empty() && line_width + w > max_width {
+                // 行满断行:按禁则选断点,追出部分连同样式一起挪到新行。
+                let keep = kinsoku_break_index(&buf, ch, |p| p.ch);
+                let keep_width: f32 = buf[..keep].iter().map(|p| p.width).sum();
                 lines.push(RunLine {
-                    spans: std::mem::take(&mut spans),
-                    width: line_width,
+                    spans: line_spans(&buf[..keep]),
+                    width: keep_width,
                 });
-                line_width = 0.0;
-                line_chars = 0;
-                open = Some(RunSpan {
-                    start: gi,
-                    end: gi,
+                let mut carried: Vec<RunPiece> = buf.split_off(keep);
+                line_width = carried.iter().map(|p| p.width).sum::<f32>() + w;
+                carried.push(RunPiece {
+                    gi,
+                    ch,
                     style,
-                    width: 0.0,
+                    width: w,
                 });
+                buf = carried;
+            } else {
+                buf.push(RunPiece {
+                    gi,
+                    ch,
+                    style,
+                    width: w,
+                });
+                line_width += w;
             }
-            if let Some(ref mut s) = open {
-                s.end = gi + 1;
-                s.width += w;
-            }
-            line_width += w;
-            line_chars += 1;
             gi += 1;
         }
     }
-    if let Some(span) = open.take()
-        && span.end > span.start
-    {
-        spans.push(span);
-    }
     // 尾行落行口径与 break_lines 一致:未完内容 / 空输入占位 / 以 '\n' 结尾占位。
-    let has_unfinished = !spans.is_empty() || line_chars > 0;
-    if has_unfinished || lines.is_empty() || ends_with_newline {
+    if !buf.is_empty() || lines.is_empty() || ends_with_newline {
         lines.push(RunLine {
-            spans,
+            spans: line_spans(&buf),
             width: line_width,
         });
     }
@@ -559,5 +629,142 @@ mod tests {
         assert_eq!(lines[0].end, 2);
         assert!(lines[1].is_empty());
         assert!(lines[2].is_empty());
+    }
+
+    // ---- 行首/行尾禁则（SPEC-line-break-kinsoku-2026-12-15）：追出 push-out ----
+
+    /// 按字符索引把每行还原成字符串（断言折行结果可读）。
+    fn line_texts(text: &str, lines: &[Line]) -> Vec<String> {
+        let chars: Vec<char> = text.chars().collect();
+        lines
+            .iter()
+            .map(|l| chars[l.start..l.end].iter().collect())
+            .collect()
+    }
+
+    /// 行首禁则：收尾标点不得起行——`。` 随 `三` 一起追出到新行。
+    #[test]
+    fn kinsoku_closing_punctuation_does_not_start_line() {
+        let text = "一二三。";
+        let lines = break_lines(text, 30.0, &mut fixed_width);
+        assert_eq!(line_texts(text, &lines), vec!["一二", "三。"]);
+        assert_eq!(lines[0].width, 20.0);
+        assert_eq!(lines[1].width, 20.0);
+    }
+
+    /// 行尾禁则：开括号不得收行——`（` 追出到新行行首。
+    #[test]
+    fn kinsoku_opening_bracket_does_not_end_line() {
+        let text = "一二（三）";
+        let lines = break_lines(text, 30.0, &mut fixed_width);
+        assert_eq!(line_texts(text, &lines), vec!["一二", "（三）"]);
+        assert_eq!(lines[0].width, 20.0);
+        assert_eq!(lines[1].width, 30.0);
+    }
+
+    /// 连续禁则字符：断点逐字回溯直到合法（不得越界、不得丢字）。
+    #[test]
+    fn kinsoku_consecutive_closing_punctuation_backtracks() {
+        let text = "一二）」三";
+        let lines = break_lines(text, 30.0, &mut fixed_width);
+        assert_eq!(line_texts(text, &lines), vec!["一", "二）」", "三"]);
+        assert_eq!(lines.iter().map(Line::len).sum::<usize>(), 5);
+        assert!(lines.iter().all(|l| l.width <= 30.0));
+    }
+
+    /// `…` 禁行首，成对省略号不被拆到两行。
+    #[test]
+    fn kinsoku_ellipsis_pair_stays_together() {
+        let text = "一二三……";
+        let lines = break_lines(text, 30.0, &mut fixed_width);
+        assert_eq!(line_texts(text, &lines), vec!["一二", "三……"]);
+        assert_eq!(lines[1].width, 30.0);
+    }
+
+    /// 兜底：窄行（仅容 1 字）号首标点无可选断点时回退贪心——不 panic、不丢字、不空行。
+    #[test]
+    fn kinsoku_falls_back_to_greedy_when_no_valid_break() {
+        let text = "一。二";
+        let lines = break_lines(text, 10.0, &mut fixed_width);
+        assert_eq!(line_texts(text, &lines), vec!["一", "。", "二"]);
+        assert!(lines.iter().all(|l| !l.is_empty()));
+        assert_eq!(lines.iter().map(Line::len).sum::<usize>(), 3);
+    }
+
+    /// ASCII 常用标点同样遵守禁则（禁行首 `,` / 禁行尾 `(`）。
+    #[test]
+    fn kinsoku_ascii_punctuation_push_out() {
+        let text = "abc,";
+        let lines = break_lines(text, 30.0, &mut fixed_width);
+        assert_eq!(line_texts(text, &lines), vec!["ab", "c,"]);
+        let text = "ab(c";
+        let lines = break_lines(text, 30.0, &mut fixed_width);
+        assert_eq!(line_texts(text, &lines), vec!["ab", "(c"]);
+    }
+
+    /// break_runs 追出：样式段按新行边界重切、样式归属随字符走、相邻同样式合并。
+    #[test]
+    fn runs_kinsoku_push_out_reslices_spans() {
+        let runs = [(0usize, "一二"), (1, "）。")];
+        let lines = break_runs(&runs, 30.0, &mut fixed_width_runs);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            lines[0].spans,
+            vec![RunSpan {
+                start: 0,
+                end: 1,
+                style: 0,
+                width: 10.0
+            }]
+        );
+        assert_eq!(lines[0].width, 10.0);
+        assert_eq!(
+            lines[1].spans,
+            vec![
+                RunSpan {
+                    start: 1,
+                    end: 2,
+                    style: 0,
+                    width: 10.0
+                },
+                RunSpan {
+                    start: 2,
+                    end: 4,
+                    style: 1,
+                    width: 20.0
+                },
+            ]
+        );
+        assert_eq!(lines[1].width, 30.0);
+    }
+
+    /// break_runs 与 break_lines 在含标点样本上逐行区间/宽度一致（禁则同源）。
+    #[test]
+    fn runs_kinsoku_matches_break_lines_ranges() {
+        for (text, max) in [
+            ("一二三。", 30.0),
+            ("一二（三）", 30.0),
+            ("一二）」三", 30.0),
+            ("一。二", 10.0),
+            ("一二三……", 30.0),
+            ("abc,", 30.0),
+            ("ab(c", 30.0),
+        ] {
+            let expected = break_lines(text, max, &mut fixed_width);
+            let got = break_runs(&[(0usize, text)], max, &mut fixed_width_runs);
+            assert_eq!(got.len(), expected.len(), "文本：{text:?}");
+            for (g, e) in got.iter().zip(&expected) {
+                assert_eq!(g.width, e.width, "宽度不一致：{text:?}");
+                if let (Some(first), Some(last)) = (g.spans.first(), g.spans.last()) {
+                    assert_eq!(
+                        (first.start, last.end),
+                        (e.start, e.end),
+                        "区间不一致：{text:?}"
+                    );
+                } else {
+                    assert!(e.is_empty(), "空行不一致：{text:?}");
+                }
+            }
+        }
     }
 }
