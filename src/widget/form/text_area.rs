@@ -12,7 +12,7 @@ use std::cell::Cell;
 use crate::app::AnimationCtx;
 use crate::event::{Event, ImeEvent, Key, MouseButton, NamedKey};
 use crate::render::{RectBatch, TextBatch};
-use crate::text::{Line, break_lines};
+use crate::text::{FontFamily, Line, break_lines};
 use crate::widget::form::text_editor::{TextEditor, char_to_byte};
 use crate::widget::{EventResult, MsgQueue, Widget};
 use crate::{Color, Constraints, Edges, LightTheme, Point, Rect, Size, Theme};
@@ -81,6 +81,11 @@ pub struct TextArea {
     focused: bool,
     /// 字体大小。
     font_size: u16,
+    /// 文本字族（SPEC-ui-type-hierarchy）：内容/preedit 的 measure 与 paint 同族；
+    /// 默认 Mono。
+    font_family: FontFamily,
+    /// 占位符等辅助文字字族（字重分层低档）；默认 Mono。
+    aux_font_family: FontFamily,
     /// 文本颜色。
     color: Color,
     /// 背景色。
@@ -135,6 +140,8 @@ impl TextArea {
             theme_binding: None,
             focused: false,
             font_size: theme.font_size_body(),
+            font_family: FontFamily::Mono,
+            aux_font_family: FontFamily::Mono,
             color: colors.text,
             background: colors.background,
             selection_color: colors.selection,
@@ -192,6 +199,19 @@ impl TextArea {
     /// 设置字号。
     pub fn font_size(mut self, size: u16) -> Self {
         self.font_size = size;
+        self
+    }
+
+    /// 设置文本字族（SPEC-ui-type-hierarchy）：measure 与 paint 同族。
+    /// 默认 [`FontFamily::Mono`]（行为不变）。
+    pub fn font_family(mut self, family: FontFamily) -> Self {
+        self.font_family = family;
+        self
+    }
+
+    /// 设置占位符等辅助文字字族（字重分层低档）；默认 [`FontFamily::Mono`]。
+    pub fn aux_font_family(mut self, family: FontFamily) -> Self {
+        self.aux_font_family = family;
         self
     }
 
@@ -362,7 +382,7 @@ impl TextArea {
     /// 重新计算行排版与每行字符偏移。
     fn rebuild_lines(&mut self, texts: &mut TextBatch, content_width: f32) {
         self.lines = break_lines(self.editor.text(), content_width, &mut |ch| {
-            texts.measure(&ch.to_string(), self.font_size)
+            texts.measure_in(self.font_family, &ch.to_string(), self.font_size)
         });
 
         self.char_offsets.clear();
@@ -372,7 +392,7 @@ impl TextArea {
             let end_byte = char_to_byte(self.editor.text(), line.end);
             let mut x = 0.0f32;
             for ch in self.editor.text()[start_byte..end_byte].chars() {
-                x += texts.measure(&ch.to_string(), self.font_size);
+                x += texts.measure_in(self.font_family, &ch.to_string(), self.font_size);
                 offsets.push(x);
             }
             self.char_offsets.push(offsets);
@@ -516,7 +536,7 @@ impl Widget for TextArea {
     }
 
     fn layout(&mut self, constraints: Constraints, texts: &mut TextBatch) -> Size {
-        self.line_height = texts.line_height(f32::from(self.font_size));
+        self.line_height = texts.line_height_in(self.font_family, f32::from(self.font_size));
         let content_width =
             self.width.unwrap_or(constraints.max_width).max(0.0) - self.padding.horizontal();
         self.rebuild_lines(texts, content_width.max(0.0));
@@ -550,7 +570,7 @@ impl Widget for TextArea {
         rects.push_rounded_border(surface, border_color, self.radius, self.border_width);
 
         let text_x = area.origin.x + self.padding.left;
-        let ascent = texts.ascent(f32::from(self.font_size));
+        let ascent = texts.ascent_in(self.font_family, f32::from(self.font_size));
         let (sel_start, sel_end) = self.selection_range();
 
         for (line_idx, line) in self.lines.iter().enumerate() {
@@ -575,7 +595,8 @@ impl Widget for TextArea {
             // 基础文本
             let start_byte = char_to_byte(self.editor.text(), line.start);
             let end_byte = char_to_byte(self.editor.text(), line.end);
-            texts.push_text(
+            texts.push_text_in(
+                self.font_family,
                 &self.editor.text()[start_byte..end_byte],
                 text_x,
                 baseline,
@@ -588,7 +609,8 @@ impl Widget for TextArea {
         if self.editor.text().is_empty() && self.preedit.is_none() {
             if let Some(placeholder) = &self.placeholder {
                 let baseline = area.origin.y + self.padding.top + ascent;
-                texts.push_text(
+                texts.push_text_in(
+                    self.aux_font_family,
                     placeholder,
                     area.origin.x + self.padding.left,
                     baseline,
@@ -606,8 +628,15 @@ impl Widget for TextArea {
             let pre_x = text_x + self.measure_to(line_idx, col);
             let pre_y = area.origin.y + self.padding.top + line_idx as f32 * self.line_height;
             let baseline = pre_y + ascent;
-            texts.push_text(preedit, pre_x, baseline, self.font_size, self.color);
-            let pre_width = texts.measure(preedit, self.font_size);
+            texts.push_text_in(
+                self.font_family,
+                preedit,
+                pre_x,
+                baseline,
+                self.font_size,
+                self.color,
+            );
+            let pre_width = texts.measure_in(self.font_family, preedit, self.font_size);
             let underline_y = baseline + self.line_height * 0.15;
             rects.push_rect(
                 Rect::from_xywh(pre_x, underline_y, pre_width, 1.0),
@@ -623,10 +652,9 @@ impl Widget for TextArea {
             let line_idx = self.cursor_line();
             let line = self.lines[line_idx];
             let col = self.editor.cursor() - line.start;
-            let preedit_w = self
-                .preedit
-                .as_ref()
-                .map_or(0.0, |preedit| texts.measure(preedit, self.font_size));
+            let preedit_w = self.preedit.as_ref().map_or(0.0, |preedit| {
+                texts.measure_in(self.font_family, preedit, self.font_size)
+            });
             let caret_x = text_x + self.measure_to(line_idx, col) + preedit_w;
             let caret_y = area.origin.y + self.padding.top + line_idx as f32 * self.line_height;
             rects.push_rect(
@@ -1604,5 +1632,55 @@ mod tests {
         t.paint(area(), &mut rects, &mut texts);
         let ime = t.ime_area().unwrap();
         assert!(ime.origin.y > area().origin.y + t.padding.top);
+    }
+
+    /// 族旋钮（SPEC-ui-type-hierarchy）：内容与占位分族；默认 Mono 不变。
+    /// 字面身份借同批 UV 参考对照断言（图集键 = 族/字/号）。
+    #[test]
+    fn text_area_font_family_routes_content_and_placeholder() {
+        let px = LightTheme.font_size_body();
+        let mut area_w = TextArea::new()
+            .font_family(FontFamily::Reading)
+            .aux_font_family(FontFamily::ReadingRegular)
+            .placeholder("占", Color::BLACK);
+        let mut texts = TextBatch::new();
+        let size = area_w.layout(Constraints::loose(Size::new(300.0, 200.0)), &mut texts);
+        let mut rects = RectBatch::new();
+        area_w.paint(
+            Rect::from_xywh(0.0, 0.0, size.width, size.height),
+            &mut rects,
+            &mut texts,
+        );
+        texts.push_text_in(
+            FontFamily::ReadingRegular,
+            "占",
+            0.0,
+            -50.0,
+            px,
+            Color::BLACK,
+        );
+        texts.push_text_in(FontFamily::Mono, "占", 0.0, -50.0, px, Color::BLACK);
+        let uvs = texts.instance_uv_rects();
+        let n = uvs.len();
+        let painted = &uvs[..n - 2];
+        assert!(painted.contains(&uvs[n - 2]), "占位字面应来自轻脸");
+        assert!(!painted.contains(&uvs[n - 1]), "占位不得走默认 Mono");
+
+        let mut area_w = TextArea::new().font_family(FontFamily::Reading).text("占");
+        let mut texts = TextBatch::new();
+        let size = area_w.layout(Constraints::loose(Size::new(300.0, 200.0)), &mut texts);
+        let mut rects = RectBatch::new();
+        area_w.paint(
+            Rect::from_xywh(0.0, 0.0, size.width, size.height),
+            &mut rects,
+            &mut texts,
+        );
+        texts.push_text_in(FontFamily::Reading, "占", 0.0, -50.0, px, Color::BLACK);
+        texts.push_text_in(FontFamily::Mono, "占", 0.0, -50.0, px, Color::BLACK);
+        let uvs = texts.instance_uv_rects();
+        let n = uvs.len();
+        let painted = &uvs[..n - 2];
+        assert!(painted.contains(&uvs[n - 2]), "内容字面应来自 Reading 脸");
+        assert!(!painted.contains(&uvs[n - 1]), "不得是 Mono 脸");
     }
 }

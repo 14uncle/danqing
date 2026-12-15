@@ -12,6 +12,7 @@ use std::any::Any;
 
 use crate::event::{Event, Key, MouseButton, NamedKey};
 use crate::render::{RectBatch, TextBatch};
+use crate::text::FontFamily;
 use crate::widget::base::{IconKind, push_icon_mask};
 use crate::widget::state;
 use crate::widget::{EventResult, MsgQueue, Widget};
@@ -80,6 +81,8 @@ pub struct SegmentedControl {
     height: f32,
     /// 字号。
     font_size: u16,
+    /// 文字字族（SPEC-ui-type-hierarchy：族由调用方指定）；默认 Mono。
+    font_family: FontFamily,
     /// 图标边长。
     icon_size: f32,
     /// 图标与文字间距。
@@ -113,6 +116,7 @@ impl SegmentedControl {
             focused: false,
             height: theme.control_height(),
             font_size: theme.font_size_body(),
+            font_family: FontFamily::Mono,
             icon_size: theme.icon_size(),
             icon_gap: theme.spacing_xs(),
             pad_x: theme.spacing_md(),
@@ -127,6 +131,13 @@ impl SegmentedControl {
             label: label.into(),
             icon: None,
         });
+        self
+    }
+
+    /// 设置文字字族（SPEC-ui-type-hierarchy）：measure 与 paint 同族。
+    /// 默认 [`FontFamily::Mono`]（行为不变）。
+    pub fn font_family(mut self, family: FontFamily) -> Self {
+        self.font_family = family;
         self
     }
 
@@ -290,7 +301,7 @@ impl Widget for SegmentedControl {
         // 段内容宽取最大段测量值，各段等分同宽。
         let mut content_w = 0.0f32;
         for seg in &self.segments {
-            let mut w = texts.measure(&seg.label, self.font_size);
+            let mut w = texts.measure_in(self.font_family, &seg.label, self.font_size);
             if seg.icon.is_some() {
                 w += self.icon_size + self.icon_gap;
             }
@@ -338,10 +349,11 @@ impl Widget for SegmentedControl {
             } else {
                 0.0
             };
-            let label_w = texts.measure(&seg.label, self.font_size);
+            let label_w = texts.measure_in(self.font_family, &seg.label, self.font_size);
             let mut x = r.origin.x + (r.size.width - icon_w - label_w) / 2.0;
-            let baseline =
-                r.origin.y + (r.size.height - texts.line_height(px)) / 2.0 + texts.ascent(px);
+            let baseline = r.origin.y
+                + (r.size.height - texts.line_height_in(self.font_family, px)) / 2.0
+                + texts.ascent_in(self.font_family, px);
             if let Some(kind) = seg.icon {
                 let icon_y = r.origin.y + (r.size.height - self.icon_size) / 2.0;
                 push_icon_mask(
@@ -352,7 +364,14 @@ impl Widget for SegmentedControl {
                 );
                 x += self.icon_size + self.icon_gap;
             }
-            texts.push_text(&seg.label, x, baseline, self.font_size, color);
+            texts.push_text_in(
+                self.font_family,
+                &seg.label,
+                x,
+                baseline,
+                self.font_size,
+                color,
+            );
         }
         // 焦点环（Button 同款内缩虚线）。
         if self.focused {
@@ -682,5 +701,30 @@ mod tests {
             .disabled_segment(0)
             .disabled_segment(1);
         assert!(!sc.focusable(), "全段禁用不得进焦点链");
+    }
+
+    /// 族旋钮（SPEC-ui-type-hierarchy）：段标签 measure 与 paint 同族；默认 Mono 不变。
+    /// 字面身份借同批 UV 参考对照断言（图集键 = 族/字/号）。
+    #[test]
+    fn segmented_font_family_routes_label() {
+        let mut sc = SegmentedControl::new()
+            .segment("W")
+            .font_family(FontFamily::Reading);
+        let px = LightTheme.font_size_body();
+        let mut texts = TextBatch::new();
+        let size = sc.layout(Constraints::loose(Size::new(300.0, 40.0)), &mut texts);
+        let mut rects = RectBatch::new();
+        sc.paint(
+            Rect::from_xywh(0.0, 0.0, size.width, size.height),
+            &mut rects,
+            &mut texts,
+        );
+        texts.push_text_in(FontFamily::Reading, "W", 0.0, -50.0, px, Color::BLACK);
+        texts.push_text_in(FontFamily::Mono, "W", 0.0, -50.0, px, Color::BLACK);
+        let uvs = texts.instance_uv_rects();
+        let n = uvs.len();
+        let painted = &uvs[..n - 2];
+        assert!(painted.contains(&uvs[n - 2]), "段标签字面应来自 Reading 脸");
+        assert!(!painted.contains(&uvs[n - 1]), "不得是 Mono 脸");
     }
 }

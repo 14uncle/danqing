@@ -13,6 +13,7 @@ use std::cell::Cell;
 use crate::app::AnimationCtx;
 use crate::event::{Event, ImeEvent, Key, MouseButton, NamedKey};
 use crate::render::{RectBatch, TextBatch};
+use crate::text::FontFamily;
 use crate::widget::form::text_editor::TextEditor;
 use crate::widget::{EventResult, MsgQueue, Widget};
 use crate::{Color, Constraints, Edges, LightTheme, Rect, Size, Theme};
@@ -103,6 +104,11 @@ pub struct TextInput {
     focused: bool,
     /// 字体大小。
     font_size: u16,
+    /// 文本字族（SPEC-ui-type-hierarchy）：内容/掩码/preedit 的 measure 与 paint
+    /// 同族；默认 Mono。
+    font_family: FontFamily,
+    /// 占位符等辅助文字字族（字重分层低档）；默认 Mono。
+    aux_font_family: FontFamily,
     /// 文本颜色。
     color: Color,
     /// 背景色。
@@ -169,6 +175,8 @@ impl TextInput {
             masked_binding: None,
             focused: false,
             font_size: theme.font_size_body(),
+            font_family: FontFamily::Mono,
+            aux_font_family: FontFamily::Mono,
             color: colors.text,
             background: colors.background,
             selection_color: colors.selection,
@@ -265,6 +273,19 @@ impl TextInput {
     /// 设置字号。
     pub fn font_size(mut self, size: u16) -> Self {
         self.font_size = size;
+        self
+    }
+
+    /// 设置文本字族（SPEC-ui-type-hierarchy）：measure 与 paint 同族。
+    /// 默认 [`FontFamily::Mono`]（行为不变）。
+    pub fn font_family(mut self, family: FontFamily) -> Self {
+        self.font_family = family;
+        self
+    }
+
+    /// 设置占位符等辅助文字字族（字重分层低档）；默认 [`FontFamily::Mono`]。
+    pub fn aux_font_family(mut self, family: FontFamily) -> Self {
+        self.aux_font_family = family;
         self
     }
 
@@ -561,8 +582,8 @@ impl Widget for TextInput {
         // 显示文本 (掩码态为 ● 串): 测量与字符偏移一律按显示走,
         // 光标/选区/点击定位才与画出来的字形自洽。
         let display = display_of(self.editor.text(), self.masked);
-        let content_width = texts.measure(&display, self.font_size);
-        let line_height = texts.line_height(f32::from(self.font_size));
+        let content_width = texts.measure_in(self.font_family, &display, self.font_size);
+        let line_height = texts.line_height_in(self.font_family, f32::from(self.font_size));
         let height = self.control_height;
         let vertical_pad = ((height - line_height) / 2.0).max(0.0);
         let width = self
@@ -578,7 +599,7 @@ impl Widget for TextInput {
         self.char_offsets.clear();
         let mut x = 0.0f32;
         for ch in display.chars() {
-            x += texts.measure(&ch.to_string(), self.font_size);
+            x += texts.measure_in(self.font_family, &ch.to_string(), self.font_size);
             self.char_offsets.push(x);
         }
         size
@@ -606,7 +627,9 @@ impl Widget for TextInput {
 
         // 文本起点
         let text_x = area.origin.x + self.padding.left;
-        let baseline = area.origin.y + self.vertical_pad + texts.ascent(f32::from(self.font_size));
+        let baseline = area.origin.y
+            + self.vertical_pad
+            + texts.ascent_in(self.font_family, f32::from(self.font_size));
 
         // 内容裁剪 (2026-09-20 danqing-log 人工验收): 单行输入没有横滚机制,
         // 长文本 (粘贴 262 字符的 license key) 会越出框体盖到界面上 ——
@@ -639,7 +662,8 @@ impl Widget for TextInput {
         }
 
         // 基础文本 (掩码态为 ● 串 —— 显示层替换, 内部值不变)
-        texts.push_text(
+        texts.push_text_in(
+            self.font_family,
             &display_of(self.editor.text(), self.masked),
             text_x,
             baseline,
@@ -650,7 +674,8 @@ impl Widget for TextInput {
         // 占位文字: 空态 + 无 IME 合成时显示, 可经 offset 微调垂直位置
         if self.editor.text().is_empty() && self.preedit.is_none() {
             if let Some(placeholder) = &self.placeholder {
-                texts.push_text(
+                texts.push_text_in(
+                    self.aux_font_family,
                     placeholder,
                     text_x,
                     baseline + self.placeholder_offset,
@@ -664,9 +689,17 @@ impl Widget for TextInput {
         if let Some(preedit) = &self.preedit {
             let pre_display = display_of(preedit, self.masked);
             let pre_x = text_x + self.measure_to(texts, self.editor.cursor());
-            texts.push_text(&pre_display, pre_x, baseline, self.font_size, self.color);
-            let pre_width = texts.measure(&pre_display, self.font_size);
-            let underline_y = baseline + texts.line_height(f32::from(self.font_size)) * 0.15;
+            texts.push_text_in(
+                self.font_family,
+                &pre_display,
+                pre_x,
+                baseline,
+                self.font_size,
+                self.color,
+            );
+            let pre_width = texts.measure_in(self.font_family, &pre_display, self.font_size);
+            let underline_y =
+                baseline + texts.line_height_in(self.font_family, f32::from(self.font_size)) * 0.15;
             rects.push_rect(
                 Rect::from_xywh(pre_x, underline_y, pre_width, 1.0),
                 self.color,
@@ -679,10 +712,14 @@ impl Widget for TextInput {
         // 围炉实录「录入中文过程光标始终跑到前面」）。
         if self.focused && self.caret_visible {
             let preedit_w = self.preedit.as_ref().map_or(0.0, |preedit| {
-                texts.measure(&display_of(preedit, self.masked), self.font_size)
+                texts.measure_in(
+                    self.font_family,
+                    &display_of(preedit, self.masked),
+                    self.font_size,
+                )
             });
             let caret_x = text_x + self.measure_to(texts, self.editor.cursor()) + preedit_w;
-            let caret_height = texts.line_height(f32::from(self.font_size));
+            let caret_height = texts.line_height_in(self.font_family, f32::from(self.font_size));
             let caret_y = area.origin.y + self.vertical_pad;
             rects.push_rect(
                 Rect::from_xywh(caret_x, caret_y, 2.0, caret_height),
@@ -1882,5 +1919,64 @@ mod tests {
             &mut msgs,
         );
         assert_eq!(input.value(), "你", "上屏进原文");
+    }
+
+    /// 族旋钮（SPEC-ui-type-hierarchy）：内容与占位分族；默认 Mono 不变。
+    /// 字面身份借同批 UV 参考对照断言（图集键 = 族/字/号）。
+    #[test]
+    fn text_input_font_family_routes_content_and_placeholder() {
+        let px = LightTheme.font_size_body();
+        // 空内容 → 占位字面应走 aux 族（轻脸）。
+        let mut input = TextInput::new()
+            .font_family(FontFamily::Reading)
+            .aux_font_family(FontFamily::ReadingRegular)
+            .placeholder("占", Color::BLACK);
+        let mut texts = TextBatch::new();
+        let size = input.layout(Constraints::loose(Size::new(300.0, 40.0)), &mut texts);
+        let mut rects = RectBatch::new();
+        input.paint(
+            Rect::from_xywh(0.0, 0.0, size.width, size.height),
+            &mut rects,
+            &mut texts,
+        );
+        texts.push_text_in(
+            FontFamily::ReadingRegular,
+            "占",
+            0.0,
+            -50.0,
+            px,
+            Color::BLACK,
+        );
+        texts.push_text_in(FontFamily::Reading, "占", 0.0, -50.0, px, Color::BLACK);
+        texts.push_text_in(FontFamily::Mono, "占", 0.0, -50.0, px, Color::BLACK);
+        let uvs = texts.instance_uv_rects();
+        let n = uvs.len();
+        let painted = &uvs[..n - 3];
+        assert!(
+            painted.contains(&uvs[n - 3]),
+            "占位字面应来自 aux 族（轻脸）"
+        );
+        assert!(
+            !painted.contains(&uvs[n - 2]) && !painted.contains(&uvs[n - 1]),
+            "占位不得走内容族或默认 Mono"
+        );
+
+        // 有内容 → 内容字面应走 font_family（Reading）。
+        let mut input = TextInput::new().font_family(FontFamily::Reading).text("占");
+        let mut texts = TextBatch::new();
+        let size = input.layout(Constraints::loose(Size::new(300.0, 40.0)), &mut texts);
+        let mut rects = RectBatch::new();
+        input.paint(
+            Rect::from_xywh(0.0, 0.0, size.width, size.height),
+            &mut rects,
+            &mut texts,
+        );
+        texts.push_text_in(FontFamily::Reading, "占", 0.0, -50.0, px, Color::BLACK);
+        texts.push_text_in(FontFamily::Mono, "占", 0.0, -50.0, px, Color::BLACK);
+        let uvs = texts.instance_uv_rects();
+        let n = uvs.len();
+        let painted = &uvs[..n - 2];
+        assert!(painted.contains(&uvs[n - 2]), "内容字面应来自 Reading 脸");
+        assert!(!painted.contains(&uvs[n - 1]), "不得是 Mono 脸");
     }
 }

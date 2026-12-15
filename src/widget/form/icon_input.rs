@@ -12,6 +12,7 @@ use std::cell::Cell;
 
 use crate::event::{Event, MouseButton};
 use crate::render::{RectBatch, TextBatch};
+use crate::text::FontFamily;
 use crate::widget::base::push_icon_mask_centered;
 use crate::widget::form::TextInput;
 use crate::widget::{EventResult, IconKind, MsgQueue, Widget};
@@ -198,6 +199,18 @@ impl IconInput {
     /// 设置字号。
     pub fn font_size(mut self, size: u16) -> Self {
         self.input = self.input.font_size(size);
+        self
+    }
+
+    /// 设置文本字族（SPEC-ui-type-hierarchy）：透传内层 [`TextInput`]。
+    pub fn font_family(mut self, family: FontFamily) -> Self {
+        self.input = self.input.font_family(family);
+        self
+    }
+
+    /// 设置占位符等辅助文字字族：透传内层 [`TextInput`]。
+    pub fn aux_font_family(mut self, family: FontFamily) -> Self {
+        self.input = self.input.aux_font_family(family);
         self
     }
 
