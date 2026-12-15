@@ -9,7 +9,7 @@
 //!
 //! 输出：
 //! - `assets/icons/iconpark/masks/<id>.a8`（64×64，行主序 alpha）
-//! - `target/tmp/iconpark-preview.png`（60 图标预览，浅底黑图标）
+//! - `target/tmp/iconpark-preview.png`（全量图标预览，浅底黑图标）
 
 use std::path::PathBuf;
 

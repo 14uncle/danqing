@@ -9,7 +9,7 @@ use super::IconKind;
 /// 掩码源边长（64×64 A8）。
 pub(crate) const MASK_SIZE: u32 = 64;
 
-static MASKS: [&[u8]; 60] = [
+static MASKS: [&[u8]; 68] = [
     include_bytes!("../../../../assets/icons/iconpark/masks/copy.a8"),
     include_bytes!("../../../../assets/icons/iconpark/masks/refresh.a8"),
     include_bytes!("../../../../assets/icons/iconpark/masks/more.a8"),
@@ -70,6 +70,14 @@ static MASKS: [&[u8]; 60] = [
     include_bytes!("../../../../assets/icons/iconpark/masks/data-display.a8"),
     include_bytes!("../../../../assets/icons/iconpark/masks/topic.a8"),
     include_bytes!("../../../../assets/icons/iconpark/masks/tips.a8"),
+    include_bytes!("../../../../assets/icons/iconpark/masks/minus.a8"),
+    include_bytes!("../../../../assets/icons/iconpark/masks/square.a8"),
+    include_bytes!("../../../../assets/icons/iconpark/masks/copy.a8"),
+    include_bytes!("../../../../assets/icons/iconpark/masks/preview-open.a8"),
+    include_bytes!("../../../../assets/icons/iconpark/masks/preview-close.a8"),
+    include_bytes!("../../../../assets/icons/iconpark/masks/keyboard.a8"),
+    include_bytes!("../../../../assets/icons/iconpark/masks/merge.a8"),
+    include_bytes!("../../../../assets/icons/iconpark/masks/column.a8"),
 ];
 
 /// 按 `IconKind` 取 64×64 A8 掩码。

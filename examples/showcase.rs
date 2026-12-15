@@ -1195,14 +1195,14 @@ fn icon_label(t: &LightTheme, kind: IconKind, label: &str) -> Row {
         .child(Text::new(label).font_size(t.font_size_body()))
 }
 
-/// 图标集：全部 60 种按 12 / 16 / 24px 铺开，并附 icon+文字样例。
+/// 图标集：全部 68 种按 12 / 16 / 24px 铺开，并附 icon+文字样例。
 fn icon_gallery_card(t: &LightTheme) -> impl Widget + 'static {
     Column::new()
         .gap(t.spacing_md())
         .child(icon_row(t, &IconKind::ALL, 12.0, t.spacing_sm()))
         .child(icon_row(t, &IconKind::ALL, 16.0, t.spacing_sm()))
-        .child(icon_row(t, &IconKind::ALL[..30], 24.0, t.spacing_sm()))
-        .child(icon_row(t, &IconKind::ALL[30..], 24.0, t.spacing_sm()))
+        .child(icon_row(t, &IconKind::ALL[..34], 24.0, t.spacing_sm()))
+        .child(icon_row(t, &IconKind::ALL[34..], 24.0, t.spacing_sm()))
         .child(
             Row::new()
                 .gap(t.spacing_lg())

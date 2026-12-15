@@ -143,13 +143,29 @@ pub enum IconKind {
     Topic,
     /// 提示。
     Tips,
+    /// 最小化（窗口控制横线）。
+    Minimize,
+    /// 最大化（窗口控制方框）。
+    Maximize,
+    /// 还原（窗口控制两枚叠放方框；与 [`IconKind::Copy`] 共用 IconPark copy 掩码）。
+    Restore,
+    /// 睁眼（明文可见）。
+    Eye,
+    /// 闭眼 / 隐藏（密文隐藏）。
+    EyeClose,
+    /// 键盘。
+    Keyboard,
+    /// 合并。
+    Merge,
+    /// 列（分栏方框）。
+    Columns,
 }
 
 impl IconKind {
     /// 全部图标种类（测试、图标选择器、showcase 共用）。
     ///
     /// 顺序必须与枚举声明、`manifest.txt`、`icon_assets::MASKS` 完全一致。
-    pub const ALL: [IconKind; 60] = [
+    pub const ALL: [IconKind; 68] = [
         IconKind::Copy,
         IconKind::Retry,
         IconKind::More,
@@ -210,6 +226,14 @@ impl IconKind {
         IconKind::Database,
         IconKind::Topic,
         IconKind::Tips,
+        IconKind::Minimize,
+        IconKind::Maximize,
+        IconKind::Restore,
+        IconKind::Eye,
+        IconKind::EyeClose,
+        IconKind::Keyboard,
+        IconKind::Merge,
+        IconKind::Columns,
     ];
 
     /// 稳定编号（= `ALL` 下标 = 掩码数组下标）。
@@ -457,8 +481,8 @@ mod tests {
     }
 
     #[test]
-    fn all_kinds_count_is_60() {
-        assert_eq!(IconKind::ALL.len(), 60, "图标集应为 60 种");
+    fn all_kinds_count_is_68() {
+        assert_eq!(IconKind::ALL.len(), 68, "图标集应为 68 种");
     }
 
     #[test]
@@ -488,6 +512,43 @@ mod tests {
             let mask = kind.mask();
             assert_eq!(mask.len(), expected, "{kind:?} 掩码长度应为 64×64");
             assert!(mask.iter().any(|&alpha| alpha > 0), "{kind:?} 掩码全透明");
+        }
+    }
+
+    #[test]
+    fn restore_shares_copy_mask() {
+        assert_eq!(
+            IconKind::Restore.mask(),
+            IconKind::Copy.mask(),
+            "还原复用 IconPark copy 掩码（两枚叠放圆角方框）"
+        );
+    }
+
+    #[test]
+    fn newly_added_kinds_map_to_expected_icons() {
+        // 逐一锁住 8 枚新增变体的稳定 id 与掩码可用性（顺序 = 60..67）
+        for (offset, kind) in [
+            IconKind::Minimize,
+            IconKind::Maximize,
+            IconKind::Restore,
+            IconKind::Eye,
+            IconKind::EyeClose,
+            IconKind::Keyboard,
+            IconKind::Merge,
+            IconKind::Columns,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                kind.id() as usize,
+                60 + offset,
+                "{kind:?} id 应为 60+{offset}"
+            );
+            assert!(
+                kind.mask().iter().any(|&alpha| alpha > 0),
+                "{kind:?} 掩码不得全透明"
+            );
         }
     }
 }

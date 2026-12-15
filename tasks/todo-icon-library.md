@@ -30,15 +30,15 @@ Source spec: `docs/specs/SPEC-icon-library-2026-12-15.md` · Plan: `tasks/plan-i
 **Description：** 拉取 IconPark `8dc132d` 源到 `_iconpark_tmp/`（不入仓）；`manifest.txt` 末尾追加 8 行（Minimize=minus / Maximize=square / Restore=copy / Eye=preview-open / EyeClose=preview-close / Keyboard=keyboard / Merge=merge / Columns=column）；跑 `tools/gen_iconpark_svg.py` → 新增 7 个 SVG；`cargo run --example gen_icon_masks` → 新增 7 个 64×64 A8 掩码；`python tools/gen_icon_assets.py` 重生成 `icon_assets.rs`；`IconKind` 在 `Tips` 后追加 8 变体 + 中文文档注释，`ALL` 扩到 68；更新计数测试（`icon.rs` 60→68、`tests/iconpark_assets.rs` 60→68、测试名去 `sixty`）；`examples/showcase.rs` 24px 切分改 `[..34]` / `[34..]`；`examples/gen_icon_masks.rs` 注释去「60」硬写。
 
 **Acceptance：**
-- [ ] `assets/icons/iconpark/svg/` 新增 `minus` `square` `preview-open` `preview-close` `keyboard` `merge` `column` 7 个 SVG；`copy.svg` 重生成零 diff
-- [ ] `assets/icons/iconpark/masks/` 新增对应 7 个 `.a8`（各 4096B、alpha 非全零）；既有 60 枚掩码零 diff（`git status` 可证）
-- [ ] `manifest.txt` 68 条，末尾 8 行与 spec §1 一致、顺序同 `IconKind::ALL`
-- [ ] `IconKind::ALL.len() == 68`；既有 60 项名 / 序 / id 不变；`Restore` 与 `Copy` 掩码字节一致
-- [ ] `icon_assets.rs` 68 项（`Restore` / `Copy` 同引 `copy.a8`）
-- [ ] `cargo test --lib --tests` 全绿；`tests/iconpark_assets.rs` 68 断言 + 资产完整性通过
-- [ ] 预览图 `target/tmp/iconpark-preview.png` 人工看：7 个新掩码语义可辨
+- [x] `assets/icons/iconpark/svg/` 新增 `minus` `square` `preview-open` `preview-close` `keyboard` `merge` `column` 7 个 SVG；`copy.svg` 重生成零 diff
+- [x] `assets/icons/iconpark/masks/` 新增对应 7 个 `.a8`（各 4096B、alpha 非全零）；既有 60 枚掩码零 diff（`git status` 可证；共 67 个唯一掩码，`copy` 共用）
+- [x] `manifest.txt` 68 条，末尾 8 行与 spec §1 一致、顺序同 `IconKind::ALL`
+- [x] `IconKind::ALL.len() == 68`；既有 60 项名 / 序 / id 不变；`Restore` 与 `Copy` 掩码字节一致
+- [x] `icon_assets.rs` 68 项（`Restore` / `Copy` 同引 `copy.a8`）
+- [x] `cargo test --lib --tests` 全绿（lib 1026 passed / 1 ignored；集成 62 passed）；`tests/iconpark_assets.rs` 68 断言 + 资产完整性通过
+- [x] 预览图 `target/tmp/iconpark-preview.png` 人工看：7 个新掩码语义可辨（minus / square / copy / preview-open / preview-close / keyboard / merge / column 均可见）
 
-**状态：** 未开始
+**状态：** ✅ 完成（2026-12-15；IconPark `8dc132da4c85671ba6a5962c87aa2bdafbf158e9` 源拉取至 `_iconpark_tmp/`，生成 68 SVG / 67 唯一掩码，既有资产零 diff）
 **Verification：** `python tools/gen_iconpark_svg.py _iconpark_tmp/iconpark-8dc132d` → `cargo run --example gen_icon_masks` → `python tools/gen_icon_assets.py` → `cargo test --lib --tests`；`git status --short assets/icons/iconpark`
 **Dependencies：** T0
 **Files：** `assets/icons/iconpark/manifest.txt`、`assets/icons/iconpark/svg/*.svg`、`assets/icons/iconpark/masks/*.a8`、`src/widget/base/icon.rs`、`src/widget/base/icon/icon_assets.rs`、`tests/iconpark_assets.rs`、`examples/showcase.rs`、`examples/gen_icon_masks.rs`
@@ -48,10 +48,10 @@ Source spec: `docs/specs/SPEC-icon-library-2026-12-15.md` · Plan: `tasks/plan-i
 
 ## Checkpoint A（图标库扩充完成）
 
-- [ ] 68 枚枚举 / manifest / ALL / icon_assets 四处顺序一致
-- [ ] 新增资产齐 + 既有资产零 diff
-- [ ] 三件套绿
-- [ ] 预览图人工确认 7 枚新图标语义
+- [x] 68 枚枚举 / manifest / ALL / icon_assets 四处顺序一致
+- [x] 新增资产齐 + 既有资产零 diff
+- [x] 三件套绿
+- [x] 预览图人工确认 7 枚新图标语义
 
 ---
 

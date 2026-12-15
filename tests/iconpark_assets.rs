@@ -24,8 +24,8 @@ fn manifest_entries() -> Vec<(String, String)> {
 }
 
 #[test]
-fn manifest_has_sixty_entries() {
-    assert_eq!(manifest_entries().len(), 60, "图标清单应为 60 项");
+fn manifest_has_sixty_eight_entries() {
+    assert_eq!(manifest_entries().len(), 68, "图标清单应为 68 项");
 }
 
 #[test]
