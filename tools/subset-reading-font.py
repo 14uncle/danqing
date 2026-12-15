@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 # @author 十四叔
 # @date 2026/12/14
-"""从 Sarasa Gothic SC (静态 TTF) 导出两张正文子集：
+"""从 Sarasa Gothic SC (静态 TTF) 导出三张正文子集：
+- assets/fonts/ofl-reading-regular.ttf = Regular (400) 次要信息轻脸
+  （UI 字重分层第三档，SPEC-ui-type-hierarchy-2026-12-15）
 - assets/fonts/ofl-reading.ttf       = SemiBold (600) 正文字重（与默认 UI 等宽脸
   Sarasa Mono SC SemiBold 字重齐平，SPEC-reading-weight-2026-12-15）
 - assets/fonts/ofl-reading-bold.ttf  = Bold (700) 正文粗体，替换 Markdown 的
   faux-bold 错位双绘（SPEC-reading-bold-2026-12-15）
 
-与 subset-mono-font.py 同一工艺；两张脸同字符集、同参数、同 3MB 上限。
+与 subset-mono-font.py 同一工艺；三张脸同字符集、同参数、同 3MB 上限。
 
 用法:
     python tools/subset-reading-font.py [源字体目录]
@@ -32,8 +34,9 @@ DEFAULT_SOURCE_DIR = REPO_ROOT.parent / "_font_tmp" / "sarasa-gothic-sc-1.0.44"
 CHARSET_FILE = REPO_ROOT / "tools" / "gb2312-charset.txt"
 OUTPUT_DIR = REPO_ROOT / "assets" / "fonts"
 SIZE_LIMIT = 3 * 1024 * 1024  # 3 MB, 与 tests/assets.rs 断言一致
-# (源字体文件名, 输出文件名, 用途) —— 两张正文脸一起重出。
+# (源字体文件名, 输出文件名, 用途) —— 三张正文脸一起重出。
 FACES = [
+    ("SarasaGothicSC-Regular.ttf", "ofl-reading-regular.ttf", "正文 Regular (400)"),
     ("SarasaGothicSC-SemiBold.ttf", "ofl-reading.ttf", "正文 SemiBold (600)"),
     ("SarasaGothicSC-Bold.ttf", "ofl-reading-bold.ttf", "正文粗体 Bold (700)"),
 ]

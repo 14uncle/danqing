@@ -77,7 +77,8 @@ fn ofl_reading_font_exists_and_within_size_budget() {
     );
 }
 
-/// 读字体文件 OS/2 表的 `usWeightClass`（字重档，600 = SemiBold，700 = Bold）。
+/// 读字体文件 OS/2 表的 `usWeightClass`（字重档，400 = Regular，600 = SemiBold，
+/// 700 = Bold）。
 ///
 /// 读 SFNT 表目录找 OS/2 表再读 weight：SFNT 头 0..4 版本、4..6 numTables，
 /// 表记录自 12 起每条 16 字节（tag 4 + checksum 4 + offset 4 + length 4）；
@@ -133,6 +134,32 @@ fn ofl_reading_bold_font_weight_is_bold() {
     assert_eq!(
         weight, 700,
         "正文粗体脸应为 Bold (usWeightClass 700)，实际 {weight}"
+    );
+}
+
+/// 资产就位（SPEC-ui-type-hierarchy-2026-12-15）：次要信息轻脸存在且 ≤3MB。
+#[test]
+fn ofl_reading_regular_font_exists_and_within_size_budget() {
+    let path = assets_dir().join("fonts").join("ofl-reading-regular.ttf");
+    assert!(path.exists(), "内嵌正文轻脸应存在: {}", path.display());
+    let meta = std::fs::metadata(&path).unwrap();
+    assert!(meta.len() > 0, "内嵌正文轻脸不应为空");
+    assert!(
+        meta.len() <= 3 * 1024 * 1024,
+        "内嵌正文轻脸应控制在 3 MB 以内, 实际 {} 字节",
+        meta.len()
+    );
+}
+
+/// 字重锁（SPEC-ui-type-hierarchy-2026-12-15）：轻脸须为 Regular
+/// （OS/2 usWeightClass = 400），UI 三层字重的最低档。
+#[test]
+fn ofl_reading_regular_font_weight_is_regular() {
+    let path = assets_dir().join("fonts").join("ofl-reading-regular.ttf");
+    let weight = os2_weight_class(&path);
+    assert_eq!(
+        weight, 400,
+        "正文轻脸应为 Regular (usWeightClass 400)，实际 {weight}"
     );
 }
 
