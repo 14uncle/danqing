@@ -154,6 +154,10 @@ impl Markdown {
 
     /// 设置正文字族（`SPEC-reading-font`）：prose 按所选族排版，
     /// 代码块/行内代码恒 [`FontFamily::Mono`]。默认 [`FontFamily::Mono`]（行为不变）。
+    ///
+    /// 文档字族只应是 [`FontFamily::Mono`] / [`FontFamily::Reading`]；
+    /// [`FontFamily::ReadingBold`] 是粗体路由的内部态，误传入时按
+    /// [`FontFamily::Reading`] 归一（见 [`family_of`]）。
     pub fn font_family(mut self, family: FontFamily) -> Self {
         self.font_family = family;
         self.cached = None;
@@ -439,7 +443,14 @@ impl Markdown {
 /// （行内码/代码 token）恒 Mono；Reading 文档的粗体样式（标题/`**strong**`）
 /// 走真 Bold 脸 [`FontFamily::ReadingBold`]；其余 prose 用文档所选族。
 /// measure / paint / 行模型三方共用，防止几何与绘制各走一族（选区漂移病灶）。
+///
+/// 文档字族只应是 Mono / Reading；[`FontFamily::ReadingBold`] 是粗体路由的
+/// 内部态，误作文档字族传入时按 Reading 归一，防止整篇 prose 变粗（review Nit）。
 fn family_of(doc_family: FontFamily, style: TextStyle) -> FontFamily {
+    let doc_family = match doc_family {
+        FontFamily::ReadingBold => FontFamily::Reading,
+        other => other,
+    };
     if style.mono {
         FontFamily::Mono
     } else if doc_family == FontFamily::Reading && style.bold {
@@ -1890,6 +1901,28 @@ mod tests {
             4,
             "Mono 文档粗体保持 faux-bold 双绘"
         );
+    }
+
+    /// 文档字族误传 ReadingBold 时按 Reading 归一（review Nit）：
+    /// 非粗体 prose 不变粗，粗体 span 仍走 ReadingBold。
+    #[test]
+    fn reading_bold_as_doc_family_normalizes_to_reading() {
+        let mut md = Markdown::new("W **W**").font_family(FontFamily::ReadingBold);
+        let mut texts = TextBatch::new();
+        md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut texts);
+        let px = md.base_px;
+        let w_read = texts.measure_in(FontFamily::Reading, "W", px);
+        let w_bold = texts.measure_in(FontFamily::ReadingBold, "W", px);
+        assert!(
+            (w_read - w_bold).abs() > 0.01,
+            "前提: 两脸 W 前进宽应不同: {w_read} vs {w_bold}"
+        );
+        let row = &md.rows[0];
+        assert_eq!(
+            row.widths[0], w_read,
+            "非粗体 prose 应按 Reading 度量（不得整篇变粗）"
+        );
+        assert_eq!(row.widths[2], w_bold, "粗体 span 仍走 ReadingBold");
     }
 
     /// Reading 文档标题（样式带 bold）同样走真 Bold 脸：度量 + 单绘。
