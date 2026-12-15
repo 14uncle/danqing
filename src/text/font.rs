@@ -12,9 +12,14 @@
 /// 内嵌等效字节(Sarasa Mono SC / 思源等宽 GB2312 子集, OFL, 位于 `assets/fonts/ofl-mono.ttf`)。
 const EMBEDDED_MONO_BYTES: &[u8] = include_bytes!("../../assets/fonts/ofl-mono.ttf");
 
-/// 内嵌正文比例字节(Sarasa Gothic SC Regular GB2312 子集, OFL, 位于
+/// 内嵌正文比例字节(Sarasa Gothic SC SemiBold GB2312 子集, OFL, 位于
 /// `assets/fonts/ofl-reading.ttf`)。
 const EMBEDDED_READING_BYTES: &[u8] = include_bytes!("../../assets/fonts/ofl-reading.ttf");
+
+/// 内嵌正文粗体字节(Sarasa Gothic SC Bold GB2312 子集, OFL, 位于
+/// `assets/fonts/ofl-reading-bold.ttf`)。
+const EMBEDDED_READING_BOLD_BYTES: &[u8] =
+    include_bytes!("../../assets/fonts/ofl-reading-bold.ttf");
 
 /// 中文系统字体候选(按优先级,覆盖 Windows/macOS/Linux)。
 const SYSTEM_CJK_CANDIDATES: &[&str] = &[
@@ -36,28 +41,32 @@ pub enum FontError {
     Parse(String),
 }
 
-/// 字体字族: 等宽(代码/日志)与比例(正文阅读)两张内嵌脸分流。
+/// 字体字族: 等宽(代码/日志)与比例(正文阅读及其真粗体)内嵌脸分流。
 ///
 /// 默认恒 [`FontFamily::Mono`] —— 日志产品行为零变化; 正文阅读面
-/// 显式选 [`FontFamily::Reading`] (SPEC-reading-font-2026-12-14)。
+/// 显式选 [`FontFamily::Reading`] (SPEC-reading-font-2026-12-14);
+/// 正文粗体/标题走 [`FontFamily::ReadingBold`] (SPEC-reading-bold-2026-12-15)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FontFamily {
-    /// 等宽(Sarasa Mono SC 子集): 代码块/日志对齐与可辨。
+    /// 等宽(Sarasa Mono SC SemiBold 子集): 代码块/日志对齐与可辨。
     Mono,
-    /// 比例(Sarasa Gothic SC Regular 子集): 长文阅读。
+    /// 比例(Sarasa Gothic SC SemiBold 子集): 长文阅读正文。
     Reading,
+    /// 比例粗体(Sarasa Gothic SC Bold 子集): Markdown 标题/加粗的真 Bold 脸,
+    /// 替换 faux-bold 错位双绘(SPEC-reading-bold-2026-12-15)。
+    ReadingBold,
 }
 
 impl FontFamily {
     /// 正文阅读行高倍率下限(1.6×字号; CSS line-height 口径)。
     pub const READING_LINE_HEIGHT_MUL: f32 = 1.6;
 
-    /// 行高倍率下限: [`FontFamily::Reading`] 需要松行距提升长文可读性;
-    /// [`FontFamily::Mono`] 无下限, 取字体自然行高。
+    /// 行高倍率下限: [`FontFamily::Reading`] / [`FontFamily::ReadingBold`] 需要
+    /// 松行距提升长文可读性; [`FontFamily::Mono`] 无下限, 取字体自然行高。
     pub fn line_height_min_mul(self) -> Option<f32> {
         match self {
             FontFamily::Mono => None,
-            FontFamily::Reading => Some(Self::READING_LINE_HEIGHT_MUL),
+            FontFamily::Reading | FontFamily::ReadingBold => Some(Self::READING_LINE_HEIGHT_MUL),
         }
     }
 }
@@ -95,15 +104,30 @@ impl Font {
     fn try_embedded_reading() -> Result<Self, FontError> {
         Self::from_bytes(
             EMBEDDED_READING_BYTES,
-            "embedded Sarasa Gothic SC subset (OFL)",
+            "embedded Sarasa Gothic SC SemiBold subset (OFL)",
         )
     }
 
-    /// 加载内嵌中文正文字体(Sarasa Gothic SC Regular GB2312 子集, OFL)。
+    /// 加载内嵌中文正文字体(Sarasa Gothic SC SemiBold GB2312 子集, OFL)。
     ///
     /// 比例字形面,长文阅读用;代码/日志仍用 [`Self::embedded_mono`]。
     pub fn embedded_reading() -> Self {
         Self::try_embedded_reading().expect("内嵌正文字体必须可解析")
+    }
+
+    /// 解析内嵌正文粗体字节 (私有, 供 `embedded_reading_bold` 与回退路径共享)。
+    fn try_embedded_reading_bold() -> Result<Self, FontError> {
+        Self::from_bytes(
+            EMBEDDED_READING_BOLD_BYTES,
+            "embedded Sarasa Gothic SC Bold subset (OFL)",
+        )
+    }
+
+    /// 加载内嵌中文正文粗体(Sarasa Gothic SC Bold GB2312 子集, OFL)。
+    ///
+    /// 比例粗体字形面,正文标题/加粗用;替换 faux-bold 错位双绘。
+    pub fn embedded_reading_bold() -> Self {
+        Self::try_embedded_reading_bold().expect("内嵌正文粗体必须可解析")
     }
 
     /// 尝试从系统加载中文字体;成功返回 Some。
@@ -177,25 +201,28 @@ impl Font {
     }
 }
 
-/// 双字族字体集: 等宽脸 + 正文比例脸。
+/// 多字族字体集: 等宽脸 + 正文比例脸 + 正文粗体脸。
 ///
-/// 等宽脸沿用 [`Font::load`] 策略(内嵌优先,系统兜底);正文脸**懒加载**
-/// ——首次 `get(FontFamily::Reading)` 才解析(2026-12-15 基线对照: eager
-/// 解析让不读正文的产品白付 +140ms 解析 + ~39MB fontdue 展开)。解析失败
-/// 降级等宽并记 error,不加载系统字体(系统 CJK 展开 ~160MB,见模块文档),
-/// 不 panic。
+/// 等宽脸沿用 [`Font::load`] 策略(内嵌优先,系统兜底);正文脸/正文粗体脸**懒加载**
+/// ——首次 `get(FontFamily::Reading)` / `get(FontFamily::ReadingBold)` 才解析
+/// (2026-12-15 基线对照: eager 解析让不读正文的产品白付 +140ms 解析 + ~39MB
+/// fontdue 展开)。解析失败降级并记 error,不加载系统字体(系统 CJK 展开 ~160MB,
+/// 见模块文档),不 panic:正文脸降级等宽脸,粗体脸降级正文脸。
 pub struct FontSet {
     mono: Font,
     /// `None` = 尚未解析(懒); `Some(None)` = 已尝试但降级(缓存失败,不重试)。
     reading: std::sync::OnceLock<Option<Font>>,
+    /// 正文粗体脸;同为懒加载 + 失败降级缓存。
+    reading_bold: std::sync::OnceLock<Option<Font>>,
 }
 
 impl FontSet {
-    /// 加载等宽脸;正文脸延迟到首次使用再解析。
+    /// 加载等宽脸;正文脸/正文粗体脸延迟到首次使用再解析。
     pub fn load() -> Self {
         Self {
             mono: Font::load(),
             reading: std::sync::OnceLock::new(),
+            reading_bold: std::sync::OnceLock::new(),
         }
     }
 
@@ -210,7 +237,19 @@ impl FontSet {
         }
     }
 
-    /// 取指定字族字体;正文脸首次取用才解析,不可用时回退等宽脸。
+    /// 正文粗体脸解析结果归一: 失败降级 [`None`] 并记 error(测试注入口)。
+    fn resolve_reading_bold(reading: Result<Font, FontError>) -> Option<Font> {
+        match reading {
+            Ok(font) => Some(font),
+            Err(e) => {
+                log::error!("内嵌正文粗体解析失败({e}),正文粗体降级正文 SemiBold 脸");
+                None
+            }
+        }
+    }
+
+    /// 取指定字族字体;正文脸/正文粗体脸首次取用才解析,不可用时按族回退:
+    /// 正文脸 → 等宽脸;正文粗体脸 → 正文脸(再退等宽脸)。
     pub fn get(&self, family: FontFamily) -> &Font {
         match family {
             FontFamily::Mono => &self.mono,
@@ -219,6 +258,11 @@ impl FontSet {
                 .get_or_init(|| Self::resolve_reading(Font::try_embedded_reading()))
                 .as_ref()
                 .unwrap_or(&self.mono),
+            FontFamily::ReadingBold => self
+                .reading_bold
+                .get_or_init(|| Self::resolve_reading_bold(Font::try_embedded_reading_bold()))
+                .as_ref()
+                .unwrap_or_else(|| self.get(FontFamily::Reading)),
         }
     }
 }
@@ -333,6 +377,7 @@ mod tests {
         let set = FontSet {
             mono: Font::embedded_mono(),
             reading: std::sync::OnceLock::from(degraded),
+            reading_bold: std::sync::OnceLock::new(),
         };
         assert_eq!(
             set.get(FontFamily::Reading).source(),
@@ -373,6 +418,90 @@ mod tests {
     fn reading_line_height_min_mul_is_1_6_and_mono_has_no_floor() {
         assert_eq!(FontFamily::READING_LINE_HEIGHT_MUL, 1.6);
         assert_eq!(FontFamily::Reading.line_height_min_mul(), Some(1.6));
+        assert_eq!(FontFamily::ReadingBold.line_height_min_mul(), Some(1.6));
         assert_eq!(FontFamily::Mono.line_height_min_mul(), None);
+    }
+
+    #[test]
+    fn embedded_reading_bold_parses_and_covers_cjk_latin_punctuation() {
+        let font = Font::embedded_reading_bold();
+        for ch in [
+            '你', '好', 'A', 'z', '0', '9', '，', '。', '：', '—', '·', '+',
+        ] {
+            assert_ne!(
+                font.inner.lookup_glyph_index(ch),
+                0,
+                "内嵌正文粗体必须覆盖 '{ch}'"
+            );
+        }
+    }
+
+    /// 真 Bold 脸与 SemiBold 正文脸真的是两张脸（前进宽不同/来源描述不同）。
+    #[test]
+    fn embedded_reading_bold_is_distinct_face_from_reading() {
+        let reading = Font::embedded_reading();
+        let bold = Font::embedded_reading_bold();
+        assert_ne!(
+            reading.source(),
+            bold.source(),
+            "粗体脸与正文脸来源描述应不同"
+        );
+        let rw = reading.inner.metrics('A', 16.0).advance_width;
+        let bw = bold.inner.metrics('A', 16.0).advance_width;
+        assert!(
+            (rw - bw).abs() > 0.01
+                || reading.inner.metrics('假', 16.0).advance_width
+                    != bold.inner.metrics('假', 16.0).advance_width,
+            "真 Bold 与 SemiBold 字形度量应有差异: {rw} vs {bw}"
+        );
+    }
+
+    /// 懒加载（SPEC-reading-bold）：load 不解析粗体脸；get(Reading) 不触发粗体；
+    /// 首次 get(ReadingBold) 才解析并缓存。
+    #[test]
+    fn fontset_reading_bold_parses_lazily_on_first_get() {
+        let set = FontSet::load();
+        assert!(
+            set.reading_bold.get().is_none(),
+            "load 后正文粗体脸必须未解析（懒加载）"
+        );
+        let _ = set.get(FontFamily::Mono);
+        let _ = set.get(FontFamily::Reading);
+        assert!(
+            set.reading_bold.get().is_none(),
+            "get(Mono)/get(Reading) 不得触发正文粗体解析"
+        );
+        let first = set.get(FontFamily::ReadingBold);
+        assert!(
+            matches!(set.reading_bold.get(), Some(Some(_))),
+            "首次 get(ReadingBold) 必须触发解析且成功"
+        );
+        assert_eq!(
+            first.source(),
+            set.get(FontFamily::ReadingBold).source(),
+            "解析结果必须缓存，不重复解析"
+        );
+    }
+
+    /// 降级（SPEC-reading-bold）：粗体脸解析失败 → 降级 Reading（不是 Mono、不 panic）。
+    #[test]
+    fn fontset_reading_bold_failure_degrades_to_reading_without_panic() {
+        let degraded = FontSet::resolve_reading_bold(Err(FontError::Parse("坏字节".into())));
+        assert!(degraded.is_none(), "解析失败必须降级 None");
+        let set = FontSet {
+            mono: Font::embedded_mono(),
+            reading: std::sync::OnceLock::from(Some(Font::embedded_reading())),
+            reading_bold: std::sync::OnceLock::from(degraded),
+        };
+        assert_eq!(
+            set.get(FontFamily::ReadingBold).source(),
+            set.get(FontFamily::Reading).source(),
+            "粗体脸不可用时 get(ReadingBold) 必须回退正文 Reading 脸"
+        );
+        assert_ne!(
+            set.get(FontFamily::ReadingBold).source(),
+            set.get(FontFamily::Mono).source(),
+            "粗体脸不可用时不得回退等宽脸"
+        );
     }
 }
