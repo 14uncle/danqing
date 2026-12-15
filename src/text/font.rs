@@ -255,8 +255,8 @@ impl FontSet {
     }
 
     /// 等宽粗体脸解析结果归一: 失败降级 [`None`] 并记 error(测试注入口)。
-    fn resolve_mono_bold(reading: Result<Font, FontError>) -> Option<Font> {
-        match reading {
+    fn resolve_mono_bold(parsed: Result<Font, FontError>) -> Option<Font> {
+        match parsed {
             Ok(font) => Some(font),
             Err(e) => {
                 log::error!("内嵌等宽粗体解析失败({e}),等宽粗体降级等宽 SemiBold 脸");
