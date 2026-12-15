@@ -1,6 +1,6 @@
 # Spec: LogLens 图标补全与交互反馈（loglens-adoption） — 2026-12-15
 
-Status: **proposed**（待用户批准）
+Status: **implemented**（2026-12-15 五阶段全过：danqing-log 钉 `bb24885f`；build T0–T6 → review（变异验证 7 组全捕获）→ code-simplify；三件套绿：`cargo fmt --check` + `cargo clippy --all-targets -- -D warnings` + `cargo test` 607 passed / 3 ignored）
 所属能力地图：`docs/specs/capability-map-ui-enrich-v2-2026-12-15.md` → module `loglens-adoption`
 前置：`icon-library`（68 枚掩码 + 公开 `Icon`/`IconKind`）、`titlebar-caption`、`clipboard-adoption` 已落地；danqing `origin/dev` 已含 `bb24885`（icon-library + titlebar-caption + restore）。
 仓库：`danqing-log`（`dev`，当前 `Cargo.lock` 钉 danqing `6c46c7e`；工作树含未提交的 theme-segmented 在途改动，见 Open Q2）。
@@ -211,3 +211,28 @@ tasks/plan-loglens-adoption.md / todo-loglens-adoption.md   # 后续 plan/todo�
   - **B**：暂停本模块，等该在途改动收口；
   - **C**：把 theme-segmented 临时 stash 后跑本模块（结束后恢复），但 `settings.rs`/`tests.rs` 两侧改动要手工合并，风险较高。
 - **Q3**：`Cargo.lock` 钉 `bb24885f`（danqing 已 push）是否直接作为 T0 第一步？该项不动代码，仅 `cargo update -p danqing`。
+
+## 交付回填（2026-12-15）
+
+- **问答裁决**：Q1 图标映射按表执行；Q2 用户在开工前已自行提交 theme-segmented 改动（`2574a8e` / `c0970da` / `b6a07e6`），工作树干净后本模块开工；Q3 已执行 `cargo update -p danqing --offline` 钉 `bb24885fb95677c42e4c2c771f4ca33ed318d381`。
+- **提交（danqing-log `dev`）**：`9f5319d`（plan/todo）→ `f32f267`（T0 钉 danqing `bb24885`）→ `076f68a`（T1 `ui_kit` + 底栏四入口）→ `a8cb8bb`（T2 列…/字段…/展开 chevron）→ `0ca40e3`（T3 分析面板）→ `0dc0b1a`（T4 RowList + 直方图）→ `ba0db96`（T5 toast）→ `5b21477`（T6 settings 自绘控件）→ T7 收口提交（simplify + 回填）。
+- **新增/改写测试**：基线 590 → **607 passed / 3 ignored**（+17：T1 底栏 4、T2 列…/展开 2、T3 分析面板 3、T4 RowList/直方图 4、T5 toast 2、T6 settings 2）；既有 press-only 测试按新口径同步（底栏/列…/字段…/展开/直方图清除行/SubmitInput/Link/整树 toast 锁）；旧 ASCII 展开守卫改写为 chevron 掩码锁。
+- **成功判据**：
+  1. ✅ 将就字形清零：底栏 `⚙ 设置` → Settings 图标；分析面板 `← 换个字段` / `↻ 重跑` → ArrowLeft/Retry + 纯文案；表格行首 `+`/`-` → ChevronRight/ChevronDown 掩码（`GLYPH_COLLAPSED`/`GLYPH_EXPANDED`/`EXPAND_FONT_SIZE`/`expand_glyph_x` 已删）。
+  2. ✅ 缺图标入口补全：底栏 Merge / Save / Download↔Stop / Settings；表头 Columns；过滤栏 Filter；分析动作行 ArrowLeft / Retry；toast Close。
+  3. ✅ 反馈补齐：底栏四入口 / 列… / 字段… / 展开标识 / 分析动作行与选择器行 / RowList / 直方图可点行与清除行 / toast / SubmitInput / Link 均具备 hover + pressed + Pointer + press→release（立即手势保持并注明）；框架组件不重复改造；`CursorLeft` 清 pressed。
+  4. ✅ 颜色纪律：`ui_kit::{hover_bg, pressed_bg, pressed_over}` 派生单点，全部走 `Theme` token；toast 用圆角叠层保留不透明底。
+  5. ✅ 布局：底栏四入口不重叠、位置计数让位；列…/字段… 含图标+间距且不压列名/输入区；分析面板高度预算/截断；toast 宽上限/截断守恒。
+  6. ✅ 业务零变化：`Msg` 语义与过滤/搜索/展开/分析/合并/导出/许可逻辑不变；`Cargo.toml` 纯 git 依赖 + `Cargo.lock` 钉 `bb24885f`（无 path/patch）。
+  7. ✅ 三件套全绿（fmt check / clippy 0 / 607 passed / 3 ignored）；测试红→绿记录见 todo；review 变异验证 7 组全捕获。
+  8. ⏳ 人工走查 W1–W3 留用户执行（todo 末尾清单）。
+- **Review（变异验证，全捕获后已还原）**：
+  - A：导出图标不随 running 切换（恒 Download）→ `bottom_bar_paints_expected_icons_and_switches_export_icon_when_running` 红；
+  - B：底栏抬起在区外仍触发（条件改 `true`）→ `bottom_entries_emit_on_release_inside_only` 红；
+  - C：展开 chevron 两态互换 → `expand_icon_uses_chevron_masks_with_hover_pressed_and_release_toggle` 红；
+  - D：分析重跑图标改 Close → `result_action_rows_paint_arrow_left_and_retry_masks` 红；
+  - E：toast hover/pressed 叠层不画 → `toast_paints_close_icon_and_hover_pressed_overlays` 红；
+  - F：RowList pressed 视觉缺失 → `pressed_row_paints_pressed_bg_and_hover_gives_pointer` 红；
+  - G：直方图按下不记锚点 → `clickable_row_press_release_emits_with_hover_pressed_backdrop_and_pointer` 红。
+- **code-simplify（行为零变化/健壮性收口）**：`ui_kit::paint_icon` 去 `Theme` 参数（`Icon::new` + 显式 size/color，1 参数少 5 调用点）；`Bar` 隐藏态清 `fields_btn_rect`/hover/pressed 并 `cursor_icon` 加 Hidden 闸（防切模式残留手型/按压态）；RowList `CursorMoved` 拖出锚定行即清 `pressed`（按压视觉与锚点同步复位，补测试断言）；过期注释清扫（`⚙`/`+/-`/`←` 措辞）。
+- **遗留**：人工走查 W1–W3；`expand_glyph` 命名保留在函数/测试名（仍指行首展开标识列，语义未变）。
