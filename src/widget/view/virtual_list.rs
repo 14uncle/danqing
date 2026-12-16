@@ -296,7 +296,9 @@ impl Widget for VirtualCanvas {
         s.source.prepare(width, texts);
         s.refresh(width);
         let min_h = s.source.min_height().max(1.0);
-        constraints.constrain(Size::new(width, s.total.max(min_h)))
+        // 总高不得被 Scrollable 的 MAX_CONTENT_SIZE（1e6）钳断：1M 上下文长会话
+        // 总高可超 1e6；返回自然高，与旧 MessageList::layout 口径一致。
+        Size::new(width, s.total.max(min_h))
     }
 
     fn paint(&self, area: Rect, rects: &mut RectBatch, texts: &mut TextBatch) {
@@ -798,6 +800,33 @@ mod tests {
             (anchors[0].1 - (50.0 * 20.0 + 2.0)).abs() < 0.01,
             "行号锚点换算为内容 y: {}",
             anchors[0].1
+        );
+    }
+
+    /// 长会话总高超过 Scrollable 的 MAX_CONTENT_SIZE(1e6) 时，Canvas 不得被
+    /// constrain 钳断（否则滚不到底/滚动条比例错）。
+    #[test]
+    fn total_height_above_scrollable_max_is_not_capped() {
+        let shared = Rc::new(RefCell::new(VirtualShared::new(Box::new(Probe {
+            rows: 60_000,
+            est: 20.0,
+            actual: 20.0,
+            measured: Rc::new(RefCell::new(Vec::new())),
+            painted: Rc::new(RefCell::new(Vec::new())),
+            anchors: Vec::new(),
+        }))));
+        let mut canvas = VirtualCanvas {
+            shared: Rc::clone(&shared),
+        };
+        let mut texts = TextBatch::new();
+        let size = canvas.layout(
+            Constraints::loose(Size::new(100.0, 1_000_000.0)),
+            &mut texts,
+        );
+        assert!(
+            (size.height - 1_200_000.0).abs() < 0.01,
+            "总高不得被 MAX_CONTENT_SIZE 钳断: {}",
+            size.height
         );
     }
 }
