@@ -197,6 +197,26 @@ impl VirtualShared {
         (self.row_bottom(i) - self.offsets[i]).max(0.0)
     }
 
+    /// 求与 `[clip_top, clip_bottom)` 相交的行区间 `[first, last)`（不测量）。
+    fn visible_range(&self, clip_top: f32, clip_bottom: f32) -> (usize, usize) {
+        let n = self.heights.len();
+        if n == 0 {
+            return (0, 0);
+        }
+        let mut first = self
+            .offsets
+            .partition_point(|&top| top <= clip_top)
+            .saturating_sub(1);
+        while first < n && self.row_bottom(first) <= clip_top {
+            first += 1;
+        }
+        let mut last = first;
+        while last < n && self.offsets[last] < clip_bottom {
+            last += 1;
+        }
+        (first, last)
+    }
+
     /// 可见行区间（含 overscan 上下各 1 行），测量并回写实测高度。
     fn measure_visible(
         &mut self,
@@ -211,18 +231,7 @@ impl VirtualShared {
             if n == 0 {
                 return (0, 0);
             }
-            // 第一条底缘 > clip_top 的行。
-            let mut f = self
-                .offsets
-                .partition_point(|&top| top <= clip_top)
-                .saturating_sub(1);
-            while f < n && self.row_bottom(f) <= clip_top {
-                f += 1;
-            }
-            let mut l = f;
-            while l < n && self.offsets[l] < clip_bottom {
-                l += 1;
-            }
+            let (f, l) = self.visible_range(clip_top, clip_bottom);
             first = f;
             last = l;
             let mut changed = false;
@@ -345,18 +354,7 @@ impl Widget for VirtualCanvas {
         let width = area.size.width.max(1.0);
         s.refresh(width);
         let (clip_top, clip_bottom) = Self::clip_range(&s, area);
-        let mut first = s
-            .offsets
-            .partition_point(|&top| top <= clip_top)
-            .saturating_sub(1);
-        let n = s.heights.len();
-        while first < n && s.row_bottom(first) <= clip_top {
-            first += 1;
-        }
-        let mut last = first;
-        while last < n && s.offsets[last] < clip_bottom {
-            last += 1;
-        }
+        let (first, last) = s.visible_range(clip_top, clip_bottom);
         if first < last {
             let first_row_y = area.origin.y + s.offsets[first];
             s.source.paint_image_window(
@@ -502,8 +500,11 @@ impl VirtualList {
 
     /// 统一行间距（逻辑像素；计在行高之外）。
     pub fn row_gap(self, gap: f32) -> Self {
-        self.shared.borrow_mut().row_gap = gap.max(0.0);
-        self.shared.borrow_mut().offsets_dirty = true;
+        {
+            let mut s = self.shared.borrow_mut();
+            s.row_gap = gap.max(0.0);
+            s.offsets_dirty = true;
+        }
         self
     }
 
@@ -572,13 +573,9 @@ impl Widget for VirtualList {
     }
 
     fn cursor_icon(&self) -> Option<CursorIcon> {
-        if let Some(icon) = self.scroll.cursor_icon() {
-            return Some(icon);
-        }
-        let s = self.shared.borrow();
-        let (row, rect) = s.hover?;
-        let pos = s.hover_pos?;
-        s.source.cursor_icon_row(row, rect, pos)
+        self.scroll
+            .cursor_icon()
+            .or_else(|| self.scroll.children().first().and_then(|c| c.cursor_icon()))
     }
 
     fn children(&self) -> &[Node] {
