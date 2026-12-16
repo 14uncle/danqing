@@ -307,6 +307,42 @@ fn ofl_mono_regular_font_weight_is_regular() {
     );
 }
 
+/// 资产就位（SPEC-mono-italic-2026-12-16）：等宽斜体脸存在且 ≤3MB。
+#[test]
+fn ofl_mono_italic_font_exists_and_within_size_budget() {
+    let path = assets_dir().join("fonts").join("ofl-mono-italic.ttf");
+    assert!(path.exists(), "内嵌等宽斜体应存在: {}", path.display());
+    let meta = std::fs::metadata(&path).unwrap();
+    assert!(meta.len() > 0, "内嵌等宽斜体不应为空");
+    assert!(
+        meta.len() <= 3 * 1024 * 1024,
+        "内嵌等宽斜体应控制在 3 MB 以内, 实际 {} 字节",
+        meta.len()
+    );
+}
+
+/// 斜体锁（SPEC-mono-italic-2026-12-16）：等宽斜体须为 SemiBold Italic
+/// （usWeightClass 600 + OS/2 fsSelection ITALIC 位 + head macStyle italic 位）。
+#[test]
+fn ofl_mono_italic_font_is_italic_semibold() {
+    let path = assets_dir().join("fonts").join("ofl-mono-italic.ttf");
+    let weight = os2_weight_class(&path);
+    assert_eq!(
+        weight, 600,
+        "等宽斜体应为 SemiBold (usWeightClass 600)，实际 {weight}"
+    );
+    assert_ne!(
+        os2_fs_selection(&path) & 1,
+        0,
+        "等宽斜体的 OS/2 fsSelection ITALIC 位应为真"
+    );
+    assert_ne!(
+        head_mac_style(&path) & 2,
+        0,
+        "等宽斜体的 head macStyle italic 位应为真"
+    );
+}
+
 /// 符号集契约锁（SPEC-symbol-coverage-2026-12-16）：`tools/glyph-extras.txt`
 /// 必须与 `src/text/font.rs` 测试契约的 24 符号清单逐字一致。
 #[test]
