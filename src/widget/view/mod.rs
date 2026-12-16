@@ -9,6 +9,7 @@ mod multi_panel;
 mod overlay;
 mod scrollable;
 mod tabs;
+mod virtual_list;
 
 pub use context_menu::{ContextMenu, MenuItem};
 pub use empty_state::EmptyState;
@@ -16,3 +17,4 @@ pub use multi_panel::MultiPanel;
 pub use overlay::Overlay;
 pub use scrollable::{OutlineSide, ScrollAxis, Scrollable};
 pub use tabs::Tabs;
+pub use virtual_list::{VirtualAnchor, VirtualList, VirtualRows};

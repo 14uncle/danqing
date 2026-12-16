@@ -29,7 +29,7 @@ pub use layout::{Box, Center, Column, CrossAlign, DragArea, Padding, ReachArea, 
 pub use title_bar::{EmbedAlign, LogoKind, TitleBar, TitleBarStyle};
 pub use view::{
     ContextMenu, EmptyState, MenuItem, MultiPanel, OutlineSide, Overlay, ScrollAxis, Scrollable,
-    Tabs,
+    Tabs, VirtualAnchor, VirtualList, VirtualRows,
 };
 
 use std::any::Any;
