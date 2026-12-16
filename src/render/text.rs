@@ -11,7 +11,7 @@ use std::ops::Range;
 use crate::Color;
 use crate::render::DrawTarget;
 use crate::render::LinearRgba;
-use crate::text::{FontFamily, FontSet, GlyphAtlas};
+use crate::text::{AtlasError, FontFamily, FontSet, GlyphAtlas};
 
 /// 无裁剪时使用的极大安全矩形 (像素坐标)。
 const NO_CLIP_MIN: [f32; 2] = [-1_000_000.0; 2];
@@ -75,6 +75,9 @@ pub struct TextBatch {
     /// (memory/font-cjk-mono 的清晰字方案), 测量/行高返回逻辑值 (物理指标 ÷scale)。
     /// 实例 (落点/尺寸/裁剪) 全部是物理域, 与 text.wgsl 的 screen_size 同域。
     scale: f32,
+    /// 本帧是否出现过图集容量不足（`AtlasError::Full`/`FullMask`）。
+    /// 为真时下一次 [`Self::clear`] 重建图集，避免满后新字形永久缺失。
+    atlas_full: bool,
 }
 
 impl TextBatch {
@@ -88,6 +91,7 @@ impl TextBatch {
             layer_marks: Vec::new(),
             icon_ids: Vec::new(),
             scale: 1.0,
+            atlas_full: false,
         }
     }
 
@@ -106,6 +110,7 @@ impl TextBatch {
         }
         self.scale = scale;
         self.atlas = GlyphAtlas::new();
+        self.atlas_full = false;
     }
 
     /// 当前缩放因子。
@@ -294,7 +299,10 @@ impl TextBatch {
                 .get_or_rasterize(family, glyph_font(&self.fonts, family, ch), ch, phys)
             {
                 Ok(info) => width += info.advance,
-                Err(err) => log::warn!("测量时栅格化失败，按 0 宽计：{err}"),
+                Err(err) => {
+                    self.note_atlas_full(&err);
+                    log::warn!("测量时栅格化失败，按 0 宽计：{err}");
+                }
             }
         }
         width / self.scale
@@ -331,6 +339,7 @@ impl TextBatch {
             ) {
                 Ok(info) => info,
                 Err(err) => {
+                    self.note_atlas_full(&err);
                     // err 必须带上: 图集已满 (AtlasError::Full) 与 fontdue 栅格化失败
                     // 在日志里靠它区分, 与 measure 路径对称 (R1 预警线, 2026-09-22 评审)。
                     log::warn!("字形栅格化失败，跳过：{ch:?} ({phys}px 物理)：{err}");
@@ -411,6 +420,7 @@ impl TextBatch {
             {
                 Ok(info) => info,
                 Err(err) => {
+                    self.note_atlas_full(&err);
                     log::warn!("图标掩码入图集失败，跳过：id={id} ({phys}px)：{err}");
                     return;
                 }
@@ -453,8 +463,26 @@ impl TextBatch {
         self.icon_ids.push(id);
     }
 
+    /// 图集容量不足时记溢出标记（下一帧 [`Self::clear`] 重建图集恢复）。
+    fn note_atlas_full(&mut self, err: &AtlasError) {
+        if matches!(err, AtlasError::Full { .. } | AtlasError::FullMask { .. }) {
+            self.atlas_full = true;
+        }
+    }
+
     /// 清空本帧实例与层标记 (字体与图集保留)。
+    ///
+    /// 上一帧若出现图集满（`AtlasError::Full`/`FullMask`），在帧边界重建同尺寸
+    /// 空图集：下一帧组件重新 paint，字形按需重栅格化，不会因图集打满而永久
+    /// 缺字（2026-12-16 报修：设置「隐私与诊断」缺字、切历史会话正文空白）。
+    /// 正常帧不重建（缓存保留，热路径零开销）。
     pub fn clear(&mut self) {
+        if self.atlas_full {
+            let size = self.atlas.size();
+            self.atlas = GlyphAtlas::with_size(size);
+            self.atlas_full = false;
+            log::info!("字形图集已满，帧边界重建图集（清空字形缓存）");
+        }
         self.instances.clear();
         self.layer_marks.clear();
         self.icon_ids.clear();
@@ -1251,6 +1279,45 @@ mod tests {
         let n = batch.atlas_glyph_count();
         batch.set_scale_factor(2.0);
         assert_eq!(batch.atlas_glyph_count(), n, "同值重复设置不得清缓存");
+    }
+
+    /// 图集满自愈（2026-12-16 报修：设置「隐私与诊断」缺字、切历史会话正文
+    /// 空白）：图集满的该帧跳过新字形；下一次 `clear()`（帧边界）重建图集，
+    /// 下一帧重新栅格化正常绘制（不会永久缺字）。正常帧边界不重建。
+    #[test]
+    fn atlas_full_frame_recovers_on_next_frame_clear() {
+        let mut batch = TextBatch::new();
+        batch.atlas = GlyphAtlas::with_size(32);
+        batch.push_text_in(FontFamily::Reading, "甲", 0.0, 20.0, 16, Color::BLACK);
+        assert_eq!(batch.len(), 1, "小图集应能放下第一个字形");
+        batch.push_text_in(FontFamily::Reading, "乙", 0.0, 20.0, 16, Color::BLACK);
+        assert_eq!(batch.len(), 1, "图集满时该帧跳过放不下的字形");
+        assert!(batch.atlas_full, "图集满应记溢出标记");
+        batch.clear();
+        assert_eq!(batch.atlas_glyph_count(), 0, "溢出后帧边界应重建空图集");
+        batch.push_text_in(FontFamily::Reading, "乙", 0.0, 20.0, 16, Color::BLACK);
+        assert_eq!(batch.len(), 1, "重建图集后新字形应正常入集并绘制");
+        assert_eq!(batch.atlas_glyph_count(), 1);
+        // 未溢出的帧边界不重建（缓存保留）。
+        let n = batch.atlas_glyph_count();
+        batch.clear();
+        assert_eq!(batch.atlas_glyph_count(), n, "正常帧边界不得清字形缓存");
+    }
+
+    /// 测量路径踩到图集满同样触发下一帧重建（measure 与 paint 同源）。
+    #[test]
+    fn measure_overflow_also_rebuilds_atlas_on_next_frame() {
+        let mut batch = TextBatch::new();
+        batch.atlas = GlyphAtlas::with_size(32);
+        let w_first = batch.measure_in(FontFamily::Reading, "甲", 16);
+        assert!(w_first > 0.0, "首字应测得正宽度");
+        let w_full = batch.measure_in(FontFamily::Reading, "乙", 16);
+        assert_eq!(w_full, 0.0, "图集满时测量按 0 宽计（与现状告警一致）");
+        assert!(batch.atlas_full, "measure 踩满也应记溢出标记");
+        batch.clear();
+        assert_eq!(batch.atlas_glyph_count(), 0);
+        let w_again = batch.measure_in(FontFamily::Reading, "乙", 16);
+        assert!(w_again > 0.0, "重建图集后测量应恢复正宽度");
     }
 
     #[test]

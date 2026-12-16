@@ -126,8 +126,13 @@ pub struct GlyphAtlas {
 }
 
 impl GlyphAtlas {
-    /// 默认图集边长 (1024×1024, 可存约数千个 16px 字形)。
-    pub const DEFAULT_SIZE: u32 = 1024;
+    /// 默认图集边长 (2048×2048, 约可存 1 万个 16px 中文字形；1024² 实测
+    /// 约 2400 个就被打满)。
+    ///
+    /// 2026-12-16 报修：1024² 在 8 张内嵌脸 + 长会话累积下会被打满，图集满后
+    /// 新字形永久缺失（隐私页缺字、切历史会话正文空白）。扩到 2048²（面积 ×4）
+    /// 并配合 `TextBatch` 的溢出帧边界重建兜底（hidpi-scale R1 预案）。
+    pub const DEFAULT_SIZE: u32 = 2048;
     /// 字形四周内边距 (防采样串色)。
     const PADDING: u32 = 1;
 
@@ -342,6 +347,14 @@ mod tests {
 
     fn test_font() -> fontdue::Font {
         Font::embedded_mono().inner().clone()
+    }
+
+    /// 容量锁（2026-12-16 报修：隐私页缺字、切历史会话正文空白）：默认图集
+    /// 不得退回 1024²（8 张内嵌脸 + 长会话累积下很快打满）。
+    #[test]
+    fn default_atlas_size_is_2048() {
+        assert_eq!(GlyphAtlas::DEFAULT_SIZE, 2048);
+        assert_eq!(GlyphAtlas::new().size(), 2048);
     }
 
     #[test]
