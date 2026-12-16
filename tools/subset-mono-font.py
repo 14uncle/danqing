@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 # @author 十四叔
 # @date 2026/09/06
-"""从 Sarasa Mono SC (静态 TTF) 导出两张 UI 子集：
-- assets/fonts/ofl-mono.ttf       = SemiBold (600) UI/代码字重（默认等宽脸）
-- assets/fonts/ofl-mono-bold.ttf  = Bold (700) UI 粗体，替换 Mono 文档
+"""从 Sarasa Mono SC (静态 TTF) 导出三张 UI 子集：
+- assets/fonts/ofl-mono.ttf          = SemiBold (600) UI/代码字重（默认等宽脸）
+- assets/fonts/ofl-mono-regular.ttf  = Regular (400) 等宽轻脸，等宽三档字重最低档
+  （SPEC-mono-regular-2026-12-16）
+- assets/fonts/ofl-mono-bold.ttf     = Bold (700) UI 粗体，替换 Mono 文档
   faux-bold 错位双绘（SPEC-mono-bold-2026-12-15）
 
-与 subset-reading-font.py 同一工艺；两张脸同字符集、同参数、同 3MB 上限。
-现库 ofl-mono.ttf 以已提交字节为准（重出若不一致只入库 bold 新脸）。
+与 subset-reading-font.py 同一工艺；三张脸同字符集、同参数、同 3MB 上限。
+现库 ofl-mono.ttf 以已提交字节为准（重出若不一致只入库新脸）。
 
 用法:
     python tools/subset-mono-font.py [源字体目录]
 
 源字体默认目录: _font_tmp/sarasa-mono-sc-1.0.41/
-（SarasaMonoSC-SemiBold.ttf + SarasaMonoSC-Bold.ttf，与现 ofl-mono.ttf 源同版）。下载来源:
+（SarasaMonoSC-SemiBold.ttf + SarasaMonoSC-Regular.ttf + SarasaMonoSC-Bold.ttf，
+与现 ofl-mono.ttf 源同版）。下载来源:
     https://github.com/be5invis/Sarasa-Gothic/releases
     v1.0.41 的 SarasaMonoSC-TTF-Unhinted-1.0.41.7z (OFL)
 
@@ -39,10 +42,11 @@ CHARSET_FILE = REPO_ROOT / "tools" / "gb2312-charset.txt"
 EXTRA_FILE = REPO_ROOT / "tools" / "glyph-extras.txt"
 OUTPUT_DIR = REPO_ROOT / "assets" / "fonts"
 SIZE_LIMIT = 3 * 1024 * 1024  # 3 MB, 与 tests/assets.rs 断言一致
-# (源字体文件名, 输出文件名, 用途) —— 两张 UI 脸一起重出。
+# (源字体文件名, 输出文件名, 用途) —— 三张 UI 脸一起重出。
 FACES = [
     ("SarasaMonoSC-SemiBold.ttf", "ofl-mono.ttf", "UI SemiBold (600)"),
     ("SarasaMonoSC-Bold.ttf", "ofl-mono-bold.ttf", "UI 粗体 Bold (700)"),
+    ("SarasaMonoSC-Regular.ttf", "ofl-mono-regular.ttf", "UI Regular (400)"),
 ]
 
 

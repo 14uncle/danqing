@@ -446,8 +446,9 @@ impl Markdown {
 /// `axis().base`（误传 ReadingBold/Italic/… 或 MonoBold 自动按基族归一，
 /// 防止整篇 prose 变粗/变斜）；等宽样式（行内码/代码 token）恒走等宽基族；
 /// 粗体取 Bold 否则 SemiBold；组合经 [`FontFamily::from_axis`] 查内嵌面表
-/// （Reading 四态齐全；Mono 只有直立粗/常规，无斜体脸组合回退直立再查——
-/// 代码/日志永远直立）；查无此脸防御性兜底 Mono。
+/// （Reading 四态齐全；Mono 只有直立 SemiBold/Bold——Regular 轻脸仅供产品
+/// 显式选用，本路由不产；无斜体脸组合回退直立再查——代码/日志永远直立）；
+/// 查无此脸防御性兜底 Mono。
 /// measure / paint / 行模型三方共用，防止几何与绘制各走一族（选区漂移病灶）。
 fn family_of(doc_family: FontFamily, style: TextStyle) -> FontFamily {
     let base = if style.mono {

@@ -12,6 +12,11 @@
 /// 内嵌等效字节(Sarasa Mono SC / 思源等宽 GB2312 子集, OFL, 位于 `assets/fonts/ofl-mono.ttf`)。
 const EMBEDDED_MONO_BYTES: &[u8] = include_bytes!("../../assets/fonts/ofl-mono.ttf");
 
+/// 内嵌等宽轻脸字节(Sarasa Mono SC Regular GB2312 子集, OFL, 位于
+/// `assets/fonts/ofl-mono-regular.ttf`)。
+const EMBEDDED_MONO_REGULAR_BYTES: &[u8] =
+    include_bytes!("../../assets/fonts/ofl-mono-regular.ttf");
+
 /// 内嵌等宽粗体字节(Sarasa Mono SC Bold GB2312 子集, OFL, 位于
 /// `assets/fonts/ofl-mono-bold.ttf`)。
 const EMBEDDED_MONO_BOLD_BYTES: &[u8] = include_bytes!("../../assets/fonts/ofl-mono-bold.ttf");
@@ -80,11 +85,15 @@ pub enum FontError {
 /// (SPEC-reading-bold-2026-12-15 / SPEC-mono-bold-2026-12-15);
 /// 次要信息轻脸 [`FontFamily::ReadingRegular`] (SPEC-ui-type-hierarchy-2026-12-15);
 /// 正文真斜体 [`FontFamily::ReadingItalic`] / [`FontFamily::ReadingBoldItalic`]
-/// (SPEC-reading-italic-2026-12-16)。
+/// (SPEC-reading-italic-2026-12-16);
+/// 等宽轻脸 [`FontFamily::MonoRegular`] (SPEC-mono-regular-2026-12-16)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FontFamily {
     /// 等宽(Sarasa Mono SC SemiBold 子集): 代码块/日志对齐与可辨。
     Mono,
+    /// 等宽轻脸(Sarasa Mono SC Regular 子集): 等宽三档字重最低档(400),
+    /// 供产品显式选用(SPEC-mono-regular-2026-12-16)。
+    MonoRegular,
     /// 等宽粗体(Sarasa Mono SC Bold 子集): Mono 文档标题/加粗的真 Bold 脸,
     /// 替换 faux-bold 错位双绘(SPEC-mono-bold-2026-12-15)。
     MonoBold,
@@ -124,7 +133,7 @@ pub(crate) enum FontWeight {
     Bold,
 }
 
-/// 字族的结构化轴（内部表示；SPEC-font-axis-2026-12-16）：把 7 个
+/// 字族的结构化轴（内部表示；SPEC-font-axis-2026-12-16）：把 8 个
 /// [`FontFamily`] 变体拆为 基族 × 字重 × 斜体 三维；新增内嵌脸只需在
 /// [`FontFamily`] 加一变体 + [`EMBEDDED_FACES`] 表加一行。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -142,8 +151,9 @@ impl FontFamily {
     pub const READING_LINE_HEIGHT_MUL: f32 = 1.6;
 
     /// 全部变体（枚举声明序；结构锁测试/表序校验用——新增变体须同步这里）。
-    pub(crate) const ALL: [FontFamily; 7] = [
+    pub(crate) const ALL: [FontFamily; 8] = [
         FontFamily::Mono,
+        FontFamily::MonoRegular,
         FontFamily::MonoBold,
         FontFamily::Reading,
         FontFamily::ReadingRegular,
@@ -152,12 +162,17 @@ impl FontFamily {
         FontFamily::ReadingBoldItalic,
     ];
 
-    /// 变体 → 结构化轴（唯一声明 7 变体三维映射；SPEC-font-axis-2026-12-16）。
+    /// 变体 → 结构化轴（唯一声明 8 变体三维映射；SPEC-font-axis-2026-12-16）。
     pub(crate) fn axis(self) -> FontAxis {
         match self {
             FontFamily::Mono => FontAxis {
                 base: FontBase::Mono,
                 weight: FontWeight::SemiBold,
+                italic: false,
+            },
+            FontFamily::MonoRegular => FontAxis {
+                base: FontBase::Mono,
+                weight: FontWeight::Regular,
                 italic: false,
             },
             FontFamily::MonoBold => FontAxis {
@@ -242,6 +257,12 @@ const EMBEDDED_FACES: &[EmbeddedFace] = &[
         degrade: None,
     },
     EmbeddedFace {
+        family: FontFamily::MonoRegular,
+        bytes: EMBEDDED_MONO_REGULAR_BYTES,
+        source: "embedded Sarasa Mono SC Regular subset (OFL)",
+        degrade: Some(FontFamily::Mono),
+    },
+    EmbeddedFace {
         family: FontFamily::MonoBold,
         bytes: EMBEDDED_MONO_BOLD_BYTES,
         source: "embedded Sarasa Mono SC Bold subset (OFL)",
@@ -310,6 +331,14 @@ impl Font {
     /// 等宽网格 + 规整笔画, 日志/代码对齐与可辨皆优; 系统字体不可用时的兜底。
     pub fn embedded_mono() -> Self {
         Self::embedded_face(FontFamily::Mono).expect("内嵌等宽字体必须可解析")
+    }
+
+    /// 加载内嵌中文等宽轻脸(Sarasa Mono SC Regular GB2312 子集, OFL)。
+    ///
+    /// 等宽三档字重最低档(400), 供次要等宽信息显式选用;
+    /// 前进宽与 [`Self::embedded_mono`] 逐值相同(固定字距对齐不破)。
+    pub fn embedded_mono_regular() -> Self {
+        Self::embedded_face(FontFamily::MonoRegular).expect("内嵌等宽轻脸必须可解析")
     }
 
     /// 加载内嵌中文等宽粗体(Sarasa Mono SC Bold GB2312 子集, OFL)。
@@ -649,7 +678,7 @@ mod tests {
         assert!((rw - ri).abs() > 0.5, "正文脸 W/i 应异宽: {rw} vs {ri}");
     }
 
-    /// 结构锁（SPEC-font-axis-2026-12-16）：内嵌面表恰 7 行、按枚举声明序、
+    /// 结构锁（SPEC-font-axis-2026-12-16）：内嵌面表恰 8 行、按枚举声明序、
     /// 覆盖 `FontFamily::ALL`；各变体轴两两不同；`from_axis` 往返一致。
     #[test]
     fn embedded_faces_table_covers_all_families_with_distinct_axes() {
@@ -675,14 +704,20 @@ mod tests {
         }
     }
 
-    /// 轴映射锁（SPEC-font-axis-2026-12-16）：7 变体三维逐一钉死。
+    /// 轴映射锁（SPEC-font-axis-2026-12-16 / SPEC-mono-regular-2026-12-16）：8 变体三维逐一钉死。
     #[test]
-    fn font_axis_maps_all_seven_families() {
+    fn font_axis_maps_all_eight_families() {
         let cases = [
             (
                 FontFamily::Mono,
                 FontBase::Mono,
                 FontWeight::SemiBold,
+                false,
+            ),
+            (
+                FontFamily::MonoRegular,
+                FontBase::Mono,
+                FontWeight::Regular,
                 false,
             ),
             (
@@ -779,6 +814,7 @@ mod tests {
     fn fontset_face_failure_degrades_along_table_chain() {
         let expected = [
             (FontFamily::Reading, FontFamily::Mono),
+            (FontFamily::MonoRegular, FontFamily::Mono),
             (FontFamily::MonoBold, FontFamily::Mono),
             (FontFamily::ReadingRegular, FontFamily::Reading),
             (FontFamily::ReadingBold, FontFamily::Reading),
@@ -827,6 +863,11 @@ mod tests {
             "粗斜体同阅读族口径: 松行距下限（SPEC-reading-italic）"
         );
         assert_eq!(FontFamily::Mono.line_height_min_mul(), None);
+        assert_eq!(
+            FontFamily::MonoRegular.line_height_min_mul(),
+            None,
+            "等宽轻脸同等宽口径: 无行高下限（SPEC-mono-regular）"
+        );
         assert_eq!(
             FontFamily::MonoBold.line_height_min_mul(),
             None,
@@ -922,6 +963,65 @@ mod tests {
     }
 
     #[test]
+    fn embedded_mono_regular_parses_and_covers_cjk_latin_punctuation() {
+        let font = Font::embedded_mono_regular();
+        for ch in [
+            '你', '好', 'A', 'z', '0', '9', '，', '。', '：', '—', '·', '+',
+        ] {
+            assert_ne!(
+                font.inner.lookup_glyph_index(ch),
+                0,
+                "内嵌等宽轻脸必须覆盖 '{ch}'"
+            );
+        }
+    }
+
+    /// 等宽红线（SPEC-mono-regular）：MonoRegular 与 Mono 前进宽逐值相同
+    /// （拉丁 0.5em / CJK 1em），且自身保持固定字距 —— 代码块/日志对齐不破。
+    #[test]
+    fn embedded_mono_regular_advance_matches_mono_for_fixed_pitch() {
+        let mono = Font::embedded_mono();
+        let regular = Font::embedded_mono_regular();
+        for ch in ['A', 'W', 'i', '0', '你', '，'] {
+            let m = mono.inner.metrics(ch, 16.0).advance_width;
+            let r = regular.inner.metrics(ch, 16.0).advance_width;
+            assert!(
+                (m - r).abs() < 0.01,
+                "MonoRegular 与 Mono 前进宽应逐值相同: '{ch}' {m} vs {r}"
+            );
+        }
+        let rw = regular.inner.metrics('W', 16.0).advance_width;
+        let ri = regular.inner.metrics('i', 16.0).advance_width;
+        assert!(
+            (rw - ri).abs() < 0.01,
+            "MonoRegular 自身应固定字距: {rw} vs {ri}"
+        );
+    }
+
+    /// 真 Regular 与 SemiBold 是两张脸：等宽配对下前进宽必须相同（上一测试），
+    /// 以笔画墨量（位图 alpha 和）区分 —— Regular 更轻。
+    #[test]
+    fn embedded_mono_regular_is_distinct_face_from_mono() {
+        let mono = Font::embedded_mono();
+        let regular = Font::embedded_mono_regular();
+        assert_ne!(
+            mono.source(),
+            regular.source(),
+            "轻脸与等宽脸来源描述应不同"
+        );
+        let ink = |font: &Font| -> u64 {
+            let (_, bitmap) = font.inner.rasterize('A', 16.0);
+            bitmap.iter().map(|&a| u64::from(a)).sum()
+        };
+        let mono_ink = ink(&mono);
+        let regular_ink = ink(&regular);
+        assert!(
+            regular_ink < mono_ink,
+            "真 Regular 笔画应更轻: regular {regular_ink} vs semibold {mono_ink}"
+        );
+    }
+
+    #[test]
     fn embedded_reading_regular_parses_and_covers_cjk_latin_punctuation() {
         let font = Font::embedded_reading_regular();
         for ch in [
@@ -961,19 +1061,25 @@ mod tests {
         'µ', '☎', '⚽', '☀', '☁', '･',
     ];
 
-    /// 七张内嵌脸逐张覆盖 24 符号（SPEC-symbol-coverage-2026-12-16；斜体两脸并入）：
-    /// 缺字会落到无轮廓 `.notdef` 渲染成空白——补子集后 cmap 必须命中。
-    #[test]
-    fn embedded_all_faces_cover_symbol_extras() {
-        let faces = [
+    /// 全部内嵌脸（名称, 字体）—— 符号覆盖/栅格两测试共用；新增内嵌脸只改这一处。
+    fn all_embedded_faces() -> Vec<(&'static str, Font)> {
+        vec![
             ("mono", Font::embedded_mono()),
+            ("mono_regular", Font::embedded_mono_regular()),
             ("mono_bold", Font::embedded_mono_bold()),
             ("reading", Font::embedded_reading()),
             ("reading_regular", Font::embedded_reading_regular()),
             ("reading_bold", Font::embedded_reading_bold()),
             ("reading_italic", Font::embedded_reading_italic()),
             ("reading_bold_italic", Font::embedded_reading_bold_italic()),
-        ];
+        ]
+    }
+
+    /// 八张内嵌脸逐张覆盖 24 符号（SPEC-symbol-coverage-2026-12-16；斜体两脸并入）：
+    /// 缺字会落到无轮廓 `.notdef` 渲染成空白——补子集后 cmap 必须命中。
+    #[test]
+    fn embedded_all_faces_cover_symbol_extras() {
+        let faces = all_embedded_faces();
         for (name, font) in &faces {
             for &ch in &SYMBOL_EXTRAS {
                 assert_ne!(
@@ -986,19 +1092,11 @@ mod tests {
         }
     }
 
-    /// 七张内嵌脸 24 符号 @16px 栅格化位图非空且 advance > 0
+    /// 八张内嵌脸 24 符号 @16px 栅格化位图非空且 advance > 0
     /// （SPEC-symbol-coverage-2026-12-16）：防「cmap 有但轮廓空」。
     #[test]
     fn embedded_all_faces_rasterize_symbol_extras() {
-        let faces = [
-            ("mono", Font::embedded_mono()),
-            ("mono_bold", Font::embedded_mono_bold()),
-            ("reading", Font::embedded_reading()),
-            ("reading_regular", Font::embedded_reading_regular()),
-            ("reading_bold", Font::embedded_reading_bold()),
-            ("reading_italic", Font::embedded_reading_italic()),
-            ("reading_bold_italic", Font::embedded_reading_bold_italic()),
-        ];
+        let faces = all_embedded_faces();
         for (name, font) in &faces {
             for &ch in &SYMBOL_EXTRAS {
                 let (metrics, bitmap) = font.inner.rasterize(ch, 16.0);

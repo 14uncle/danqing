@@ -281,6 +281,32 @@ fn ofl_mono_bold_font_weight_is_bold() {
     );
 }
 
+/// 资产就位（SPEC-mono-regular-2026-12-16）：等宽轻脸存在且 ≤3MB。
+#[test]
+fn ofl_mono_regular_font_exists_and_within_size_budget() {
+    let path = assets_dir().join("fonts").join("ofl-mono-regular.ttf");
+    assert!(path.exists(), "内嵌等宽轻脸应存在: {}", path.display());
+    let meta = std::fs::metadata(&path).unwrap();
+    assert!(meta.len() > 0, "内嵌等宽轻脸不应为空");
+    assert!(
+        meta.len() <= 3 * 1024 * 1024,
+        "内嵌等宽轻脸应控制在 3 MB 以内, 实际 {} 字节",
+        meta.len()
+    );
+}
+
+/// 字重锁（SPEC-mono-regular-2026-12-16）：等宽轻脸须为 Regular
+/// （OS/2 usWeightClass = 400），等宽三档字重最低档。
+#[test]
+fn ofl_mono_regular_font_weight_is_regular() {
+    let path = assets_dir().join("fonts").join("ofl-mono-regular.ttf");
+    let weight = os2_weight_class(&path);
+    assert_eq!(
+        weight, 400,
+        "等宽轻脸应为 Regular (usWeightClass 400)，实际 {weight}"
+    );
+}
+
 /// 符号集契约锁（SPEC-symbol-coverage-2026-12-16）：`tools/glyph-extras.txt`
 /// 必须与 `src/text/font.rs` 测试契约的 24 符号清单逐字一致。
 #[test]
