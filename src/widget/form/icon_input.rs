@@ -1087,7 +1087,7 @@ mod tests {
         ii.paint(icon_input_area(), &mut rects, &mut texts);
         let want = crate::render::LinearRgba::from(Color::from_srgb8(7, 8, 9));
         assert!(
-            texts.instance_colors().iter().any(|c| *c == want),
+            texts.instance_colors().contains(&want),
             "占位符应以绑定色绘制（got {:?}）",
             texts.instance_colors()
         );
