@@ -1069,4 +1069,27 @@ mod tests {
             "悬停色每帧取态"
         );
     }
+
+    /// 占位色绑定转发到内层 TextInput（评审 Optional 回归钉：深色主题下
+    /// 密码框占位符经 `bind_placeholder_color` 随主题）。
+    #[test]
+    fn bind_placeholder_color_reaches_inner_text_input() {
+        struct S(Color);
+        let mut ii = IconInput::themed(&LightTheme)
+            .width(200.0)
+            .placeholder("提示", Color::BLACK)
+            .bind_placeholder_color(|s: &S| s.0);
+        ii.sync(&S(Color::from_srgb8(7, 8, 9)));
+        let mut texts = TextBatch::new();
+        ii.layout(Constraints::loose(Size::new(400.0, 400.0)), &mut texts);
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        ii.paint(icon_input_area(), &mut rects, &mut texts);
+        let want = crate::render::LinearRgba::from(Color::from_srgb8(7, 8, 9));
+        assert!(
+            texts.instance_colors().iter().any(|c| *c == want),
+            "占位符应以绑定色绘制（got {:?}）",
+            texts.instance_colors()
+        );
+    }
 }
