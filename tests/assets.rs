@@ -77,25 +77,41 @@ fn ofl_reading_font_exists_and_within_size_budget() {
     );
 }
 
-/// 读字体文件 OS/2 表的 `usWeightClass`（字重档，400 = Regular，600 = SemiBold，
-/// 700 = Bold）。
+/// 读字体文件某 SFNT 表内指定偏移处的 u16（大端）。
 ///
-/// 读 SFNT 表目录找 OS/2 表再读 weight：SFNT 头 0..4 版本、4..6 numTables，
-/// 表记录自 12 起每条 16 字节（tag 4 + checksum 4 + offset 4 + length 4）；
-/// OS/2 表内 version 0..2、xAvgCharWidth 2..4、usWeightClass 4..6。
-fn os2_weight_class(path: &std::path::Path) -> u16 {
+/// SFNT 头 0..4 版本、4..6 numTables，表记录自 12 起每条 16 字节
+/// （tag 4 + checksum 4 + offset 4 + length 4）；field_off 为表内字节偏移。
+fn sfnt_u16(path: &std::path::Path, table: &[u8; 4], field_off: usize) -> u16 {
     let data = std::fs::read(path).unwrap();
     let u16_at = |off: usize| u16::from_be_bytes([data[off], data[off + 1]]);
     let u32_at = |off: usize| {
         u32::from_be_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]]) as usize
     };
     let num_tables = u16_at(4) as usize;
-    let os2 = (0..num_tables)
+    let table_off = (0..num_tables)
         .map(|i| 12 + i * 16)
-        .find(|&rec| &data[rec..rec + 4] == b"OS/2")
+        .find(|&rec| &data[rec..rec + 4] == table)
         .map(|rec| u32_at(rec + 8))
-        .expect("字体应含 OS/2 表");
-    u16_at(os2 + 4)
+        .unwrap_or_else(|| panic!("字体应含 {} 表", String::from_utf8_lossy(table)));
+    u16_at(table_off + field_off)
+}
+
+/// 读字体文件 OS/2 表的 `usWeightClass`（字重档，400 = Regular，600 = SemiBold，
+/// 700 = Bold）。
+///
+/// OS/2 表内 version 0..2、xAvgCharWidth 2..4、usWeightClass 4..6、fsSelection 62..64。
+fn os2_weight_class(path: &std::path::Path) -> u16 {
+    sfnt_u16(path, b"OS/2", 4)
+}
+
+/// 读 OS/2 表 `fsSelection`（bit0 = ITALIC）。
+fn os2_fs_selection(path: &std::path::Path) -> u16 {
+    sfnt_u16(path, b"OS/2", 62)
+}
+
+/// 读 head 表 `macStyle`（bit1 = italic）。
+fn head_mac_style(path: &std::path::Path) -> u16 {
+    sfnt_u16(path, b"head", 44)
 }
 
 /// 字重锁（SPEC-reading-weight-2026-12-15）：正文 Reading 脸须为 SemiBold
@@ -160,6 +176,82 @@ fn ofl_reading_regular_font_weight_is_regular() {
     assert_eq!(
         weight, 400,
         "正文轻脸应为 Regular (usWeightClass 400)，实际 {weight}"
+    );
+}
+
+/// 资产就位（SPEC-reading-italic-2026-12-16）：正文斜体脸存在且 ≤3MB。
+#[test]
+fn ofl_reading_italic_font_exists_and_within_size_budget() {
+    let path = assets_dir().join("fonts").join("ofl-reading-italic.ttf");
+    assert!(path.exists(), "内嵌正文斜体应存在: {}", path.display());
+    let meta = std::fs::metadata(&path).unwrap();
+    assert!(meta.len() > 0, "内嵌正文斜体不应为空");
+    assert!(
+        meta.len() <= 3 * 1024 * 1024,
+        "内嵌正文斜体应控制在 3 MB 以内, 实际 {} 字节",
+        meta.len()
+    );
+}
+
+/// 斜体锁（SPEC-reading-italic-2026-12-16）：正文斜体须为 SemiBold Italic
+/// （usWeightClass 600 + OS/2 fsSelection ITALIC 位 + head macStyle italic 位）。
+#[test]
+fn ofl_reading_italic_font_is_italic_semibold() {
+    let path = assets_dir().join("fonts").join("ofl-reading-italic.ttf");
+    let weight = os2_weight_class(&path);
+    assert_eq!(
+        weight, 600,
+        "正文斜体应为 SemiBold (usWeightClass 600)，实际 {weight}"
+    );
+    assert_ne!(
+        os2_fs_selection(&path) & 1,
+        0,
+        "正文斜体的 OS/2 fsSelection ITALIC 位应为真"
+    );
+    assert_ne!(
+        head_mac_style(&path) & 2,
+        0,
+        "正文斜体的 head macStyle italic 位应为真"
+    );
+}
+
+/// 资产就位（SPEC-reading-italic-2026-12-16）：正文粗斜体脸存在且 ≤3MB。
+#[test]
+fn ofl_reading_bold_italic_font_exists_and_within_size_budget() {
+    let path = assets_dir()
+        .join("fonts")
+        .join("ofl-reading-bold-italic.ttf");
+    assert!(path.exists(), "内嵌正文粗斜体应存在: {}", path.display());
+    let meta = std::fs::metadata(&path).unwrap();
+    assert!(meta.len() > 0, "内嵌正文粗斜体不应为空");
+    assert!(
+        meta.len() <= 3 * 1024 * 1024,
+        "内嵌正文粗斜体应控制在 3 MB 以内, 实际 {} 字节",
+        meta.len()
+    );
+}
+
+/// 粗斜锁（SPEC-reading-italic-2026-12-16）：正文粗斜体须为 Bold Italic
+/// （usWeightClass 700 + OS/2 fsSelection ITALIC 位 + head macStyle italic 位）。
+#[test]
+fn ofl_reading_bold_italic_font_is_italic_bold() {
+    let path = assets_dir()
+        .join("fonts")
+        .join("ofl-reading-bold-italic.ttf");
+    let weight = os2_weight_class(&path);
+    assert_eq!(
+        weight, 700,
+        "正文粗斜体应为 Bold (usWeightClass 700)，实际 {weight}"
+    );
+    assert_ne!(
+        os2_fs_selection(&path) & 1,
+        0,
+        "正文粗斜体的 OS/2 fsSelection ITALIC 位应为真"
+    );
+    assert_ne!(
+        head_mac_style(&path) & 2,
+        0,
+        "正文粗斜体的 head macStyle italic 位应为真"
     );
 }
 

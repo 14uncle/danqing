@@ -30,6 +30,16 @@ const EMBEDDED_READING_REGULAR_BYTES: &[u8] =
 const EMBEDDED_READING_BOLD_BYTES: &[u8] =
     include_bytes!("../../assets/fonts/ofl-reading-bold.ttf");
 
+/// 内嵌正文斜体字节(Sarasa Gothic SC SemiBold Italic 子集, OFL, 位于
+/// `assets/fonts/ofl-reading-italic.ttf`)。
+const EMBEDDED_READING_ITALIC_BYTES: &[u8] =
+    include_bytes!("../../assets/fonts/ofl-reading-italic.ttf");
+
+/// 内嵌正文粗斜体字节(Sarasa Gothic SC Bold Italic 子集, OFL, 位于
+/// `assets/fonts/ofl-reading-bold-italic.ttf`)。
+const EMBEDDED_READING_BOLD_ITALIC_BYTES: &[u8] =
+    include_bytes!("../../assets/fonts/ofl-reading-bold-italic.ttf");
+
 /// 中文系统字体候选(按优先级,覆盖 Windows/macOS/Linux)。
 const SYSTEM_CJK_CANDIDATES: &[&str] = &[
     "Microsoft YaHei",
@@ -50,13 +60,15 @@ pub enum FontError {
     Parse(String),
 }
 
-/// 字体字族: 等宽(代码/日志及其真粗体)与比例(正文阅读三档字重)内嵌脸分流。
+/// 字体字族: 等宽(代码/日志及其真粗体)与比例(正文阅读三档字重 + 真斜体两脸)内嵌脸分流。
 ///
 /// 默认恒 [`FontFamily::Mono`] —— 日志产品行为零变化; 正文阅读面
 /// 显式选 [`FontFamily::Reading`] (SPEC-reading-font-2026-12-14);
 /// 粗体/标题走各族真 Bold 脸 [`FontFamily::ReadingBold`] / [`FontFamily::MonoBold`]
 /// (SPEC-reading-bold-2026-12-15 / SPEC-mono-bold-2026-12-15);
-/// 次要信息轻脸 [`FontFamily::ReadingRegular`] (SPEC-ui-type-hierarchy-2026-12-15)。
+/// 次要信息轻脸 [`FontFamily::ReadingRegular`] (SPEC-ui-type-hierarchy-2026-12-15);
+/// 正文真斜体 [`FontFamily::ReadingItalic`] / [`FontFamily::ReadingBoldItalic`]
+/// (SPEC-reading-italic-2026-12-16)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FontFamily {
     /// 等宽(Sarasa Mono SC SemiBold 子集): 代码块/日志对齐与可辨。
@@ -72,6 +84,12 @@ pub enum FontFamily {
     /// 比例粗体(Sarasa Gothic SC Bold 子集): Markdown 标题/加粗的真 Bold 脸,
     /// 替换 faux-bold 错位双绘(SPEC-reading-bold-2026-12-15)。
     ReadingBold,
+    /// 比例斜体(Sarasa Gothic SC SemiBold Italic 子集): Markdown `*斜体*`
+    /// 真斜体脸, 配正文 SemiBold(SPEC-reading-italic-2026-12-16)。
+    ReadingItalic,
+    /// 比例粗斜体(Sarasa Gothic SC Bold Italic 子集): Markdown `***粗斜***`
+    /// 真粗斜体脸, 配正文粗体(SPEC-reading-italic-2026-12-16)。
+    ReadingBoldItalic,
 }
 
 impl FontFamily {
@@ -79,15 +97,18 @@ impl FontFamily {
     pub const READING_LINE_HEIGHT_MUL: f32 = 1.6;
 
     /// 行高倍率下限: [`FontFamily::Reading`] / [`FontFamily::ReadingRegular`] /
-    /// [`FontFamily::ReadingBold`] 需要松行距提升长文可读性;
+    /// [`FontFamily::ReadingBold`] / [`FontFamily::ReadingItalic`] /
+    /// [`FontFamily::ReadingBoldItalic`] 需要松行距提升长文可读性;
     /// [`FontFamily::Mono`] / [`FontFamily::MonoBold`] 无下限,
     /// 取字体自然行高(等宽口径不变)。
     pub fn line_height_min_mul(self) -> Option<f32> {
         match self {
             FontFamily::Mono | FontFamily::MonoBold => None,
-            FontFamily::Reading | FontFamily::ReadingRegular | FontFamily::ReadingBold => {
-                Some(Self::READING_LINE_HEIGHT_MUL)
-            }
+            FontFamily::Reading
+            | FontFamily::ReadingRegular
+            | FontFamily::ReadingBold
+            | FontFamily::ReadingItalic
+            | FontFamily::ReadingBoldItalic => Some(Self::READING_LINE_HEIGHT_MUL),
         }
     }
 }
@@ -182,6 +203,36 @@ impl Font {
         Self::try_embedded_reading_bold().expect("内嵌正文粗体必须可解析")
     }
 
+    /// 解析内嵌正文斜体字节 (私有, 供 `embedded_reading_italic` 与回退路径共享)。
+    fn try_embedded_reading_italic() -> Result<Self, FontError> {
+        Self::from_bytes(
+            EMBEDDED_READING_ITALIC_BYTES,
+            "embedded Sarasa Gothic SC SemiBold Italic subset (OFL)",
+        )
+    }
+
+    /// 加载内嵌中文正文斜体(Sarasa Gothic SC SemiBold Italic 子集, OFL)。
+    ///
+    /// 比例斜体字形面,Markdown `*斜体*` 真斜体用;advance 与直立逐值相同。
+    pub fn embedded_reading_italic() -> Self {
+        Self::try_embedded_reading_italic().expect("内嵌正文斜体必须可解析")
+    }
+
+    /// 解析内嵌正文粗斜体字节 (私有, 供 `embedded_reading_bold_italic` 与回退路径共享)。
+    fn try_embedded_reading_bold_italic() -> Result<Self, FontError> {
+        Self::from_bytes(
+            EMBEDDED_READING_BOLD_ITALIC_BYTES,
+            "embedded Sarasa Gothic SC Bold Italic subset (OFL)",
+        )
+    }
+
+    /// 加载内嵌中文正文粗斜体(Sarasa Gothic SC Bold Italic 子集, OFL)。
+    ///
+    /// 比例粗斜体字形面,Markdown `***粗斜***` 用。
+    pub fn embedded_reading_bold_italic() -> Self {
+        Self::try_embedded_reading_bold_italic().expect("内嵌正文粗斜体必须可解析")
+    }
+
     /// 尝试从系统加载中文字体;成功返回 Some。
     fn system_cjk() -> Option<Self> {
         let sys_start = std::time::Instant::now();
@@ -253,7 +304,7 @@ impl Font {
     }
 }
 
-/// 多字族字体集: 等宽脸 + 等宽粗体脸 + 正文三档(轻/常规/粗)。
+/// 多字族字体集: 等宽脸 + 等宽粗体脸 + 正文三档(轻/常规/粗) + 正文真斜体两脸。
 ///
 /// 等宽脸沿用 [`Font::load`] 策略(内嵌优先,系统兜底);其余各脸**懒加载**
 /// ——首次 `get(对应族)` 才解析
@@ -270,6 +321,10 @@ pub struct FontSet {
     reading_regular: std::sync::OnceLock<Option<Font>>,
     /// 正文粗体脸;同为懒加载 + 失败降级缓存。
     reading_bold: std::sync::OnceLock<Option<Font>>,
+    /// 正文斜体脸;同为懒加载 + 失败降级缓存(降级 Reading)。
+    reading_italic: std::sync::OnceLock<Option<Font>>,
+    /// 正文粗斜体脸;同为懒加载 + 失败降级缓存(降级 ReadingBold)。
+    reading_bold_italic: std::sync::OnceLock<Option<Font>>,
 }
 
 impl FontSet {
@@ -281,6 +336,8 @@ impl FontSet {
             reading: std::sync::OnceLock::new(),
             reading_regular: std::sync::OnceLock::new(),
             reading_bold: std::sync::OnceLock::new(),
+            reading_italic: std::sync::OnceLock::new(),
+            reading_bold_italic: std::sync::OnceLock::new(),
         }
     }
 
@@ -328,8 +385,31 @@ impl FontSet {
         }
     }
 
+    /// 正文斜体脸解析结果归一: 失败降级 [`None`] 并记 error(测试注入口)。
+    fn resolve_reading_italic(parsed: Result<Font, FontError>) -> Option<Font> {
+        match parsed {
+            Ok(font) => Some(font),
+            Err(e) => {
+                log::error!("内嵌正文斜体解析失败({e}),正文斜体降级正文 SemiBold 直立脸");
+                None
+            }
+        }
+    }
+
+    /// 正文粗斜体脸解析结果归一: 失败降级 [`None`] 并记 error(测试注入口)。
+    fn resolve_reading_bold_italic(parsed: Result<Font, FontError>) -> Option<Font> {
+        match parsed {
+            Ok(font) => Some(font),
+            Err(e) => {
+                log::error!("内嵌正文粗斜体解析失败({e}),正文粗斜体降级正文粗体直立脸");
+                None
+            }
+        }
+    }
+
     /// 取指定字族字体;除等宽脸外首次取用才解析,不可用时按族回退:
-    /// 正文脸 → 等宽脸;等宽粗体脸 → 等宽脸;正文轻脸/粗体脸 → 正文脸(再退等宽脸)。
+    /// 正文脸 → 等宽脸;等宽粗体脸 → 等宽脸;正文轻脸/粗体脸 → 正文脸(再退等宽脸);
+    /// 正文斜体脸 → 正文脸;正文粗斜体脸 → 正文粗体脸(再退正文脸/等宽脸)。
     pub fn get(&self, family: FontFamily) -> &Font {
         match family {
             FontFamily::Mono => &self.mono,
@@ -353,6 +433,18 @@ impl FontSet {
                 .get_or_init(|| Self::resolve_reading_bold(Font::try_embedded_reading_bold()))
                 .as_ref()
                 .unwrap_or_else(|| self.get(FontFamily::Reading)),
+            FontFamily::ReadingItalic => self
+                .reading_italic
+                .get_or_init(|| Self::resolve_reading_italic(Font::try_embedded_reading_italic()))
+                .as_ref()
+                .unwrap_or_else(|| self.get(FontFamily::Reading)),
+            FontFamily::ReadingBoldItalic => self
+                .reading_bold_italic
+                .get_or_init(|| {
+                    Self::resolve_reading_bold_italic(Font::try_embedded_reading_bold_italic())
+                })
+                .as_ref()
+                .unwrap_or_else(|| self.get(FontFamily::ReadingBold)),
         }
     }
 }
@@ -470,6 +562,8 @@ mod tests {
             reading: std::sync::OnceLock::from(degraded),
             reading_regular: std::sync::OnceLock::new(),
             reading_bold: std::sync::OnceLock::new(),
+            reading_italic: std::sync::OnceLock::new(),
+            reading_bold_italic: std::sync::OnceLock::new(),
         };
         assert_eq!(
             set.get(FontFamily::Reading).source(),
@@ -515,6 +609,16 @@ mod tests {
             FontFamily::ReadingRegular.line_height_min_mul(),
             Some(1.6),
             "轻脸同阅读族口径: 松行距下限（SPEC-ui-type-hierarchy）"
+        );
+        assert_eq!(
+            FontFamily::ReadingItalic.line_height_min_mul(),
+            Some(1.6),
+            "斜体同阅读族口径: 松行距下限（SPEC-reading-italic）"
+        );
+        assert_eq!(
+            FontFamily::ReadingBoldItalic.line_height_min_mul(),
+            Some(1.6),
+            "粗斜体同阅读族口径: 松行距下限（SPEC-reading-italic）"
         );
         assert_eq!(FontFamily::Mono.line_height_min_mul(), None);
         assert_eq!(
@@ -594,6 +698,8 @@ mod tests {
             reading: std::sync::OnceLock::from(Some(Font::embedded_reading())),
             reading_regular: std::sync::OnceLock::new(),
             reading_bold: std::sync::OnceLock::from(degraded),
+            reading_italic: std::sync::OnceLock::new(),
+            reading_bold_italic: std::sync::OnceLock::new(),
         };
         assert_eq!(
             set.get(FontFamily::ReadingBold).source(),
@@ -701,6 +807,8 @@ mod tests {
             reading: std::sync::OnceLock::from(Some(Font::embedded_reading())),
             reading_regular: std::sync::OnceLock::new(),
             reading_bold: std::sync::OnceLock::new(),
+            reading_italic: std::sync::OnceLock::new(),
+            reading_bold_italic: std::sync::OnceLock::new(),
         };
         assert_eq!(
             set.get(FontFamily::MonoBold).source(),
@@ -787,6 +895,8 @@ mod tests {
             reading: std::sync::OnceLock::from(Some(Font::embedded_reading())),
             reading_regular: std::sync::OnceLock::from(degraded),
             reading_bold: std::sync::OnceLock::new(),
+            reading_italic: std::sync::OnceLock::new(),
+            reading_bold_italic: std::sync::OnceLock::new(),
         };
         assert_eq!(
             set.get(FontFamily::ReadingRegular).source(),
@@ -807,16 +917,18 @@ mod tests {
         'µ', '☎', '⚽', '☀', '☁', '･',
     ];
 
-    /// 五张内嵌脸逐张覆盖 24 符号（SPEC-symbol-coverage-2026-12-16）：
+    /// 七张内嵌脸逐张覆盖 24 符号（SPEC-symbol-coverage-2026-12-16；斜体两脸并入）：
     /// 缺字会落到无轮廓 `.notdef` 渲染成空白——补子集后 cmap 必须命中。
     #[test]
-    fn embedded_five_faces_cover_symbol_extras() {
+    fn embedded_all_faces_cover_symbol_extras() {
         let faces = [
             ("mono", Font::embedded_mono()),
             ("mono_bold", Font::embedded_mono_bold()),
             ("reading", Font::embedded_reading()),
             ("reading_regular", Font::embedded_reading_regular()),
             ("reading_bold", Font::embedded_reading_bold()),
+            ("reading_italic", Font::embedded_reading_italic()),
+            ("reading_bold_italic", Font::embedded_reading_bold_italic()),
         ];
         for (name, font) in &faces {
             for &ch in &SYMBOL_EXTRAS {
@@ -830,16 +942,18 @@ mod tests {
         }
     }
 
-    /// 五张内嵌脸 24 符号 @16px 栅格化位图非空且 advance > 0
+    /// 七张内嵌脸 24 符号 @16px 栅格化位图非空且 advance > 0
     /// （SPEC-symbol-coverage-2026-12-16）：防「cmap 有但轮廓空」。
     #[test]
-    fn embedded_five_faces_rasterize_symbol_extras() {
+    fn embedded_all_faces_rasterize_symbol_extras() {
         let faces = [
             ("mono", Font::embedded_mono()),
             ("mono_bold", Font::embedded_mono_bold()),
             ("reading", Font::embedded_reading()),
             ("reading_regular", Font::embedded_reading_regular()),
             ("reading_bold", Font::embedded_reading_bold()),
+            ("reading_italic", Font::embedded_reading_italic()),
+            ("reading_bold_italic", Font::embedded_reading_bold_italic()),
         ];
         for (name, font) in &faces {
             for &ch in &SYMBOL_EXTRAS {
@@ -858,5 +972,181 @@ mod tests {
                 );
             }
         }
+    }
+
+    // ---- 真斜体（SPEC-reading-italic-2026-12-16）：ReadingItalic / ReadingBoldItalic ----
+
+    #[test]
+    fn embedded_reading_italic_parses_and_covers_cjk_latin_punctuation() {
+        let font = Font::embedded_reading_italic();
+        for ch in [
+            '你', '好', 'A', 'z', '0', '9', '，', '。', '：', '—', '·', '+',
+        ] {
+            assert_ne!(
+                font.inner.lookup_glyph_index(ch),
+                0,
+                "内嵌正文斜体必须覆盖 '{ch}'"
+            );
+        }
+    }
+
+    #[test]
+    fn embedded_reading_bold_italic_parses_and_covers_cjk_latin_punctuation() {
+        let font = Font::embedded_reading_bold_italic();
+        for ch in [
+            '你', '好', 'A', 'z', '0', '9', '，', '。', '：', '—', '·', '+',
+        ] {
+            assert_ne!(
+                font.inner.lookup_glyph_index(ch),
+                0,
+                "内嵌正文粗斜体必须覆盖 '{ch}'"
+            );
+        }
+    }
+
+    /// 真斜体与直立是两张脸：来源描述不同，栅格位图不同。
+    /// 观测注：斜体与直立 **advance 逐值相同**（同 hmtx），度量分不出，
+    /// 身份必须靠位图/UV 对照（SPEC-reading-italic §0.4）。
+    #[test]
+    fn embedded_reading_italic_is_distinct_face_from_reading() {
+        let reading = Font::embedded_reading();
+        let italic = Font::embedded_reading_italic();
+        assert_ne!(
+            reading.source(),
+            italic.source(),
+            "斜体与正文脸来源描述应不同"
+        );
+        let (_, upright_bitmap) = reading.inner.rasterize('A', 16.0);
+        let (_, italic_bitmap) = italic.inner.rasterize('A', 16.0);
+        assert_ne!(
+            upright_bitmap, italic_bitmap,
+            "斜体与直立 'A' 栅格位图应不同（斜切轮廓）"
+        );
+    }
+
+    /// 粗斜体与粗直立是两张脸：来源描述不同，栅格位图不同。
+    #[test]
+    fn embedded_reading_bold_italic_is_distinct_face_from_reading_bold() {
+        let bold = Font::embedded_reading_bold();
+        let bold_italic = Font::embedded_reading_bold_italic();
+        assert_ne!(
+            bold.source(),
+            bold_italic.source(),
+            "粗斜体与正文粗体脸来源描述应不同"
+        );
+        let (_, upright_bitmap) = bold.inner.rasterize('A', 16.0);
+        let (_, italic_bitmap) = bold_italic.inner.rasterize('A', 16.0);
+        assert_ne!(
+            upright_bitmap, italic_bitmap,
+            "粗斜体与粗直立 'A' 栅格位图应不同（斜切轮廓）"
+        );
+    }
+
+    /// 懒加载（SPEC-reading-italic）：load/其它族取用不解析斜体脸；
+    /// 首次 get(ReadingItalic) 才解析并缓存。
+    #[test]
+    fn fontset_reading_italic_parses_lazily_on_first_get() {
+        let set = FontSet::load();
+        assert!(
+            set.reading_italic.get().is_none(),
+            "load 后正文斜体脸必须未解析（懒加载）"
+        );
+        let _ = set.get(FontFamily::Mono);
+        let _ = set.get(FontFamily::Reading);
+        let _ = set.get(FontFamily::ReadingBold);
+        assert!(
+            set.reading_italic.get().is_none(),
+            "get(Mono)/get(Reading)/get(ReadingBold) 不得触发斜体解析"
+        );
+        let first = set.get(FontFamily::ReadingItalic);
+        assert!(
+            matches!(set.reading_italic.get(), Some(Some(_))),
+            "首次 get(ReadingItalic) 必须触发解析且成功"
+        );
+        assert_eq!(
+            first.source(),
+            set.get(FontFamily::ReadingItalic).source(),
+            "解析结果必须缓存，不重复解析"
+        );
+    }
+
+    /// 懒加载（SPEC-reading-italic）：首次 get(ReadingBoldItalic) 才解析并缓存。
+    #[test]
+    fn fontset_reading_bold_italic_parses_lazily_on_first_get() {
+        let set = FontSet::load();
+        assert!(
+            set.reading_bold_italic.get().is_none(),
+            "load 后正文粗斜体脸必须未解析（懒加载）"
+        );
+        let _ = set.get(FontFamily::Mono);
+        let _ = set.get(FontFamily::Reading);
+        let _ = set.get(FontFamily::ReadingItalic);
+        assert!(
+            set.reading_bold_italic.get().is_none(),
+            "get(Mono)/get(Reading)/get(ReadingItalic) 不得触发粗斜体解析"
+        );
+        let first = set.get(FontFamily::ReadingBoldItalic);
+        assert!(
+            matches!(set.reading_bold_italic.get(), Some(Some(_))),
+            "首次 get(ReadingBoldItalic) 必须触发解析且成功"
+        );
+        assert_eq!(
+            first.source(),
+            set.get(FontFamily::ReadingBoldItalic).source(),
+            "解析结果必须缓存，不重复解析"
+        );
+    }
+
+    /// 降级（SPEC-reading-italic）：斜体脸解析失败 → 降级 Reading（直立），不 panic。
+    #[test]
+    fn fontset_reading_italic_failure_degrades_to_reading_without_panic() {
+        let degraded = FontSet::resolve_reading_italic(Err(FontError::Parse("坏字节".into())));
+        assert!(degraded.is_none(), "解析失败必须降级 None");
+        let set = FontSet {
+            mono: Font::embedded_mono(),
+            mono_bold: std::sync::OnceLock::new(),
+            reading: std::sync::OnceLock::from(Some(Font::embedded_reading())),
+            reading_regular: std::sync::OnceLock::new(),
+            reading_bold: std::sync::OnceLock::new(),
+            reading_italic: std::sync::OnceLock::from(degraded),
+            reading_bold_italic: std::sync::OnceLock::new(),
+        };
+        assert_eq!(
+            set.get(FontFamily::ReadingItalic).source(),
+            set.get(FontFamily::Reading).source(),
+            "斜体脸不可用时 get(ReadingItalic) 必须回退正文 Reading 脸"
+        );
+        assert_ne!(
+            set.get(FontFamily::ReadingItalic).source(),
+            set.get(FontFamily::Mono).source(),
+            "斜体脸不可用时不得回退等宽脸"
+        );
+    }
+
+    /// 降级（SPEC-reading-italic）：粗斜体脸解析失败 → 降级 ReadingBold（直立粗），
+    /// 不 panic。
+    #[test]
+    fn fontset_reading_bold_italic_failure_degrades_to_reading_bold_without_panic() {
+        let degraded = FontSet::resolve_reading_bold_italic(Err(FontError::Parse("坏字节".into())));
+        assert!(degraded.is_none(), "解析失败必须降级 None");
+        let set = FontSet {
+            mono: Font::embedded_mono(),
+            mono_bold: std::sync::OnceLock::new(),
+            reading: std::sync::OnceLock::new(),
+            reading_regular: std::sync::OnceLock::new(),
+            reading_bold: std::sync::OnceLock::from(Some(Font::embedded_reading_bold())),
+            reading_italic: std::sync::OnceLock::new(),
+            reading_bold_italic: std::sync::OnceLock::from(degraded),
+        };
+        assert_eq!(
+            set.get(FontFamily::ReadingBoldItalic).source(),
+            set.get(FontFamily::ReadingBold).source(),
+            "粗斜体脸不可用时 get(ReadingBoldItalic) 必须回退 ReadingBold 直立粗脸"
+        );
+        assert_ne!(
+            set.get(FontFamily::ReadingBoldItalic).source(),
+            set.get(FontFamily::Mono).source(),
+            "粗斜体脸不可用时不得回退等宽脸"
+        );
     }
 }

@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 # @author 十四叔
 # @date 2026/12/14
-"""从 Sarasa Gothic SC (静态 TTF) 导出三张正文子集：
+"""从 Sarasa Gothic SC (静态 TTF) 导出五张正文子集：
+- assets/fonts/ofl-reading-italic.ttf = SemiBold Italic (600) 正文斜体，
+  配 SemiBold 正文（`*斜体*` 真倾斜，SPEC-reading-italic-2026-12-16）
+- assets/fonts/ofl-reading-bold-italic.ttf = Bold Italic (700) 正文粗斜体，
+  配 Bold 粗体（`***粗斜***`，SPEC-reading-italic-2026-12-16）
 - assets/fonts/ofl-reading-regular.ttf = Regular (400) 次要信息轻脸
   （UI 字重分层第三档，SPEC-ui-type-hierarchy-2026-12-15）
 - assets/fonts/ofl-reading.ttf       = SemiBold (600) 正文字重（与默认 UI 等宽脸
@@ -37,8 +41,10 @@ CHARSET_FILE = REPO_ROOT / "tools" / "gb2312-charset.txt"
 EXTRA_FILE = REPO_ROOT / "tools" / "glyph-extras.txt"
 OUTPUT_DIR = REPO_ROOT / "assets" / "fonts"
 SIZE_LIMIT = 3 * 1024 * 1024  # 3 MB, 与 tests/assets.rs 断言一致
-# (源字体文件名, 输出文件名, 用途) —— 三张正文脸一起重出。
+# (源字体文件名, 输出文件名, 用途) —— 五张正文脸一起重出。
 FACES = [
+    ("SarasaGothicSC-SemiBoldItalic.ttf", "ofl-reading-italic.ttf", "正文斜体 SemiBold Italic (600)"),
+    ("SarasaGothicSC-BoldItalic.ttf", "ofl-reading-bold-italic.ttf", "正文粗斜体 Bold Italic (700)"),
     ("SarasaGothicSC-Regular.ttf", "ofl-reading-regular.ttf", "正文 Regular (400)"),
     ("SarasaGothicSC-SemiBold.ttf", "ofl-reading.ttf", "正文 SemiBold (600)"),
     ("SarasaGothicSC-Bold.ttf", "ofl-reading-bold.ttf", "正文粗体 Bold (700)"),
