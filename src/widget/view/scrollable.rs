@@ -76,6 +76,9 @@ type VisibleBinding = Box<dyn Fn(&dyn std::any::Any) -> (u64, f32, f32)>;
 /// 跟随底部绑定闭包: 每帧从应用状态读取 revision。
 type FollowBinding = Box<dyn Fn(&dyn std::any::Any) -> u64>;
 
+/// 换文档重置绑定闭包: 每帧从应用状态读取 revision。
+type ResetBinding = Box<dyn Fn(&dyn std::any::Any) -> u64>;
+
 /// 主题绑定：每帧从应用状态产出随主题流动的颜色。
 type ThemeBinding = Box<dyn Fn(&dyn std::any::Any) -> ScrollableColors>;
 
@@ -148,6 +151,12 @@ pub struct Scrollable {
     /// 贴底钉（初始钉上）：用户滚离底部即解钉，滚回底部再钉上；
     /// 只有钉着时 revision 变化才吸底（长回答上滚不得被拽回）。
     follow_pinned: bool,
+    /// 换文档重置绑定闭包（整份内容替换，如切换会话）。
+    reset_binding: Option<ResetBinding>,
+    /// 已应用的换文档重置 revision；变化时强制吸底并重新钉底。
+    reset_rev: u64,
+    /// 本帧是否需要换文档重置（在 layout 拿到内容高度后执行）。
+    reset_pending: bool,
     /// 滚动条 hover 态（交互反馈硬规则：可悬停元素必须有可见反馈）——
     /// 悬停在滚动条条带内时滑块加深、轨道加宽。
     scrollbar_hover: Cell<bool>,
@@ -207,6 +216,9 @@ impl Scrollable {
             follow_rev: 0,
             follow_pending: false,
             follow_pinned: true,
+            reset_binding: None,
+            reset_rev: 0,
+            reset_pending: false,
             scrollbar_hover: Cell::new(false),
             dragging_thumb: false,
             drag_vertical: true,
@@ -257,6 +269,23 @@ impl Scrollable {
             f(state
                 .downcast_ref::<S>()
                 .expect("Scrollable 跟随底部绑定的状态类型不匹配"))
+        }));
+        self
+    }
+
+    /// 绑定「换文档重置」：revision 变化时无视贴底钉，在下一帧布局完成后
+    /// 把纵向偏移吸到底部并重新钉底（横向归零）。
+    ///
+    /// 与 [`Self::bind_follow_bottom`] 的分工：后者跟随同一份内容的增量
+    /// （流式输出），用户上滚解钉后不拽回；本绑定表达整份内容被替换
+    /// （如切换会话、换文档）。旧文档的偏移不能带进新文档：若旧偏移超过
+    /// 新文档底部，非钉底态按暂态越界锚定规则不会被钳回，新文档整页落在
+    /// 视口上方而空白。重置同时恢复钉底，新文档后续增量照常跟随。
+    pub fn bind_reset_bottom<S: 'static>(mut self, f: impl Fn(&S) -> u64 + 'static) -> Self {
+        self.reset_binding = Some(Box::new(move |state: &dyn std::any::Any| {
+            f(state
+                .downcast_ref::<S>()
+                .expect("Scrollable 换文档重置绑定的状态类型不匹配"))
         }));
         self
     }
@@ -846,6 +875,13 @@ impl Widget for Scrollable {
                 self.follow_pending = true;
             }
         }
+        if let Some(binding) = &self.reset_binding {
+            let rev = binding(state);
+            if rev != self.reset_rev {
+                self.reset_rev = rev;
+                self.reset_pending = true;
+            }
+        }
         if let Some(binding) = &self.visible_binding {
             let (rev, top, height) = binding(state);
             // 视口未就绪 (首帧 sync 在 layout 前, viewport 仍为 ZERO) 时不消费
@@ -883,6 +919,15 @@ impl Widget for Scrollable {
             },
             texts,
         );
+        // 换文档重置：整份内容已替换，旧偏移不得带进新文档（旧偏移越界会
+        // 整页落在视口上方而空白）；无视钉底强制吸底、重新钉底并把横向归零。
+        if self.reset_pending {
+            self.reset_pending = false;
+            self.follow_pinned = true;
+            self.scroll_offset.x = 0.0;
+            self.scroll_offset.y = self.max_offset().y;
+            self.clamp_offset();
+        }
         // 跟随底部：内容高度已定, 此刻吸附才是真正的最底部 (sync 时尺寸还旧)。
         // 只有钉着才吸——用户上滚后新内容到达不得拽回（2026-12-07 条 16）。
         if self.follow_pending {
@@ -1367,6 +1412,77 @@ mod tests {
         scroll.sync(&1u64);
         scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
         assert_eq!(scroll.scroll_offset.y, 850.0, "越界态 rev 不吸底");
+    }
+
+    /// 2026-12-16 报修（切会话空白，主题切换后复现）：换文档重置绑定在
+    /// revision 变化时无视贴底钉，强制吸底并重新钉底——旧偏移不得越界带进
+    /// 新文档（旧实现非钉底态偏移留 850 越出新内容，整页空白）。
+    #[test]
+    fn reset_bottom_forces_bottom_when_unpinned_and_content_shrinks() {
+        struct State {
+            follow_rev: u64,
+            reset_rev: u64,
+        }
+        let h = Rc::new(RefCell::new(1000.0f32));
+        let mut texts = TextBatch::new();
+        let mut scroll = Scrollable::new(ShrinkProbe { h: Rc::clone(&h) })
+            .scroll_speed(1.0)
+            .bind_follow_bottom(|s: &State| s.follow_rev)
+            .bind_reset_bottom(|s: &State| s.reset_rev);
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        // 长会话里上滚：非钉底，offset 850（max 900）。
+        scroll.handle_wheel((0.0, -850.0));
+        assert_eq!(scroll.scroll_offset.y, 850.0);
+        assert!(!scroll.follow_pinned);
+        // 换到更短会话（内容 300 → max 200）：重置 revision 变化。
+        *h.borrow_mut() = 300.0;
+        scroll.sync(&State {
+            follow_rev: 1,
+            reset_rev: 1,
+        });
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        assert_eq!(scroll.scroll_offset.y, 200.0, "换文档必须吸到新文档底部");
+        assert!(scroll.follow_pinned, "换文档后恢复贴底跟随");
+        // 新文档里的后续增量仍走跟随语义（非换文档不被重置拽回）。
+        scroll.handle_wheel((0.0, 150.0));
+        assert_eq!(scroll.scroll_offset.y, 50.0);
+        assert!(!scroll.follow_pinned);
+        scroll.sync(&State {
+            follow_rev: 2,
+            reset_rev: 1,
+        });
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        assert_eq!(
+            scroll.scroll_offset.y, 50.0,
+            "reset rev 未变不得拽回用户上滚"
+        );
+    }
+
+    /// 换文档重置对更长的新文档同样生效：不沿用旧文档的中段偏移。
+    #[test]
+    fn reset_bottom_positions_longer_new_document_at_bottom() {
+        struct State {
+            follow_rev: u64,
+            reset_rev: u64,
+        }
+        let h = Rc::new(RefCell::new(1000.0f32));
+        let mut texts = TextBatch::new();
+        let mut scroll = Scrollable::new(ShrinkProbe { h: Rc::clone(&h) })
+            .scroll_speed(1.0)
+            .bind_follow_bottom(|s: &State| s.follow_rev)
+            .bind_reset_bottom(|s: &State| s.reset_rev);
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        scroll.handle_wheel((0.0, -500.0));
+        assert_eq!(scroll.scroll_offset.y, 500.0);
+        assert!(!scroll.follow_pinned);
+        *h.borrow_mut() = 2000.0;
+        scroll.sync(&State {
+            follow_rev: 1,
+            reset_rev: 1,
+        });
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        assert_eq!(scroll.scroll_offset.y, 1900.0, "更长新文档也应从底部开始");
+        assert!(scroll.follow_pinned);
     }
 
     /// 钉底用户保持贴底（跟随语义零回退，条 16）。
