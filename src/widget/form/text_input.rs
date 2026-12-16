@@ -48,6 +48,8 @@ type ClearBinding = Box<dyn Fn(&dyn Any) -> u64>;
 
 /// 掩码显示绑定: 每帧从应用状态读取是否掩码 (true = 密文 *)。
 type MaskedBinding = Box<dyn Fn(&dyn Any) -> bool>;
+/// 占位色绑定: 每帧从应用状态取占位色 (产品侧接主题次级色)。
+type PlaceholderBinding = Box<dyn Fn(&dyn Any) -> Color>;
 
 /// 随主题流动的输入框颜色子集 (构建后仍可经 [`TextInput::bind_theme`] 每帧刷新)。
 ///
@@ -149,6 +151,8 @@ pub struct TextInput {
     placeholder: Option<String>,
     /// 占位文字颜色。
     placeholder_color: Color,
+    /// 占位色绑定 (每帧刷新; 见 [`TextInput::bind_placeholder_color`])。
+    placeholder_binding: Option<PlaceholderBinding>,
     /// 占位文字相对正常 baseline 的垂直偏移 (正=下, 负=上)。
     /// 产品层可据此微调占位文字位置, 不影响光标/输入文字。
     placeholder_offset: f32,
@@ -197,6 +201,7 @@ impl TextInput {
             dragging: false,
             placeholder: None,
             placeholder_color: Color::from_srgb8(160, 160, 160),
+            placeholder_binding: None,
             placeholder_offset: 0.0,
             control_height: theme.control_height(),
         }
@@ -217,6 +222,17 @@ impl TextInput {
                 .downcast_ref::<S>()
                 .expect("TextInput 主题绑定的状态类型不匹配");
             TextInputColors::from_theme(&f(state))
+        }));
+        self
+    }
+
+    /// 绑定占位色: 每帧从应用状态取色 (明暗切换时占位符跟随主题次级色)。
+    pub fn bind_placeholder_color<S: 'static>(mut self, f: impl Fn(&S) -> Color + 'static) -> Self {
+        self.placeholder_binding = Some(Box::new(move |state: &dyn Any| {
+            let state = state
+                .downcast_ref::<S>()
+                .expect("TextInput 占位色绑定的状态类型不匹配");
+            f(state)
         }));
         self
     }
@@ -566,6 +582,9 @@ impl Widget for TextInput {
             self.caret_color = c.caret;
             self.border_color = c.border;
             self.focus_border_color = c.focus_border;
+        }
+        if let Some(binding) = &self.placeholder_binding {
+            self.placeholder_color = binding(state);
         }
     }
 
@@ -1027,6 +1046,32 @@ mod tests {
             input.focus_border_color,
             Color::from_srgb8(4, 5, 6),
             "焦点边框色 = 新主题的 accent"
+        );
+    }
+
+    #[test]
+    fn bind_placeholder_color_refreshes_each_frame() {
+        use crate::theme::{ScenePalette, SceneTheme};
+
+        struct S(SceneTheme);
+        let scene = SceneTheme::new(ScenePalette {
+            base: Color::WHITE,
+            accent: Color::WHITE,
+            text_primary: Color::WHITE,
+            text_secondary: Color::from_srgb8(13, 14, 15),
+            surface: Color::WHITE,
+            surface_input: Color::WHITE,
+            backdrop_light: Color::WHITE,
+            backdrop_dark: Color::WHITE,
+        });
+        let mut input = TextInput::themed(&LightTheme)
+            .placeholder("提示", Color::from_srgb8(9, 9, 9))
+            .bind_placeholder_color(|s: &S| s.0.text_secondary());
+        input.sync(&S(scene));
+        assert_eq!(
+            input.placeholder_color,
+            Color::from_srgb8(13, 14, 15),
+            "占位色应每帧从绑定取新主题次级色"
         );
     }
 

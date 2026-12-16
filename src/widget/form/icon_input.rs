@@ -220,6 +220,12 @@ impl IconInput {
         self
     }
 
+    /// 绑定占位色：透传内层 [`TextInput::bind_placeholder_color`]。
+    pub fn bind_placeholder_color<S: 'static>(mut self, f: impl Fn(&S) -> Color + 'static) -> Self {
+        self.input = self.input.bind_placeholder_color(f);
+        self
+    }
+
     /// 设置文本变化回调。
     pub fn on_change<M: 'static>(mut self, f: impl Fn(&str) -> M + 'static) -> Self {
         self.input = self.input.on_change(f);

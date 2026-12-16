@@ -22,6 +22,8 @@ const BLINK_PERIOD: f32 = 0.5;
 
 /// 主题绑定：每帧从应用状态产出随主题流动的颜色。
 type ThemeBinding = Box<dyn Fn(&dyn Any) -> TextAreaColors>;
+/// 占位色绑定：每帧从应用状态取占位色（产品侧接主题次级色）。
+type PlaceholderBinding = Box<dyn Fn(&dyn Any) -> Color>;
 
 /// 随主题流动的多行输入框颜色子集 (构建后仍可经 [`TextArea::bind_theme`] 每帧刷新)。
 ///
@@ -73,6 +75,8 @@ pub struct TextArea {
     placeholder: Option<String>,
     /// 占位颜色。
     placeholder_color: Color,
+    /// 占位色绑定（每帧刷新；见 [`TextArea::bind_placeholder_color`]）。
+    placeholder_binding: Option<PlaceholderBinding>,
     /// 输入回灌绑定 (代次门控; 见 [`TextArea::bind_set`])。
     set_binding: Option<SetBinding>,
     /// 上次见到的回灌代次。
@@ -90,6 +94,9 @@ pub struct TextArea {
     color: Color,
     /// 背景色。
     background: Color,
+    /// 背景色是否由调用方显式指定（`background()`）；显式指定后 `bind_theme`
+    /// 不再覆盖（聊天输入卡用透明底让卡面承托）。
+    background_explicit: bool,
     /// 选中背景色。
     selection_color: Color,
     /// 光标颜色。
@@ -144,6 +151,7 @@ impl TextArea {
             aux_font_family: FontFamily::Mono,
             color: colors.text,
             background: colors.background,
+            background_explicit: false,
             selection_color: colors.selection,
             caret_color: colors.caret,
             padding: Edges::symmetric(theme.spacing_md(), theme.spacing_sm()),
@@ -164,6 +172,7 @@ impl TextArea {
             blur_cb: None,
             placeholder: None,
             placeholder_color: Color::from_srgb8(160, 160, 160),
+            placeholder_binding: None,
             set_binding: None,
             last_set_rev: 0,
             dragging: false,
@@ -186,6 +195,17 @@ impl TextArea {
                 .downcast_ref::<S>()
                 .expect("TextArea 主题绑定的状态类型不匹配");
             TextAreaColors::from_theme(&f(state))
+        }));
+        self
+    }
+
+    /// 绑定占位色：每帧从应用状态取色（明暗切换时占位符跟随主题次级色）。
+    pub fn bind_placeholder_color<S: 'static>(mut self, f: impl Fn(&S) -> Color + 'static) -> Self {
+        self.placeholder_binding = Some(Box::new(move |state: &dyn Any| {
+            let state = state
+                .downcast_ref::<S>()
+                .expect("TextArea 占位色绑定的状态类型不匹配");
+            f(state)
         }));
         self
     }
@@ -224,6 +244,7 @@ impl TextArea {
     /// 设置背景色。
     pub fn background(mut self, color: Color) -> Self {
         self.background = color;
+        self.background_explicit = true;
         self
     }
 
@@ -518,11 +539,16 @@ impl Widget for TextArea {
         if let Some(binding) = &self.theme_binding {
             let c = binding(state);
             self.color = c.text;
-            self.background = c.background;
+            if !self.background_explicit {
+                self.background = c.background;
+            }
             self.selection_color = c.selection;
             self.caret_color = c.caret;
             self.border_color = c.border;
             self.focus_border_color = c.focus_border;
+        }
+        if let Some(binding) = &self.placeholder_binding {
+            self.placeholder_color = binding(state);
         }
     }
 
@@ -934,6 +960,61 @@ mod tests {
             area.focus_border_color,
             Color::from_srgb8(4, 5, 6),
             "焦点边框色 = 新主题的 accent"
+        );
+    }
+
+    #[test]
+    fn bind_placeholder_color_refreshes_each_frame() {
+        use crate::theme::{ScenePalette, SceneTheme};
+
+        fn scene(secondary: Color) -> SceneTheme {
+            SceneTheme::new(ScenePalette {
+                base: Color::WHITE,
+                accent: Color::WHITE,
+                text_primary: Color::WHITE,
+                text_secondary: secondary,
+                surface: Color::WHITE,
+                surface_input: Color::WHITE,
+                backdrop_light: Color::WHITE,
+                backdrop_dark: Color::WHITE,
+            })
+        }
+        struct S(SceneTheme);
+
+        let mut area = TextArea::themed(&LightTheme)
+            .placeholder("提示", Color::from_srgb8(9, 9, 9))
+            .bind_placeholder_color(|s: &S| s.0.text_secondary());
+        area.sync(&S(scene(Color::from_srgb8(7, 8, 9))));
+        assert_eq!(
+            area.placeholder_color,
+            Color::from_srgb8(7, 8, 9),
+            "占位色应每帧从绑定取新主题次级色"
+        );
+    }
+
+    #[test]
+    fn explicit_background_survives_bind_theme() {
+        use crate::theme::{ScenePalette, SceneTheme};
+
+        struct S(SceneTheme);
+        let scene = SceneTheme::new(ScenePalette {
+            base: Color::WHITE,
+            accent: Color::WHITE,
+            text_primary: Color::WHITE,
+            text_secondary: Color::WHITE,
+            surface: Color::WHITE,
+            surface_input: Color::from_srgb8(20, 20, 20),
+            backdrop_light: Color::WHITE,
+            backdrop_dark: Color::WHITE,
+        });
+        let mut area = TextArea::themed(&LightTheme)
+            .background(Color::TRANSPARENT)
+            .bind_theme(|s: &S| s.0);
+        area.sync(&S(scene));
+        assert_eq!(
+            area.background,
+            Color::TRANSPARENT,
+            "显式透明底不得被 bind_theme 覆盖回 surface_input"
         );
     }
 
