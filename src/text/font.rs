@@ -52,6 +52,18 @@ const SYSTEM_CJK_CANDIDATES: &[&str] = &[
     "WenQuanYi Micro Hei",
 ];
 
+/// 系统符号回退字体候选(SPEC-glyph-fallback-2026-12-16; 按优先级,覆盖
+/// Windows/macOS/Linux)。**只收单色轮廓符号字体**——彩色 COLR emoji 字库
+/// (Segoe UI Emoji / Apple Color Emoji / Noto Color Emoji) fontdue 只吃轮廓,
+/// 不进候选; 主族缺字时逐字回退用, 懒加载(不读缺字的产品零开销)。
+const SYSTEM_FALLBACK_CANDIDATES: &[&str] = &[
+    "Segoe UI Symbol",
+    "Apple Symbols",
+    "Noto Sans Symbols2",
+    "Noto Sans Symbols",
+    "Noto Emoji",
+];
+
 /// 字体加载错误。
 #[derive(Debug, thiserror::Error)]
 pub enum FontError {
@@ -302,6 +314,14 @@ impl Font {
     pub(crate) fn inner(&self) -> &fontdue::Font {
         &self.inner
     }
+
+    /// 字体是否覆盖该字符(cmap 命中, 非 `.notdef`)。
+    ///
+    /// 逐字回退路由用(SPEC-glyph-fallback-2026-12-16): 主族覆盖优先,
+    /// 缺字才查系统回退脸。
+    pub(crate) fn has_glyph(&self, ch: char) -> bool {
+        self.inner.lookup_glyph_index(ch) != 0
+    }
 }
 
 /// 多字族字体集: 等宽脸 + 等宽粗体脸 + 正文三档(轻/常规/粗) + 正文真斜体两脸。
@@ -325,6 +345,9 @@ pub struct FontSet {
     reading_italic: std::sync::OnceLock<Option<Font>>,
     /// 正文粗斜体脸;同为懒加载 + 失败降级缓存(降级 ReadingBold)。
     reading_bold_italic: std::sync::OnceLock<Option<Font>>,
+    /// 系统符号回退脸(SPEC-glyph-fallback-2026-12-16);首次缺字才懒加载,
+    /// `Some(None)` = 已尝试但系统无可用回退字体(缓存不重试)。
+    fallback: std::sync::OnceLock<Option<Font>>,
 }
 
 impl FontSet {
@@ -338,6 +361,7 @@ impl FontSet {
             reading_bold: std::sync::OnceLock::new(),
             reading_italic: std::sync::OnceLock::new(),
             reading_bold_italic: std::sync::OnceLock::new(),
+            fallback: std::sync::OnceLock::new(),
         }
     }
 
@@ -405,6 +429,56 @@ impl FontSet {
                 None
             }
         }
+    }
+
+    /// 系统回退脸解析（SPEC-glyph-fallback-2026-12-16）：按候选序加载首个可解析
+    /// 且覆盖探测符号（`😀` 或 `✓`）的单色轮廓符号字体；全失败返回 None。
+    fn resolve_fallback() -> Option<Font> {
+        let start = std::time::Instant::now();
+        let source = font_kit::source::SystemSource::new();
+        for family in SYSTEM_FALLBACK_CANDIDATES {
+            let fam_start = std::time::Instant::now();
+            let Ok(family_handle) = source.select_family_by_name(family) else {
+                continue;
+            };
+            let Some(handle) = family_handle.fonts().first() else {
+                continue;
+            };
+            let Ok(kit_font) = handle.load() else {
+                continue;
+            };
+            let Some(data) = kit_font.copy_font_data() else {
+                continue;
+            };
+            let Ok(font) = Font::from_bytes(&data, format!("system fallback {family}")) else {
+                continue;
+            };
+            if !font.has_glyph('😀') && !font.has_glyph('✓') {
+                log::debug!("系统回退字体 {family} 未覆盖探测符号,跳过");
+                continue;
+            }
+            log::info!(
+                "系统回退字体加载成功: {family}, 耗时 {:?}",
+                fam_start.elapsed()
+            );
+            return Some(font);
+        }
+        log::info!("未找到可用系统回退字体,耗时 {:?}", start.elapsed());
+        None
+    }
+
+    /// 系统符号回退脸（懒加载；SPEC-glyph-fallback-2026-12-16）。
+    ///
+    /// 主族缺字时逐字回退用；**首次调用**才解析系统候选，成功/失败都缓存。
+    /// 不读缺字的产品永不触发（零解析耗时、零 ~48MB 内存代价）。
+    pub fn fallback(&self) -> Option<&Font> {
+        self.fallback.get_or_init(Self::resolve_fallback).as_ref()
+    }
+
+    /// 测试观测：回退脸是否已触发加载尝试（含缓存失败）。
+    #[cfg(test)]
+    pub(crate) fn fallback_initialized(&self) -> bool {
+        self.fallback.get().is_some()
     }
 
     /// 取指定字族字体;除等宽脸外首次取用才解析,不可用时按族回退:
@@ -564,6 +638,7 @@ mod tests {
             reading_bold: std::sync::OnceLock::new(),
             reading_italic: std::sync::OnceLock::new(),
             reading_bold_italic: std::sync::OnceLock::new(),
+            fallback: std::sync::OnceLock::new(),
         };
         assert_eq!(
             set.get(FontFamily::Reading).source(),
@@ -700,6 +775,7 @@ mod tests {
             reading_bold: std::sync::OnceLock::from(degraded),
             reading_italic: std::sync::OnceLock::new(),
             reading_bold_italic: std::sync::OnceLock::new(),
+            fallback: std::sync::OnceLock::new(),
         };
         assert_eq!(
             set.get(FontFamily::ReadingBold).source(),
@@ -809,6 +885,7 @@ mod tests {
             reading_bold: std::sync::OnceLock::new(),
             reading_italic: std::sync::OnceLock::new(),
             reading_bold_italic: std::sync::OnceLock::new(),
+            fallback: std::sync::OnceLock::new(),
         };
         assert_eq!(
             set.get(FontFamily::MonoBold).source(),
@@ -897,6 +974,7 @@ mod tests {
             reading_bold: std::sync::OnceLock::new(),
             reading_italic: std::sync::OnceLock::new(),
             reading_bold_italic: std::sync::OnceLock::new(),
+            fallback: std::sync::OnceLock::new(),
         };
         assert_eq!(
             set.get(FontFamily::ReadingRegular).source(),
@@ -1110,6 +1188,7 @@ mod tests {
             reading_bold: std::sync::OnceLock::new(),
             reading_italic: std::sync::OnceLock::from(degraded),
             reading_bold_italic: std::sync::OnceLock::new(),
+            fallback: std::sync::OnceLock::new(),
         };
         assert_eq!(
             set.get(FontFamily::ReadingItalic).source(),
@@ -1137,6 +1216,7 @@ mod tests {
             reading_bold: std::sync::OnceLock::from(Some(Font::embedded_reading_bold())),
             reading_italic: std::sync::OnceLock::new(),
             reading_bold_italic: std::sync::OnceLock::from(degraded),
+            fallback: std::sync::OnceLock::new(),
         };
         assert_eq!(
             set.get(FontFamily::ReadingBoldItalic).source(),
@@ -1148,5 +1228,67 @@ mod tests {
             set.get(FontFamily::Mono).source(),
             "粗斜体脸不可用时不得回退等宽脸"
         );
+    }
+
+    // ---- 系统符号字体回退（SPEC-glyph-fallback-2026-12-16）----
+
+    /// `has_glyph` 区分主族覆盖/缺字：内嵌正文脸覆盖汉字与 24 符号，不覆盖 emoji。
+    #[test]
+    fn font_has_glyph_distinguishes_missing() {
+        let reading = Font::embedded_reading();
+        assert!(reading.has_glyph('你'), "正文脸应覆盖汉字");
+        assert!(
+            reading.has_glyph('✓'),
+            "正文脸应覆盖 24 符号（SPEC-symbol-coverage）"
+        );
+        assert!(!reading.has_glyph('😀'), "正文脸不覆盖 emoji（走系统回退）");
+    }
+
+    /// 回退候选锁（SPEC-glyph-fallback）：候选必须含 Windows 单色符号字体，
+    /// 且不得混入彩色 COLR emoji 字库（fontdue 只吃轮廓）。
+    #[test]
+    fn fallback_candidates_are_outline_symbol_fonts() {
+        assert!(
+            SYSTEM_FALLBACK_CANDIDATES.contains(&"Segoe UI Symbol"),
+            "候选应含 Segoe UI Symbol"
+        );
+        for banned in ["Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji"] {
+            assert!(
+                !SYSTEM_FALLBACK_CANDIDATES.contains(&banned),
+                "候选不得含彩色 emoji 字库: {banned}"
+            );
+        }
+    }
+
+    /// 懒加载（SPEC-glyph-fallback）：load 与各 get 不碰回退脸；首次 fallback()
+    /// 才触发系统加载尝试并缓存（成功/失败均只一次，不 panic）。
+    #[test]
+    fn fontset_fallback_loads_lazily_on_first_call() {
+        let set = FontSet::load();
+        assert!(
+            set.fallback.get().is_none(),
+            "load 后回退脸必须未初始化（懒加载）"
+        );
+        let _ = set.get(FontFamily::Mono);
+        let _ = set.get(FontFamily::Reading);
+        let _ = set.get(FontFamily::ReadingBold);
+        let _ = set.get(FontFamily::ReadingItalic);
+        assert!(set.fallback.get().is_none(), "get 各族不得触发回退脸加载");
+        let first = set.fallback();
+        assert!(
+            set.fallback.get().is_some(),
+            "首次 fallback() 必须触发加载尝试并缓存结果"
+        );
+        if let Some(font) = first {
+            assert!(
+                font.has_glyph('😀') || font.has_glyph('✓'),
+                "回退脸必须覆盖至少一个探测符号（😀 或 ✓）"
+            );
+            assert_eq!(
+                font.source(),
+                set.fallback().expect("已缓存成功").source(),
+                "回退脸解析结果必须缓存，不重复解析"
+            );
+        }
     }
 }

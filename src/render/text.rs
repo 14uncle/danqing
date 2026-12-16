@@ -17,6 +17,23 @@ use crate::text::{FontFamily, FontSet, GlyphAtlas};
 const NO_CLIP_MIN: [f32; 2] = [-1_000_000.0; 2];
 const NO_CLIP_MAX: [f32; 2] = [1_000_000.0; 2];
 
+/// 逐字字形来源（SPEC-glyph-fallback-2026-12-16）：主族覆盖的字恒走主族
+/// （不触发回退脸加载）；主族缺字时查系统回退脸，回退脸覆盖则用它，否则
+/// 仍回主族（现状 `.notdef` 空白，行为不变）。measure 与 paint 共用这一处
+/// 决策，保证宽度与绘制同源。
+fn glyph_font(fonts: &FontSet, family: FontFamily, ch: char) -> &fontdue::Font {
+    let primary = fonts.get(family);
+    if primary.has_glyph(ch) {
+        return primary.inner();
+    }
+    if let Some(fallback) = fonts.fallback() {
+        if fallback.has_glyph(ch) {
+            return fallback.inner();
+        }
+    }
+    primary.inner()
+}
+
 /// 单个字形实例的 GPU 数据布局。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -274,7 +291,7 @@ impl TextBatch {
         for ch in text.chars() {
             match self
                 .atlas
-                .get_or_rasterize(family, self.fonts.get(family).inner(), ch, phys)
+                .get_or_rasterize(family, glyph_font(&self.fonts, family, ch), ch, phys)
             {
                 Ok(info) => width += info.advance,
                 Err(err) => log::warn!("测量时栅格化失败，按 0 宽计：{err}"),
@@ -306,19 +323,20 @@ impl TextBatch {
         let baseline = baseline * self.scale;
         let atlas_size = self.atlas.size() as f32;
         for ch in text.chars() {
-            let info =
-                match self
-                    .atlas
-                    .get_or_rasterize(family, self.fonts.get(family).inner(), ch, phys)
-                {
-                    Ok(info) => info,
-                    Err(err) => {
-                        // err 必须带上: 图集已满 (AtlasError::Full) 与 fontdue 栅格化失败
-                        // 在日志里靠它区分, 与 measure 路径对称 (R1 预警线, 2026-09-22 评审)。
-                        log::warn!("字形栅格化失败，跳过：{ch:?} ({phys}px 物理)：{err}");
-                        continue;
-                    }
-                };
+            let info = match self.atlas.get_or_rasterize(
+                family,
+                glyph_font(&self.fonts, family, ch),
+                ch,
+                phys,
+            ) {
+                Ok(info) => info,
+                Err(err) => {
+                    // err 必须带上: 图集已满 (AtlasError::Full) 与 fontdue 栅格化失败
+                    // 在日志里靠它区分, 与 measure 路径对称 (R1 预警线, 2026-09-22 评审)。
+                    log::warn!("字形栅格化失败，跳过：{ch:?} ({phys}px 物理)：{err}");
+                    continue;
+                }
+            };
             if info.width > 0 {
                 // 字形落点吸附整数像素: dst 矩形与物理像素格对齐后, 线性采样
                 // 退化为逐纹素取值 —— 分数位置会让每个字形向邻像素渗色,
@@ -1291,5 +1309,126 @@ mod tests {
             direct.measure("日志", 23) / 1.5,
             "measure 与栅格化必须共用同一物理字号"
         );
+    }
+
+    // ---- 系统符号字体回退（SPEC-glyph-fallback-2026-12-16）----
+
+    /// 懒加载纪律：新建后回退脸未初始化；只读/只画主族覆盖文本（含 24 符号）
+    /// 不得触发回退脸加载。
+    #[test]
+    fn glyph_fallback_loads_lazily_only_on_missing_glyph() {
+        let mut batch = TextBatch::new();
+        assert!(
+            !batch.fonts.fallback_initialized(),
+            "新建后回退脸不得预加载"
+        );
+        let _ = batch.measure_in(FontFamily::Reading, "你好 Ab ✓ ⚠ ▼", 16);
+        batch.push_text_in(
+            FontFamily::Reading,
+            "你好 Ab ✓ ⚠ ▼",
+            0.0,
+            20.0,
+            16,
+            Color::BLACK,
+        );
+        assert!(
+            !batch.fonts.fallback_initialized(),
+            "主族覆盖文本（含 24 符号）不得触发回退脸加载"
+        );
+    }
+
+    /// 缺字回退（SPEC-glyph-fallback，环境自适应）：主族缺的字（😀）触发回退
+    /// 加载尝试；本机有 Segoe UI Symbol 时产出 1 个非空字形实例且宽度/advance
+    /// 取回退脸；无回退环境不 panic、维持现状空白（0 实例）。
+    #[test]
+    fn missing_glyph_falls_back_to_system_symbol_font() {
+        let mut measured = TextBatch::new();
+        let _ = measured.measure_in(FontFamily::Reading, "😀", 16);
+        assert!(
+            measured.fonts.fallback_initialized(),
+            "缺字应触发回退脸加载尝试"
+        );
+        let w = measured.measure_in(FontFamily::Reading, "😀", 16);
+        let mut painted = TextBatch::new();
+        painted.push_text_in(FontFamily::Reading, "😀", 0.0, 20.0, 16, Color::BLACK);
+        let inst = painted.instance_rects();
+        let fallback = painted.fonts.fallback();
+        if let Some(fb) = fallback {
+            assert_eq!(inst.len(), 1, "回退可用时 emoji 应产出 1 个字形实例");
+            assert!(
+                inst[0].size.width > 0.0 && inst[0].size.height > 0.0,
+                "回退 emoji 字形位图不得为空"
+            );
+            let adv = fb.inner().metrics('😀', 16.0).advance_width;
+            assert!(adv > 0.0, "前提: 回退脸 emoji advance 应 > 0");
+            assert!(
+                (w - adv).abs() < 0.01,
+                "measure 应按回退脸 advance: {w} vs {adv}"
+            );
+        } else {
+            assert_eq!(inst.len(), 0, "无回退环境维持现状空白（无实例）");
+        }
+    }
+
+    /// 主族优先：主族覆盖的字（✓）仍用主族字形（实例宽/高 == 主族栅格），
+    /// 且不触发回退加载；回退不抢主族的字。
+    #[test]
+    fn primary_face_still_handles_covered_chars() {
+        let mut batch = TextBatch::new();
+        batch.push_text_in(FontFamily::Reading, "✓", 0.0, 20.0, 16, Color::BLACK);
+        let inst = batch.instance_rects();
+        assert_eq!(inst.len(), 1, "✓ 应产出 1 个字形实例");
+        let (m, _) = crate::text::Font::embedded_reading()
+            .inner()
+            .rasterize('✓', 16.0);
+        assert_eq!(
+            inst[0].size.width, m.width as f32,
+            "✓ 字形宽应来自主族 Reading 脸"
+        );
+        assert_eq!(
+            inst[0].size.height, m.height as f32,
+            "✓ 字形高应来自主族 Reading 脸"
+        );
+        assert!(
+            !batch.fonts.fallback_initialized(),
+            "主族覆盖的字不得触发回退脸加载"
+        );
+    }
+
+    /// measure / paint 同源：混排（汉字 + 回退 emoji + 汉字）measure 宽度 ==
+    /// 各字实际字形 advance 之和；回退可用时 paint 产出 3 个实例且第三字
+    /// 落点按前两字（含回退 emoji）advance 推进。
+    #[test]
+    fn mixed_text_measure_matches_paint_advances() {
+        let mut batch = TextBatch::new();
+        let w_total = batch.measure_in(FontFamily::Reading, "你😀好", 16);
+        let w_you = batch.measure_in(FontFamily::Reading, "你", 16);
+        let w_emoji = batch.measure_in(FontFamily::Reading, "😀", 16);
+        let w_hao = batch.measure_in(FontFamily::Reading, "好", 16);
+        assert!(
+            (w_total - (w_you + w_emoji + w_hao)).abs() < 0.01,
+            "混排宽应为逐字 advance 之和: {w_total} vs {w_you}+{w_emoji}+{w_hao}"
+        );
+        let mut painted = TextBatch::new();
+        painted.push_text_in(FontFamily::Reading, "你😀好", 0.0, 20.0, 16, Color::BLACK);
+        let inst = painted.instance_rects();
+        let fallback = painted.fonts.fallback();
+        if let Some(fb) = fallback {
+            assert_eq!(inst.len(), 3, "回退可用时混排应产出 3 个实例");
+            let fb_adv = fb.inner().metrics('😀', 16.0).advance_width;
+            let hao_bearing_x = crate::text::Font::embedded_reading()
+                .inner()
+                .metrics('好', 16.0)
+                .xmin;
+            let expect_x = ((w_you + fb_adv) + hao_bearing_x as f32).round();
+            assert!(
+                (inst[2].origin.x - expect_x).abs() <= 1.0,
+                "第三字落点应按回退 emoji advance 推进: 实得 {} 期望 {}",
+                inst[2].origin.x,
+                expect_x
+            );
+        } else {
+            assert_eq!(inst.len(), 2, "无回退环境 emoji 不产实例（汉字 2 实例）");
+        }
     }
 }
