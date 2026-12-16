@@ -189,6 +189,20 @@ fn ofl_mono_bold_font_weight_is_bold() {
     );
 }
 
+/// 符号集契约锁（SPEC-symbol-coverage-2026-12-16）：`tools/glyph-extras.txt`
+/// 必须与 `src/text/font.rs` 测试契约的 24 符号清单逐字一致。
+#[test]
+fn glyph_extras_file_matches_contract() {
+    let path = PathBuf::from("tools").join("glyph-extras.txt");
+    let content = std::fs::read_to_string(&path)
+        .unwrap_or_else(|_| panic!("符号集文件应存在: {}", path.display()));
+    let chars: String = content.chars().filter(|c| !c.is_whitespace()).collect();
+    assert_eq!(
+        chars, "•✓✗⚠▶◀▼▽↔⇒⇐−♥♠♣♦♪❤µ☎⚽☀☁･",
+        "glyph-extras.txt 应与 24 符号契约逐字一致（勿增删/换序）"
+    );
+}
+
 #[test]
 fn ofl_license_exists() {
     let path = assets_dir().join("fonts").join("OFL.txt");

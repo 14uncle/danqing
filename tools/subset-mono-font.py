@@ -21,7 +21,9 @@
 fontdue 解析式 AA 超出小字号锐化能力, 超采样不兑现 → 改粗字重增笔画对比
 (Medium 在 Sarasa 无此档, 用 SemiBold 替)。
 
-字符集: tools/gb2312-charset.txt (6763 常用字 + 95 ASCII + 标点) + 补空格。
+字符集: tools/gb2312-charset.txt (6763 常用字 + 95 ASCII + 标点)
+      + tools/glyph-extras.txt (GB2312 外 24 个常用符号, SPEC-symbol-coverage-2026-12-16)
+      + 补空格。
 依赖: pip install fonttools
 """
 
@@ -34,6 +36,7 @@ from fontTools.ttLib import TTFont
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SOURCE_DIR = REPO_ROOT.parent / "_font_tmp" / "sarasa-mono-sc-1.0.41"
 CHARSET_FILE = REPO_ROOT / "tools" / "gb2312-charset.txt"
+EXTRA_FILE = REPO_ROOT / "tools" / "glyph-extras.txt"
 OUTPUT_DIR = REPO_ROOT / "assets" / "fonts"
 SIZE_LIMIT = 3 * 1024 * 1024  # 3 MB, 与 tests/assets.rs 断言一致
 # (源字体文件名, 输出文件名, 用途) —— 两张 UI 脸一起重出。
@@ -47,6 +50,10 @@ def main() -> None:
     source_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_SOURCE_DIR
 
     charset = CHARSET_FILE.read_text(encoding="utf-8")
+    # 符号补缺 (SPEC-symbol-coverage-2026-12-16): GB2312 外 24 个常用符号,
+    # 去空白后追加; 与 gb2312-charset.txt 分开维护, 原字符集不动。
+    extras = EXTRA_FILE.read_text(encoding="utf-8")
+    charset += "".join(ch for ch in extras if not ch.isspace())
     # 补 blank: 日志行空格常见, charset 未含; 一并纳入子集。
     charset += " \t"
     print(f"字符集: {len(charset)} 字, 源字体目录: {source_dir}")

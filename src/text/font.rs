@@ -799,4 +799,64 @@ mod tests {
             "轻脸不可用时不得回退等宽脸"
         );
     }
+
+    /// 符号集（SPEC-symbol-coverage-2026-12-16）：GB2312 外 24 个常用符号，
+    /// 与 `tools/glyph-extras.txt` 逐字一致（`tests/assets.rs` 另锁文件同步）。
+    const SYMBOL_EXTRAS: [char; 24] = [
+        '•', '✓', '✗', '⚠', '▶', '◀', '▼', '▽', '↔', '⇒', '⇐', '−', '♥', '♠', '♣', '♦', '♪', '❤',
+        'µ', '☎', '⚽', '☀', '☁', '･',
+    ];
+
+    /// 五张内嵌脸逐张覆盖 24 符号（SPEC-symbol-coverage-2026-12-16）：
+    /// 缺字会落到无轮廓 `.notdef` 渲染成空白——补子集后 cmap 必须命中。
+    #[test]
+    fn embedded_five_faces_cover_symbol_extras() {
+        let faces = [
+            ("mono", Font::embedded_mono()),
+            ("mono_bold", Font::embedded_mono_bold()),
+            ("reading", Font::embedded_reading()),
+            ("reading_regular", Font::embedded_reading_regular()),
+            ("reading_bold", Font::embedded_reading_bold()),
+        ];
+        for (name, font) in &faces {
+            for &ch in &SYMBOL_EXTRAS {
+                assert_ne!(
+                    font.inner.lookup_glyph_index(ch),
+                    0,
+                    "{name} 必须覆盖符号 {ch:?} (U+{:04X})",
+                    ch as u32
+                );
+            }
+        }
+    }
+
+    /// 五张内嵌脸 24 符号 @16px 栅格化位图非空且 advance > 0
+    /// （SPEC-symbol-coverage-2026-12-16）：防「cmap 有但轮廓空」。
+    #[test]
+    fn embedded_five_faces_rasterize_symbol_extras() {
+        let faces = [
+            ("mono", Font::embedded_mono()),
+            ("mono_bold", Font::embedded_mono_bold()),
+            ("reading", Font::embedded_reading()),
+            ("reading_regular", Font::embedded_reading_regular()),
+            ("reading_bold", Font::embedded_reading_bold()),
+        ];
+        for (name, font) in &faces {
+            for &ch in &SYMBOL_EXTRAS {
+                let (metrics, bitmap) = font.inner.rasterize(ch, 16.0);
+                assert!(
+                    metrics.width > 0 && metrics.height > 0,
+                    "{name} 符号 {ch:?} 必须栅格出位图"
+                );
+                assert!(
+                    bitmap.iter().any(|&a| a > 0),
+                    "{name} 符号 {ch:?} 位图不得全空"
+                );
+                assert!(
+                    metrics.advance_width > 0.0,
+                    "{name} 符号 {ch:?} advance 必须 > 0"
+                );
+            }
+        }
+    }
 }
