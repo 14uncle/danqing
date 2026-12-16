@@ -237,11 +237,11 @@ impl Widget for Box {
         // 且细描边落在完整像素行上满强度渲染; 子组件随表面对齐。
         let surface = area.snap_to_pixels();
         match self.border_color {
-            // 边框 = 内填充 + 环描边（2026-12-16 深色主题适配）：
-            // 旧实现先整块铺描边色、再用内缩 1px 的内填充盖住——深色主题
-            // surface_input 是白 3.1% 低透明，内填充压不住底下描边色，聚焦
-            // 边框的 accent 会透成整卡青绿（输入卡实拍）。改为描边只画边缘环，
-            // 卡片底色只来自 self.effective_color()。
+            // 边框 = 内填充 + 单实例 SDF 环描边（2026-12-16 深色主题适配）：
+            // 旧双圆角填充先整块铺描边色、再用内缩 1px 的内填充盖住——深色
+            // surface_input 是白 3.1% 低透明，压不住描边色，聚焦 accent 会透成
+            // 整卡青绿；摆点环描边又会在圆角叠压/半透明累积且实例数量随半径
+            // 暴涨。SDF 环单实例无叠压、圆角与填充共用同一套距离场。
             Some(border) => {
                 let bold = self.border_width.clamp(0.0, surface.size.width * 0.5);
                 let bold = bold.min(surface.size.height * 0.5);
@@ -259,7 +259,7 @@ impl Widget for Box {
                         (self.radius - bold).max(0.0),
                     );
                 }
-                rects.push_rounded_border(surface, border, self.radius, bold);
+                rects.push_rounded_ring(surface, border, self.radius, bold);
             }
             None => rects.push_rect(surface, self.effective_color(), self.radius),
         }
@@ -466,10 +466,8 @@ mod tests {
 
     #[test]
     fn paint_snaps_fill_and_border_to_same_pixel_grid() {
-        // 填充与描边必须共用同一份像素对齐几何: 填充按边框粗细内缩、描边
-        // 落在完整像素行上 (输入框底边发虚回归)。
-        // 2026-12-16 深色主题适配: 描边由「整块外环填充 + 内填充」改为
-        // 「内填充 + 环描边」——外环整块填充会在低 alpha 表面下透成整卡底色。
+        // 填充与描边必须共用同一份像素对齐几何: 填充按边框粗细内缩、
+        // 描边环外缘与对齐矩形一致（2026-12-16 深色主题适配起为 SDF 单实例环）。
         let theme = LightTheme;
         let box_ = Box::themed(&theme);
         let area = Rect::from_xywh(208.3, 127.553, 400.0, 65.9);
@@ -479,6 +477,8 @@ mod tests {
         box_.paint(area, &mut rects, &mut texts);
         let instances = rects.instance_rects();
         let colors = rects.instance_colors();
+        let rings = rects.instance_rings();
+        assert_eq!(instances.len(), 2, "内填充 + 环描边: {instances:?}");
         let w = box_.border_width;
         let inner_fill = instances
             .iter()
@@ -490,17 +490,12 @@ mod tests {
         assert!((inner_fill.origin.y - (snapped.origin.y + w)).abs() < 1e-4);
         assert!((inner_fill.size.width - (snapped.size.width - 2.0 * w)).abs() < 1e-4);
         assert!((inner_fill.size.height - (snapped.size.height - 2.0 * w)).abs() < 1e-4);
-        // 描边色只能落在环带，不得铺进卡片内部。
-        let border_lin = linear(theme.border());
-        let center = crate::Point::new(
-            snapped.origin.x + snapped.size.width * 0.5,
-            snapped.origin.y + snapped.size.height * 0.5,
-        );
-        for (r, c) in instances.iter().zip(&colors) {
-            if *c == border_lin {
-                assert!(!r.contains(center), "描边不得铺进卡片内部: {r:?}");
-            }
-        }
+        let ring_idx = colors
+            .iter()
+            .position(|c| *c == linear(theme.border()))
+            .expect("环描边实例应存在");
+        assert_eq!(instances[ring_idx], snapped, "环外缘贴合对齐矩形");
+        assert_eq!(rings[ring_idx], w, "环描边单实例带厚度");
         // 所有实例不得越出对齐矩形。
         let eps = 1e-4;
         let (sx0, sy0) = (snapped.origin.x, snapped.origin.y);
@@ -519,7 +514,8 @@ mod tests {
     #[test]
     fn border_does_not_tint_translucent_dark_surface() {
         // 深色主题 surface_input 是白 3.1% 低透明；描边 accent 不得被半透明
-        // 内填充透成整卡底色（2026-12-16 深色输入卡整块青绿回归锁）。
+        // 内填充透成整卡底色（2026-12-16 深色输入卡整块青绿回归锁），且描边
+        // 必须是单实例 SDF 环（不得退回整块描边填充或摆点）。
         use crate::DarkTheme;
         let theme = DarkTheme;
         let box_ = Box::new(theme.surface_input())
@@ -532,6 +528,8 @@ mod tests {
         box_.paint(area, &mut rects, &mut texts);
         let instances = rects.instance_rects();
         let colors = rects.instance_colors();
+        let rings = rects.instance_rings();
+        assert_eq!(instances.len(), 2, "只应有内填充 + 环描边两枚实例");
         let accent = linear(theme.accent());
         let surface = linear(theme.surface_input());
         assert!(
@@ -541,18 +539,11 @@ mod tests {
                 .any(|(r, c)| *c == surface && r.size.width > 390.0 && r.size.height > 110.0),
             "应有一枚 surface_input 内填充"
         );
-        let center = crate::Point::new(210.0, 80.0);
-        let mut accent_area = 0.0;
-        for (r, c) in instances.iter().zip(&colors) {
-            if *c == accent {
-                assert!(!r.contains(center), "描边色不得覆盖卡片内部: {r:?}");
-                accent_area += r.size.width * r.size.height;
-            }
-        }
-        assert!(accent_area > 0.0, "描边应存在");
-        assert!(
-            accent_area < 400.0 * 120.0 * 0.05,
-            "描边只能是 1px 环带，不得铺满卡面: {accent_area}"
-        );
+        let ring_idx = colors
+            .iter()
+            .position(|c| *c == accent)
+            .expect("accent 环描边实例应存在");
+        assert_eq!(rings[ring_idx], 1.0, "描边必须是带厚度的 SDF 环");
+        assert_eq!(instances[ring_idx], area.snap_to_pixels());
     }
 }

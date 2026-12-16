@@ -247,6 +247,24 @@ impl Button {
         self
     }
 
+    /// 绑定主题：每帧重取主题派生的禁用遮罩色（`theme.background()` @ 0.55）。
+    ///
+    /// 构造期 `disabled_scrim` 烘死启动主题色，运行时浅→深切换会让禁用钮
+    /// 盖上层浅色遮罩；产品侧需挂本绑定（与 `Tabs`/`Switch`/`TextInput`
+    /// 的 `bind_theme` 同形）。与 `bind_disabled_scrim` 二选一，后设置者生效。
+    pub fn bind_theme<S: 'static, T: Theme + 'static>(
+        mut self,
+        f: impl Fn(&S) -> T + 'static,
+    ) -> Self {
+        self.disabled_scrim_binding = Some(Box::new(move |state: &dyn Any| {
+            let state = state
+                .downcast_ref::<S>()
+                .expect("Button 主题绑定的状态类型不匹配");
+            state::disabled_scrim(&f(state))
+        }));
+        self
+    }
+
     /// 设置加载图标颜色（默认白；ghost 按钮可覆盖）。
     pub fn loading_color(mut self, color: Color) -> Self {
         self.loading_color = color;
@@ -660,6 +678,11 @@ impl Button {
     pub(crate) fn icon_color_value(&self) -> Color {
         self.icon_color
     }
+
+    /// 当前禁用遮罩色 (测试用)。
+    pub(crate) fn disabled_scrim_value(&self) -> Color {
+        self.disabled_scrim
+    }
 }
 
 #[cfg(test)]
@@ -735,6 +758,32 @@ mod tests {
         assert_eq!(button.color_value(), active, "选中时应取绑定色");
         button.sync(&(Nav { selected: false }) as &dyn Any);
         assert_eq!(button.color_value(), idle, "未选中时应回退绑定色");
+    }
+
+    #[test]
+    fn bind_theme_refreshes_disabled_scrim() {
+        use crate::theme::{ScenePalette, SceneTheme};
+
+        struct S(SceneTheme);
+        let scene = SceneTheme::new(ScenePalette {
+            base: Color::WHITE,
+            accent: Color::WHITE,
+            text_primary: Color::WHITE,
+            text_secondary: Color::WHITE,
+            surface: Color::WHITE,
+            surface_input: Color::WHITE,
+            backdrop_light: Color::WHITE,
+            backdrop_dark: Color::WHITE,
+        });
+        let mut button = Button::new(Text::new("禁用")).bind_theme(|s: &S| s.0);
+        // sync 前是构造期浅色遮罩；sync 后换成当前主题背景 @0.55。
+        assert_ne!(
+            button.disabled_scrim_value(),
+            state::disabled_scrim(&scene),
+            "前提：构造遮罩与新主题遮罩必须不同，否则测试无法证伪"
+        );
+        button.sync(&S(scene));
+        assert_eq!(button.disabled_scrim_value(), state::disabled_scrim(&scene));
     }
 
     #[test]

@@ -40,6 +40,8 @@ struct RectInstance {
     clip_min: [f32; 2],
     /// 裁剪矩形右下角 (不含)。
     clip_max: [f32; 2],
+    /// 环描边厚度（像素，0 = 实心填充；>0 = 只画外框环，内部镂空）。
+    ring: f32,
 }
 
 /// 矩形收集器：一帧内待绘制的矩形列表。
@@ -92,6 +94,24 @@ impl RectBatch {
     ///
     /// `radii` 顺序：左上、右上、右下、左下。
     pub fn push_rounded_rect(&mut self, rect: Rect, color: Color, radii: [f32; 4]) {
+        self.push_rect_instance(rect, color, radii, 0.0);
+    }
+
+    /// 添加一个圆角矩形环描边（单实例 SDF 环：外缘贴合 `rect`，向内
+    /// `thickness` 像素为实，内部镂空）。
+    ///
+    /// 与 [`Self::push_rounded_border`] 的四直边 + 圆角摆点不同：本原语是
+    /// 一枚实例，圆角由 shader SDF 精确求环，无方点叠压与半透明 alpha 累积
+    /// （2026-12-16 深色主题适配，`Box` 等带描边表面用）。
+    pub fn push_rounded_ring(&mut self, rect: Rect, color: Color, radius: f32, thickness: f32) {
+        if thickness <= 0.0 {
+            return;
+        }
+        let rect = rect.snap_to_pixels();
+        self.push_rect_instance(rect, color, [radius; 4], thickness);
+    }
+
+    fn push_rect_instance(&mut self, rect: Rect, color: Color, radii: [f32; 4], ring: f32) {
         let (clip_min, clip_max) = match self.current_clip() {
             Some(clip) => match clip.intersect(&rect) {
                 Some(intersection) => (
@@ -114,6 +134,7 @@ impl RectBatch {
             rotation: 0.0,
             clip_min,
             clip_max,
+            ring,
         });
     }
 
@@ -456,6 +477,12 @@ impl RectBatch {
         self.instances.iter().map(|i| i.radii).collect()
     }
 
+    /// 测试用：读取所有实例的环描边厚度 (不参与公开 API 契约)。
+    #[doc(hidden)]
+    pub fn instance_rings(&self) -> Vec<f32> {
+        self.instances.iter().map(|i| i.ring).collect()
+    }
+
     /// 测试用：读取所有实例的矩形 (不参与公开 API 契约)。
     #[doc(hidden)]
     pub fn instance_rects(&self) -> Vec<Rect> {
@@ -667,6 +694,7 @@ impl RectPipeline {
                 4 => Float32,   // rotation (弧度，绕矩形中心)
                 5 => Float32x2, // clip_min
                 6 => Float32x2, // clip_max
+                7 => Float32,   // ring（0 = 实心，>0 = 环描边厚度）
             ],
         };
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -827,7 +855,23 @@ mod tests {
             "线性色必须与 [f32; 4] 同对齐"
         );
         // pos(8) + size(8) + color(16) + radii(16) + rotation(4) + clip_min(8) + clip_max(8)
-        assert_eq!(size_of::<RectInstance>(), 68, "实例总布局不得变");
+        // + ring(4)（2026-12-16 SDF 环描边）
+        assert_eq!(size_of::<RectInstance>(), 72, "实例总布局不得变");
+    }
+
+    #[test]
+    fn push_rounded_ring_is_single_instance_with_thickness() {
+        let mut batch = RectBatch::new();
+        let area = Rect::from_xywh(10.3, 20.6, 100.0, 40.0);
+        batch.push_rounded_ring(area, Color::BLACK, 8.0, 1.0);
+        assert_eq!(batch.len(), 1, "环描边应为单实例（非摆点）");
+        assert_eq!(batch.instance_rects()[0], area.snap_to_pixels());
+        assert_eq!(batch.instance_rings(), vec![1.0]);
+        assert_eq!(batch.instance_radii(), vec![[8.0; 4]]);
+        // 厚度 <= 0 不绘制（与 push_rounded_border 同语义）。
+        let mut none = RectBatch::new();
+        none.push_rounded_ring(area, Color::BLACK, 8.0, 0.0);
+        assert!(none.is_empty());
     }
 
     #[test]

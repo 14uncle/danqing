@@ -21,6 +21,7 @@ struct VsOut {
     @location(4) px: vec2<f32>,        // 片段像素坐标(用于裁剪)
     @location(5) clip_min: vec2<f32>,
     @location(6) clip_max: vec2<f32>,
+    @location(7) ring: f32,            // 0 = 实心；>0 = 环描边厚度
 };
 
 @vertex
@@ -33,6 +34,7 @@ fn vs_main(
     @location(4) rotation: f32,
     @location(5) clip_min: vec2<f32>,
     @location(6) clip_max: vec2<f32>,
+    @location(7) ring: f32,
 ) -> VsOut {
     var corners = array<vec2<f32>, 6>(
         vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
@@ -67,6 +69,7 @@ fn vs_main(
     out.px = px;
     out.clip_min = clip_min;
     out.clip_max = clip_max;
+    out.ring = ring;
     return out;
 }
 
@@ -93,7 +96,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     let max_r = min(in.half_size.x, in.half_size.y);
     let r = min(in.radii, vec4<f32>(max_r));
-    let d = sd_rounded_box_per_corner(in.local, in.half_size, r);
+    let d_outer = sd_rounded_box_per_corner(in.local, in.half_size, r);
+    var d = d_outer;
+    if in.ring > 0.0 {
+        // 环描边：外轮廓内、内轮廓（向内缩 ring）外为实。
+        let inner_half = max(in.half_size - vec2<f32>(in.ring), vec2<f32>(0.0));
+        let inner_max_r = min(inner_half.x, inner_half.y);
+        let inner_r = min(max(in.radii - vec4<f32>(in.ring), vec4<f32>(0.0)), vec4<f32>(inner_max_r));
+        let d_inner = sd_rounded_box_per_corner(in.local, inner_half, inner_r);
+        d = max(d_outer, -d_inner);
+    }
     // 过渡带取距离变化率, 但不超过矩形半尺寸:
     // 1px 细线的片元最多只深入边缘 0.5px, 过渡带收窄到半尺寸后
     // 中心行才能拿到满覆盖, 细线不再随亚像素相位发虚。
