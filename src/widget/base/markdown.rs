@@ -22,8 +22,8 @@ use crate::markdown::{
     TokenClass, parse_markdown, render_markdown_capped,
 };
 use crate::render::{RectBatch, TextBatch};
-use crate::text::FontFamily;
 use crate::text::selection::{self, TextSelection};
+use crate::text::{FontBase, FontFamily, FontWeight};
 use crate::widget::{EventResult, IconKind, MsgQueue, Widget};
 use crate::{Color, Constraints, LightTheme, Point, Rect, Size, Theme};
 
@@ -442,40 +442,27 @@ impl Markdown {
 }
 
 /// 样式 → 字族（`SPEC-reading-font` / `SPEC-reading-bold` / `SPEC-mono-bold` /
-/// `SPEC-reading-italic`）：等宽样式（行内码/代码 token）恒走等宽基族且**忽略**
-/// 斜体（代码/日志永远直立）；粗体/斜体/粗斜按 `(bold, italic)` 走基族真脸
-/// （Mono 只有粗体→[`FontFamily::MonoBold`]；Reading 四态→
-/// [`FontFamily::ReadingBold`] / [`FontFamily::ReadingItalic`] /
-/// [`FontFamily::ReadingBoldItalic`] / [`FontFamily::Reading`]）；
-/// 其余 prose 用文档所选族。
+/// `SPEC-reading-italic` / `SPEC-font-axis`）：轴驱动——基族取文档字族的
+/// `axis().base`（误传 ReadingBold/Italic/… 或 MonoBold 自动按基族归一，
+/// 防止整篇 prose 变粗/变斜）；等宽样式（行内码/代码 token）恒走等宽基族；
+/// 粗体取 Bold 否则 SemiBold；组合经 [`FontFamily::from_axis`] 查内嵌面表
+/// （Reading 四态齐全；Mono 只有直立粗/常规，无斜体脸组合回退直立再查——
+/// 代码/日志永远直立）；查无此脸防御性兜底 Mono。
 /// measure / paint / 行模型三方共用，防止几何与绘制各走一族（选区漂移病灶）。
-///
-/// 文档字族只应是 Mono / Reading；ReadingBold / MonoBold / ReadingItalic /
-/// ReadingBoldItalic 是字重/斜体路由的内部态，误作文档字族传入时按基族归一，
-/// 防止整篇 prose 变粗/变斜（review Nit）。
 fn family_of(doc_family: FontFamily, style: TextStyle) -> FontFamily {
-    let doc_family = match doc_family {
-        FontFamily::ReadingBold | FontFamily::ReadingItalic | FontFamily::ReadingBoldItalic => {
-            FontFamily::Reading
-        }
-        FontFamily::MonoBold => FontFamily::Mono,
-        other => other,
-    };
     let base = if style.mono {
-        FontFamily::Mono
+        FontBase::Mono
     } else {
-        doc_family
+        doc_family.axis().base
     };
-    match (base, style.bold, style.italic) {
-        (FontFamily::Mono, true, _) => FontFamily::MonoBold,
-        (FontFamily::Mono, false, _) => FontFamily::Mono,
-        (FontFamily::Reading, true, true) => FontFamily::ReadingBoldItalic,
-        (FontFamily::Reading, true, false) => FontFamily::ReadingBold,
-        (FontFamily::Reading, false, true) => FontFamily::ReadingItalic,
-        (FontFamily::Reading, false, false) => FontFamily::Reading,
-        (other, true, _) => other,
-        (other, false, _) => other,
-    }
+    let weight = if style.bold {
+        FontWeight::Bold
+    } else {
+        FontWeight::SemiBold
+    };
+    FontFamily::from_axis(base, weight, style.italic)
+        .or_else(|| FontFamily::from_axis(base, weight, false))
+        .unwrap_or(FontFamily::Mono)
 }
 
 /// 块纵向走位（paint 与代码块几何的**单一真源**）：每块顶部 y（相对块序列
