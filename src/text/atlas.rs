@@ -260,8 +260,8 @@ impl GlyphAtlas {
         data: &[u8],
     ) -> Result<GlyphInfo, AtlasError> {
         let key = (id, px);
-        if let Some(info) = self.masks.get(&key) {
-            return Ok(*info);
+        if let Some(info) = self.lookup_mask(key) {
+            return Ok(info);
         }
         self.insert_mask_at(key, width, height, data)
     }
@@ -382,6 +382,10 @@ impl Default for GlyphAtlas {
 /// 单页满自动开页（≤ `max_pages`）；到上限后在「当前帧未被触碰」的页里驱逐
 /// 最久未用页整页复用（当前帧已推实例引用的页绝不重置，防采到新内容）。
 /// 全页本帧触碰且满时返回 `Full/FullMask`（本帧跳过，下一帧可回收自愈）。
+///
+/// 返回值有效期：返回的 [`GlyphInfo`] 只在该页未被驱逐/替换前有效——页回收会
+/// 整页重置复用，调用方须每帧重新获取，不要跨帧缓存 `GlyphInfo`（UV 可能指向
+/// 新内容）。
 pub struct GlyphAtlasSet {
     pages: Vec<AtlasPage>,
     page_size: u32,
@@ -414,7 +418,7 @@ impl GlyphAtlasSet {
         Self {
             pages: Vec::new(),
             page_size,
-            max_pages: max_pages.max(1),
+            max_pages: max_pages.clamp(1, u16::MAX as usize),
             frame: 0,
             seq: 0,
         }
@@ -1011,5 +1015,65 @@ mod tests {
         let d0b = set.take_dirty(0).expect("被逐替换页的新写入应有脏区");
         assert!(d0b.0 <= c.uv_min.0 && d0b.2 >= c.uv_max.0);
         assert!(set.take_dirty(1).is_none(), "未触碰页 1 不产生新脏区");
+    }
+
+    /// 评审 Optional 回归锁：同帧连续两次驱逐的置换页都必须盖当前帧戳，
+    /// 第三次缺页应返回 Full（不得回逐已推实例引用的页）。
+    #[test]
+    fn replacement_pages_are_stamped_in_current_frame() {
+        let font = reading_font();
+        let mut set = GlyphAtlasSet::with_limits(24, 2);
+        let a = set
+            .get_or_rasterize(FontFamily::Reading, &font, '甲', 16)
+            .unwrap();
+        let b = set
+            .get_or_rasterize(FontFamily::Reading, &font, '乙', 16)
+            .unwrap();
+        assert_ne!(a.page, b.page);
+        set.next_frame();
+        let c = set
+            .get_or_rasterize(FontFamily::Reading, &font, '丙', 16)
+            .unwrap();
+        let d = set
+            .get_or_rasterize(FontFamily::Reading, &font, '丁', 16)
+            .unwrap();
+        assert_ne!(c.page, d.page, "同帧两次驱逐应置换两页");
+        assert_eq!(set.page_count(), 2);
+        let third = set.get_or_rasterize(FontFamily::Reading, &font, '戊', 16);
+        assert!(
+            matches!(third, Err(AtlasError::Full { ch: '戊', .. })),
+            "两页均已本帧盖戳，第三次缺页不得再逐: {third:?}"
+        );
+        assert_eq!(
+            set.get_or_rasterize(FontFamily::Reading, &font, '丙', 16)
+                .unwrap(),
+            c
+        );
+        assert_eq!(
+            set.get_or_rasterize(FontFamily::Reading, &font, '丁', 16)
+                .unwrap(),
+            d
+        );
+    }
+
+    /// 评审 Optional 回归锁：置换页用的是临时空图集，插入失败（字形/掩码
+    /// 大于空页）时受害页必须原样保留。
+    #[test]
+    fn failed_insert_keeps_previous_page_intact() {
+        let font = reading_font();
+        let mut set = GlyphAtlasSet::with_limits(24, 1);
+        let a = set
+            .get_or_rasterize(FontFamily::Reading, &font, '甲', 16)
+            .unwrap();
+        set.next_frame();
+        // 64px 大字放不进 24px 空页：置换插入失败，旧页不得被清/替换。
+        let big = set.get_or_rasterize(FontFamily::Reading, &font, '甲', 64);
+        assert!(matches!(big, Err(AtlasError::Full { .. })), "{big:?}");
+        assert_eq!(set.page_count(), 1);
+        assert_eq!(set.glyph_count(), 1);
+        let a2 = set
+            .get_or_rasterize(FontFamily::Reading, &font, '甲', 16)
+            .unwrap();
+        assert_eq!(a2, a, "失败插入不得破坏受害页");
     }
 }

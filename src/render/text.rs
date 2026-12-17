@@ -98,11 +98,13 @@ impl TextBatch {
         }
     }
 
-    /// 测试构造：自定义图集页边长与页上限（多页/驱逐单测用；不参与公开契约）。
+    /// 测试构造：自定义图集页边长与页上限（多页/驱逐单测用；不参与公开契约；
+    /// 页上限钳到 `DEFAULT_MAX_PAGES`，与管线纹理数组层数常数一致）。
     #[doc(hidden)]
     pub fn with_atlas_limits(page_size: u32, max_pages: usize) -> Self {
         let mut batch = Self::new();
-        batch.atlas = GlyphAtlasSet::with_limits(page_size, max_pages);
+        batch.atlas =
+            GlyphAtlasSet::with_limits(page_size, max_pages.min(GlyphAtlasSet::DEFAULT_MAX_PAGES));
         batch
     }
 
@@ -616,14 +618,11 @@ pub struct TextPipeline {
 impl TextPipeline {
     const INITIAL_CAPACITY: usize = 512;
 
-    /// 创建管线，图集纹理按 atlas_size × atlas_size × max_pages 纹理数组建
-    /// (u8 alpha → R8Unorm；SPEC-glyph-atlas-pages）。
-    pub fn new(
-        device: &wgpu::Device,
-        target_format: wgpu::TextureFormat,
-        atlas_size: u32,
-        max_pages: u32,
-    ) -> Self {
+    /// 创建管线，图集纹理按 atlas_size × atlas_size × `DEFAULT_MAX_PAGES` 纹理数组建
+    /// (u8 alpha → R8Unorm；SPEC-glyph-atlas-pages；层数与 `GlyphAtlasSet` 页上限
+    /// 同源常数，构造上消除错配）。
+    pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat, atlas_size: u32) -> Self {
+        let max_pages = GlyphAtlasSet::DEFAULT_MAX_PAGES as u32;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("text shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("text.wgsl").into()),
@@ -923,6 +922,12 @@ mod tests {
         // dst_pos(8)+dst_size(8)+uv_min(8)+uv_max(8)+color(16)+clip_min(8)+clip_max(8)+page(4)
         assert_eq!(size_of::<GlyphInstance>(), 68, "实例总布局（含页号）不得变");
         assert_eq!(std::mem::offset_of!(GlyphInstance, dst_pos), 0);
+        assert_eq!(std::mem::offset_of!(GlyphInstance, dst_size), 8);
+        assert_eq!(std::mem::offset_of!(GlyphInstance, uv_min), 16);
+        assert_eq!(std::mem::offset_of!(GlyphInstance, uv_max), 24);
+        assert_eq!(std::mem::offset_of!(GlyphInstance, color), 32);
+        assert_eq!(std::mem::offset_of!(GlyphInstance, clip_min), 48);
+        assert_eq!(std::mem::offset_of!(GlyphInstance, clip_max), 56);
         assert_eq!(std::mem::offset_of!(GlyphInstance, page), 64);
     }
 
