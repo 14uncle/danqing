@@ -30,6 +30,8 @@ pub struct GlyphInfo {
     pub bearing_y: i32,
     /// 笔迹前进宽度 (栅格化 px 域: HiDPI 下 = 物理像素, 见 render/text.rs 的 scale 换算)。
     pub advance: f32,
+    /// 所在图集页号（单页 `GlyphAtlas` 恒 0；`GlyphAtlasSet` 为实际页）。
+    pub page: u16,
 }
 
 /// 图集错误。
@@ -130,8 +132,9 @@ impl GlyphAtlas {
     /// 约 2400 个就被打满)。
     ///
     /// 2026-12-16 报修：1024² 在 8 张内嵌脸 + 长会话累积下会被打满，图集满后
-    /// 新字形永久缺失（隐私页缺字、切历史会话正文空白）。扩到 2048²（面积 ×4）
-    /// 并配合 `TextBatch` 的溢出帧边界重建兜底（hidpi-scale R1 预案）。
+    /// 新字形永久缺失（隐私页缺字、切历史会话正文空白）。扩到 2048²（面积 ×4）；
+    /// 2026-12-17 起由 [`GlyphAtlasSet`] 多页 + LRU 页驱逐接管容量（单页不再
+    /// 触发整页重建）。
     pub const DEFAULT_SIZE: u32 = 2048;
     /// 字形四周内边距 (防采样串色)。
     const PADDING: u32 = 1;
@@ -172,11 +175,26 @@ impl GlyphAtlas {
         px: u16,
     ) -> Result<GlyphInfo, AtlasError> {
         let key = (family, ch, px);
-        if let Some(info) = self.glyphs.get(&key) {
-            return Ok(*info);
+        if let Some(info) = self.lookup_glyph(key) {
+            return Ok(info);
         }
-
         let (metrics, bitmap) = font.rasterize(ch, f32::from(px));
+        self.insert_rasterized(key, &metrics, &bitmap)
+    }
+
+    /// 查已缓存字形（不插入；`page` 恒 0）。
+    fn lookup_glyph(&self, key: (FontFamily, char, u16)) -> Option<GlyphInfo> {
+        self.glyphs.get(&key).copied()
+    }
+
+    /// 把已栅格化字形写入本页（查缓存由调用方负责；满了返回 `Full`）。
+    fn insert_rasterized(
+        &mut self,
+        key: (FontFamily, char, u16),
+        metrics: &fontdue::Metrics,
+        bitmap: &[u8],
+    ) -> Result<GlyphInfo, AtlasError> {
+        let (_, ch, px) = key;
         let info = if metrics.width == 0 || metrics.height == 0 {
             // 空格等无位图字形：只占缓存，不占图集
             GlyphInfo {
@@ -187,6 +205,7 @@ impl GlyphAtlas {
                 bearing_x: metrics.xmin,
                 bearing_y: metrics.ymin + metrics.height as i32,
                 advance: metrics.advance_width,
+                page: 0,
             }
         } else {
             let alloc_w = metrics.width as i32 + Self::PADDING as i32 * 2;
@@ -220,6 +239,7 @@ impl GlyphAtlas {
                 bearing_x: metrics.xmin,
                 bearing_y: metrics.ymin + metrics.height as i32,
                 advance: metrics.advance_width,
+                page: 0,
             }
         };
         self.glyphs.insert(key, info);
@@ -243,7 +263,18 @@ impl GlyphAtlas {
         if let Some(info) = self.masks.get(&key) {
             return Ok(*info);
         }
+        self.insert_mask_at(key, width, height, data)
+    }
 
+    /// 把图标掩码写入本页（校验 + 分配 + 拷贝；满返回 `FullMask`）。
+    fn insert_mask_at(
+        &mut self,
+        key: (u16, u16),
+        width: u32,
+        height: u32,
+        data: &[u8],
+    ) -> Result<GlyphInfo, AtlasError> {
+        let (id, px) = key;
         let expected = (width as usize) * (height as usize);
         if width == 0 || height == 0 || data.len() < expected {
             return Err(AtlasError::InvalidMask {
@@ -287,6 +318,7 @@ impl GlyphAtlas {
             bearing_x: 0,
             bearing_y: 0,
             advance: width as f32,
+            page: 0,
         };
         self.masks.insert(key, info);
         Ok(info)
@@ -294,7 +326,12 @@ impl GlyphAtlas {
 
     /// 查已缓存图标掩码（不插入）。
     pub fn get_mask(&self, id: u16, px: u16) -> Option<GlyphInfo> {
-        self.masks.get(&(id, px)).copied()
+        self.lookup_mask((id, px))
+    }
+
+    /// 查已缓存图标掩码（不插入；`page` 恒 0）。
+    fn lookup_mask(&self, key: (u16, u16)) -> Option<GlyphInfo> {
+        self.masks.get(&key).copied()
     }
 
     /// 已缓存字形数量。
@@ -335,6 +372,244 @@ impl GlyphAtlas {
 }
 
 impl Default for GlyphAtlas {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// 多页字形图集池：页级 LRU 驱逐 + 帧内保护（SPEC-glyph-atlas-pages-2026-12-17）。
+///
+/// 单页满自动开页（≤ `max_pages`）；到上限后在「当前帧未被触碰」的页里驱逐
+/// 最久未用页整页复用（当前帧已推实例引用的页绝不重置，防采到新内容）。
+/// 全页本帧触碰且满时返回 `Full/FullMask`（本帧跳过，下一帧可回收自愈）。
+pub struct GlyphAtlasSet {
+    pages: Vec<AtlasPage>,
+    page_size: u32,
+    max_pages: usize,
+    frame: u64,
+    seq: u64,
+}
+
+struct AtlasPage {
+    atlas: GlyphAtlas,
+    last_frame: u64,
+    last_seq: u64,
+}
+
+fn is_full(err: &AtlasError) -> bool {
+    matches!(err, AtlasError::Full { .. } | AtlasError::FullMask { .. })
+}
+
+impl GlyphAtlasSet {
+    /// 默认页上限：4 页 × 2048²（约 4 万 16px 中文字形需求）。
+    pub const DEFAULT_MAX_PAGES: usize = 4;
+
+    /// 默认多页池（每页 2048²、最多 4 页；页位图按需创建）。
+    pub fn new() -> Self {
+        Self::with_limits(GlyphAtlas::DEFAULT_SIZE, Self::DEFAULT_MAX_PAGES)
+    }
+
+    /// 指定页边长与页上限（测试/诊断用；页上限至少 1）。
+    pub fn with_limits(page_size: u32, max_pages: usize) -> Self {
+        Self {
+            pages: Vec::new(),
+            page_size,
+            max_pages: max_pages.max(1),
+            frame: 0,
+            seq: 0,
+        }
+    }
+
+    /// 页边长（纹素）。
+    pub fn page_size(&self) -> u32 {
+        self.page_size
+    }
+
+    /// 页上限。
+    pub fn max_pages(&self) -> usize {
+        self.max_pages
+    }
+
+    /// 已创建页数。
+    pub fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// 已缓存字形数（跨页汇总）。
+    pub fn glyph_count(&self) -> usize {
+        self.pages.iter().map(|p| p.atlas.glyph_count()).sum()
+    }
+
+    /// 已缓存图标掩码数（跨页汇总）。
+    pub fn mask_count(&self) -> usize {
+        self.pages.iter().map(|p| p.atlas.mask_count()).sum()
+    }
+
+    /// 当前已缓存图标掩码 id 列表（跨页汇总、升序去重；测试观测用）。
+    #[doc(hidden)]
+    pub fn mask_ids(&self) -> Vec<u16> {
+        let mut ids: Vec<u16> = self.pages.iter().flat_map(|p| p.atlas.mask_ids()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    /// 推进帧号（`TextBatch::clear` 每帧帧边界调用）。
+    pub fn next_frame(&mut self) {
+        self.frame = self.frame.wrapping_add(1);
+    }
+
+    /// 清空整池（scale 变更等；下次分配重新惰性建页）。
+    pub fn reset(&mut self) {
+        self.pages.clear();
+    }
+
+    /// 第 `page` 页位图（行主序 alpha）。
+    pub fn page_pixels(&self, page: usize) -> Option<&[u8]> {
+        self.pages.get(page).map(|p| p.atlas.pixels())
+    }
+
+    /// 取走第 `page` 页脏区（上传后清空）。
+    pub fn take_dirty(&mut self, page: usize) -> Option<(u32, u32, u32, u32)> {
+        self.pages.get_mut(page)?.atlas.take_dirty()
+    }
+
+    fn touch(&mut self, page: usize) {
+        let (frame, seq) = self.stamp();
+        if let Some(p) = self.pages.get_mut(page) {
+            p.last_frame = frame;
+            p.last_seq = seq;
+        }
+    }
+
+    fn find_glyph(&self, key: (FontFamily, char, u16)) -> Option<(usize, GlyphInfo)> {
+        self.pages
+            .iter()
+            .enumerate()
+            .find_map(|(i, p)| p.atlas.lookup_glyph(key).map(|info| (i, info)))
+    }
+
+    fn find_mask(&self, key: (u16, u16)) -> Option<(usize, GlyphInfo)> {
+        self.pages
+            .iter()
+            .enumerate()
+            .find_map(|(i, p)| p.atlas.lookup_mask(key).map(|info| (i, info)))
+    }
+
+    /// 为一次写入选页：已有页按最近使用优先试插 → 未达上限开新页 → 达上限
+    /// 驱逐「本帧未触碰」的最旧页整页复用。成功即刷新该页使用时间（命中路径
+    /// 走 [`Self::touch`]）。全页本帧触碰返回满页错误。
+    fn place(
+        &mut self,
+        mut try_insert: impl FnMut(&mut GlyphAtlas) -> Result<GlyphInfo, AtlasError>,
+    ) -> Result<(usize, GlyphInfo), AtlasError> {
+        let mut order: Vec<usize> = (0..self.pages.len()).collect();
+        order.sort_by_key(|&i| {
+            std::cmp::Reverse((self.pages[i].last_frame, self.pages[i].last_seq))
+        });
+        let mut last_full: Option<AtlasError> = None;
+        for i in order {
+            match try_insert(&mut self.pages[i].atlas) {
+                Ok(info) => {
+                    self.touch(i);
+                    return Ok((i, info));
+                }
+                Err(e) if is_full(&e) => last_full = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        if self.pages.len() < self.max_pages {
+            let mut atlas = GlyphAtlas::with_size(self.page_size);
+            let info = try_insert(&mut atlas)?;
+            let (frame, seq) = self.stamp();
+            self.pages.push(AtlasPage {
+                atlas,
+                last_frame: frame,
+                last_seq: seq,
+            });
+            return Ok((self.pages.len() - 1, info));
+        }
+        let victim = self
+            .pages
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.last_frame < self.frame)
+            .min_by_key(|(_, p)| (p.last_frame, p.last_seq))
+            .map(|(i, _)| i);
+        let Some(victim) = victim else {
+            return Err(last_full.expect("满页路径必已捕获 Full/FullMask 错误"));
+        };
+        let mut atlas = GlyphAtlas::with_size(self.page_size);
+        let info = try_insert(&mut atlas)?;
+        let (frame, seq) = self.stamp();
+        self.pages[victim] = AtlasPage {
+            atlas,
+            last_frame: frame,
+            last_seq: seq,
+        };
+        Ok((victim, info))
+    }
+
+    /// 取当前帧号与递增序号（不写入页；新页/换页时直接盖章）。
+    fn stamp(&mut self) -> (u64, u64) {
+        let seq = self.seq;
+        self.seq = seq.wrapping_add(1);
+        (self.frame, seq)
+    }
+
+    /// 取字形信息；跨页查缓存命中刷新页使用时间；未命中栅格化一次后选页写入。
+    pub fn get_or_rasterize(
+        &mut self,
+        family: FontFamily,
+        font: &fontdue::Font,
+        ch: char,
+        px: u16,
+    ) -> Result<GlyphInfo, AtlasError> {
+        let key = (family, ch, px);
+        if let Some((i, mut info)) = self.find_glyph(key) {
+            self.touch(i);
+            info.page = i as u16;
+            return Ok(info);
+        }
+        let (metrics, bitmap) = font.rasterize(ch, f32::from(px));
+        let (page, mut info) =
+            self.place(|atlas| atlas.insert_rasterized(key, &metrics, &bitmap))?;
+        info.page = page as u16;
+        Ok(info)
+    }
+
+    /// 取图标掩码信息（跨页查缓存/选页，语义同 [`Self::get_or_rasterize`]）。
+    pub fn get_or_insert_mask(
+        &mut self,
+        id: u16,
+        px: u16,
+        width: u32,
+        height: u32,
+        data: &[u8],
+    ) -> Result<GlyphInfo, AtlasError> {
+        let key = (id, px);
+        if let Some((i, mut info)) = self.find_mask(key) {
+            self.touch(i);
+            info.page = i as u16;
+            return Ok(info);
+        }
+        let (page, mut info) =
+            self.place(|atlas| atlas.insert_mask_at(key, width, height, data))?;
+        info.page = page as u16;
+        Ok(info)
+    }
+
+    /// 查已缓存图标掩码（不插入；命中刷新该页使用时间，与字形命中同口径）。
+    pub fn get_mask(&mut self, id: u16, px: u16) -> Option<GlyphInfo> {
+        self.find_mask((id, px)).map(|(i, mut info)| {
+            self.touch(i);
+            info.page = i as u16;
+            info
+        })
+    }
+}
+
+impl Default for GlyphAtlasSet {
     fn default() -> Self {
         Self::new()
     }
@@ -576,5 +851,165 @@ mod tests {
     #[test]
     fn resize_alpha_rejects_short_input() {
         assert!(resize_alpha(&[1, 2, 3], 2, 2, 4, 4).is_empty());
+    }
+
+    // ---- 多页池 + LRU 页驱逐（SPEC-glyph-atlas-pages-2026-12-17）----
+
+    fn reading_font() -> fontdue::Font {
+        Font::embedded_reading().inner().clone()
+    }
+
+    #[test]
+    fn set_spills_to_new_pages_and_caches_keys() {
+        let font = reading_font();
+        let mut set = GlyphAtlasSet::with_limits(24, 3);
+        let a = set
+            .get_or_rasterize(FontFamily::Reading, &font, '甲', 16)
+            .unwrap();
+        let b = set
+            .get_or_rasterize(FontFamily::Reading, &font, '乙', 16)
+            .unwrap();
+        assert_eq!(
+            set.page_count(),
+            2,
+            "24px 页只能容一个 16px 字形，第二字应溢出新页"
+        );
+        assert_ne!(a.page, b.page, "跨页页号不同");
+        assert_eq!(a.page, 0);
+        assert_eq!(b.page, 1);
+        assert!(
+            a.uv_max.0 <= 24 && a.uv_max.1 <= 24 && b.uv_max.0 <= 24 && b.uv_max.1 <= 24,
+            "UV 仍须落在页内: {a:?} {b:?}"
+        );
+        assert_eq!(set.glyph_count(), 2, "glyph_count 跨页汇总");
+        // 同键命中同页同 UV，不重复占位。
+        let a2 = set
+            .get_or_rasterize(FontFamily::Reading, &font, '甲', 16)
+            .unwrap();
+        assert_eq!(a2, a);
+        assert_eq!(set.page_count(), 2);
+        assert_eq!(set.glyph_count(), 2);
+    }
+
+    #[test]
+    fn lru_evicts_oldest_unused_page_and_protects_current_frame() {
+        let font = reading_font();
+        let mut set = GlyphAtlasSet::with_limits(24, 2);
+        let a = set
+            .get_or_rasterize(FontFamily::Reading, &font, '甲', 16)
+            .unwrap();
+        let b = set
+            .get_or_rasterize(FontFamily::Reading, &font, '乙', 16)
+            .unwrap();
+        assert_eq!(set.page_count(), 2);
+        assert_ne!(a.page, b.page);
+        // 同帧全部页被触碰：不得驱逐本帧页（否则已推实例会采到新内容）。
+        let full = set.get_or_rasterize(FontFamily::Reading, &font, '丙', 16);
+        assert!(
+            matches!(full, Err(AtlasError::Full { ch: '丙', .. })),
+            "同帧满页应返回 Full 而非驱逐: {full:?}"
+        );
+        assert_eq!(set.page_count(), 2);
+        assert_eq!(set.glyph_count(), 2, "帧内保护下旧键必须仍缓存");
+        // 下一帧：驱逐最久未用页（'甲' 页），新字形落入该页；'乙' 页保留。
+        set.next_frame();
+        let c = set
+            .get_or_rasterize(FontFamily::Reading, &font, '丙', 16)
+            .unwrap();
+        assert_eq!(set.page_count(), 2, "不得超页上限");
+        assert_eq!(c.page, a.page, "应驱逐最旧使用的页");
+        assert_eq!(set.glyph_count(), 2, "被逐页旧键失效，页内只余新字形");
+        let b2 = set
+            .get_or_rasterize(FontFamily::Reading, &font, '乙', 16)
+            .unwrap();
+        assert_eq!(b2, b, "最近页保留，同键命中同 UV");
+        assert_eq!(set.page_count(), 2);
+        // 再来一帧：'甲' 重新入池，页数仍封顶。
+        set.next_frame();
+        let a2 = set
+            .get_or_rasterize(FontFamily::Reading, &font, '甲', 16)
+            .unwrap();
+        assert_eq!(set.page_count(), 2);
+        assert_eq!(set.glyph_count(), 2);
+        assert_eq!(a2.page, a.page, "仍驱逐最旧使用的页");
+    }
+
+    #[test]
+    fn set_masks_share_pages_and_lru() {
+        let mut set = GlyphAtlasSet::with_limits(32, 2);
+        let data = vec![255u8; 28 * 28];
+        let m1 = set.get_or_insert_mask(1, 28, 28, 28, &data).unwrap();
+        let m2 = set.get_or_insert_mask(2, 28, 28, 28, &data).unwrap();
+        assert_ne!(m1.page, m2.page, "图标掩码同样跨页");
+        assert_eq!(set.page_count(), 2);
+        assert_eq!(set.mask_count(), 2);
+        assert_eq!(set.mask_ids(), vec![1, 2]);
+        assert_eq!(set.get_mask(1, 28).map(|m| m.page), Some(m1.page));
+        // 再命中页 1 使页 1 成为最近（命中均刷新 recency）→ 下一帧驱逐页 0。
+        assert_eq!(set.get_mask(2, 28).map(|m| m.page), Some(m2.page));
+        let full = set.get_or_insert_mask(3, 28, 28, 28, &data);
+        assert!(matches!(full, Err(AtlasError::FullMask { .. })));
+        set.next_frame();
+        let m3 = set.get_or_insert_mask(3, 28, 28, 28, &data).unwrap();
+        assert_eq!(set.page_count(), 2);
+        assert_eq!(m3.page, m1.page, "驱逐最早使用的页");
+        assert_eq!(set.mask_ids(), vec![2, 3], "被逐页旧掩码失效");
+        // 非法掩码不建页、不驱逐。
+        let mut empty = GlyphAtlasSet::with_limits(32, 2);
+        assert!(matches!(
+            empty.get_or_insert_mask(9, 1, 10, 10, &[0u8; 4]),
+            Err(AtlasError::InvalidMask { .. })
+        ));
+        assert_eq!(empty.page_count(), 0);
+    }
+
+    /// 评审 Required：`get_mask` 命中必须刷新页使用时间——同帧已推图标实例
+    /// 引用的页不得被后续驱逐重置。
+    #[test]
+    fn get_mask_hit_refreshes_page_recency_and_protects_same_frame() {
+        let mut set = GlyphAtlasSet::with_limits(32, 2);
+        let data = vec![255u8; 28 * 28];
+        let m1 = set.get_or_insert_mask(1, 28, 28, 28, &data).unwrap();
+        let m2 = set.get_or_insert_mask(2, 28, 28, 28, &data).unwrap();
+        assert_ne!(m1.page, m2.page);
+        set.next_frame();
+        // 同帧先命中图标 1（页 0）→ 必须刷新页 0 时间。
+        assert_eq!(set.get_mask(1, 28).map(|m| m.page), Some(m1.page));
+        let m3 = set.get_or_insert_mask(3, 28, 28, 28, &data).unwrap();
+        assert_eq!(m3.page, m2.page, "应驱逐本帧未触碰的页 1");
+        assert_eq!(
+            set.get_mask(1, 28).map(|m| m.page),
+            Some(m1.page),
+            "已命中/已推实例的页 0 不得被驱逐"
+        );
+        assert!(set.get_mask(2, 28).is_none(), "被逐页 1 旧掩码失效");
+    }
+
+    /// 每页独立脏区：插入只脏对应页；被逐替换页新写入只脏新字形区域。
+    #[test]
+    fn set_tracks_dirty_per_page() {
+        let font = reading_font();
+        let mut set = GlyphAtlasSet::with_limits(24, 2);
+        let a = set
+            .get_or_rasterize(FontFamily::Reading, &font, '甲', 16)
+            .unwrap();
+        let d0 = set.take_dirty(0).expect("页 0 应有脏区");
+        assert!(d0.0 <= a.uv_min.0 && d0.2 >= a.uv_max.0);
+        assert!(set.take_dirty(1).is_none());
+        let b = set
+            .get_or_rasterize(FontFamily::Reading, &font, '乙', 16)
+            .unwrap();
+        assert_ne!(a.page, b.page);
+        let d1 = set.take_dirty(1).expect("页 1 应有脏区");
+        assert!(d1.0 <= b.uv_min.0 && d1.2 >= b.uv_max.0);
+        assert!(set.take_dirty(0).is_none(), "页 0 脏区已取走");
+        set.next_frame();
+        let c = set
+            .get_or_rasterize(FontFamily::Reading, &font, '丙', 16)
+            .unwrap();
+        assert_eq!(c.page, a.page, "驱逐最旧页 0");
+        let d0b = set.take_dirty(0).expect("被逐替换页的新写入应有脏区");
+        assert!(d0b.0 <= c.uv_min.0 && d0b.2 >= c.uv_max.0);
+        assert!(set.take_dirty(1).is_none(), "未触碰页 1 不产生新脏区");
     }
 }

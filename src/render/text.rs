@@ -11,7 +11,7 @@ use std::ops::Range;
 use crate::Color;
 use crate::render::DrawTarget;
 use crate::render::LinearRgba;
-use crate::text::{AtlasError, FontFamily, FontSet, GlyphAtlas};
+use crate::text::{AtlasError, FontFamily, FontSet, GlyphAtlasSet};
 
 /// 无裁剪时使用的极大安全矩形 (像素坐标)。
 const NO_CLIP_MIN: [f32; 2] = [-1_000_000.0; 2];
@@ -52,6 +52,8 @@ struct GlyphInstance {
     clip_min: [f32; 2],
     /// 裁剪矩形右下角 (不含)。
     clip_max: [f32; 2],
+    /// 所在图集页号（纹理数组层；SPEC-glyph-atlas-pages）。
+    page: u32,
 }
 
 /// 文本收集器：字族字体集 + 图集 + 一帧内的字形实例。
@@ -59,7 +61,7 @@ struct GlyphInstance {
 /// 持久存在 (字体与图集跨帧复用); 每帧 [`Self::clear`] 清空实例列表。
 pub struct TextBatch {
     fonts: FontSet,
-    atlas: GlyphAtlas,
+    atlas: GlyphAtlasSet,
     instances: Vec<GlyphInstance>,
     /// 裁剪矩形栈;`None` 表示当前裁剪区为空 (完全裁剪)。
     clip_stack: Vec<Option<crate::Rect>>,
@@ -76,7 +78,8 @@ pub struct TextBatch {
     /// 实例 (落点/尺寸/裁剪) 全部是物理域, 与 text.wgsl 的 screen_size 同域。
     scale: f32,
     /// 本帧是否出现过图集容量不足（`AtlasError::Full`/`FullMask`）。
-    /// 为真时下一次 [`Self::clear`] 重建图集，避免满后新字形永久缺失。
+    /// 仅作诊断标记（`clear` 复位）；容量恢复由多页池的按页 LRU 驱逐承担
+    /// （SPEC-glyph-atlas-pages-2026-12-17），不再整页重建。
     atlas_full: bool,
 }
 
@@ -85,7 +88,7 @@ impl TextBatch {
     pub fn new() -> Self {
         Self {
             fonts: FontSet::load(),
-            atlas: GlyphAtlas::new(),
+            atlas: GlyphAtlasSet::new(),
             instances: Vec::new(),
             clip_stack: Vec::new(),
             layer_marks: Vec::new(),
@@ -93,6 +96,14 @@ impl TextBatch {
             scale: 1.0,
             atlas_full: false,
         }
+    }
+
+    /// 测试构造：自定义图集页边长与页上限（多页/驱逐单测用；不参与公开契约）。
+    #[doc(hidden)]
+    pub fn with_atlas_limits(page_size: u32, max_pages: usize) -> Self {
+        let mut batch = Self::new();
+        batch.atlas = GlyphAtlasSet::with_limits(page_size, max_pages);
+        batch
     }
 
     /// 设置 DPI 缩放因子 (窗口创建时取 `Window::scale_factor`, `ScaleFactorChanged` 时更新)。
@@ -109,7 +120,7 @@ impl TextBatch {
             return;
         }
         self.scale = scale;
-        self.atlas = GlyphAtlas::new();
+        self.atlas.reset();
         self.atlas_full = false;
     }
 
@@ -123,6 +134,12 @@ impl TextBatch {
     #[doc(hidden)]
     pub fn atlas_glyph_count(&self) -> usize {
         self.atlas.glyph_count()
+    }
+
+    /// 测试观测面: 本批字形实例的图集页号序列（多页映射断言用）。
+    #[doc(hidden)]
+    pub fn instance_pages(&self) -> Vec<u32> {
+        self.instances.iter().map(|g| g.page).collect()
     }
 
     /// 逻辑字号 → 物理像素字号 (栅格化与行指标共用同一值, 保证内部自洽)。
@@ -329,7 +346,7 @@ impl TextBatch {
         let phys = self.phys_px(f32::from(px)) as u16;
         let mut pen_x = x * self.scale;
         let baseline = baseline * self.scale;
-        let atlas_size = self.atlas.size() as f32;
+        let atlas_size = self.atlas.page_size() as f32;
         for ch in text.chars() {
             let info = match self.atlas.get_or_rasterize(
                 family,
@@ -386,6 +403,7 @@ impl TextBatch {
                     color: LinearRgba::from(color),
                     clip_min,
                     clip_max,
+                    page: info.page as u32,
                 });
             }
             pen_x += info.advance;
@@ -427,7 +445,7 @@ impl TextBatch {
             }
         };
 
-        let atlas_size = self.atlas.size() as f32;
+        let atlas_size = self.atlas.page_size() as f32;
         let gx = (rect.origin.x * self.scale).round();
         let gy = (rect.origin.y * self.scale).round();
         let glyph_rect = crate::Rect::from_xywh(gx, gy, phys as f32, phys as f32);
@@ -459,30 +477,25 @@ impl TextBatch {
             color: LinearRgba::from(color),
             clip_min,
             clip_max,
+            page: info.page as u32,
         });
         self.icon_ids.push(id);
     }
 
-    /// 图集容量不足时记溢出标记（下一帧 [`Self::clear`] 重建图集恢复）。
+    /// 图集容量不足时记诊断溢出标记（不是重建触发；多页池下一帧按页 LRU 回收）。
     fn note_atlas_full(&mut self, err: &AtlasError) {
         if matches!(err, AtlasError::Full { .. } | AtlasError::FullMask { .. }) {
             self.atlas_full = true;
         }
     }
 
-    /// 清空本帧实例与层标记 (字体与图集保留)。
+    /// 清空本帧实例与层标记 (字体与多页图集保留)。
     ///
-    /// 上一帧若出现图集满（`AtlasError::Full`/`FullMask`），在帧边界重建同尺寸
-    /// 空图集：下一帧组件重新 paint，字形按需重栅格化，不会因图集打满而永久
-    /// 缺字（2026-12-16 报修：设置「隐私与诊断」缺字、切历史会话正文空白）。
-    /// 正常帧不重建（缓存保留，热路径零开销）。
+    /// 帧边界只推进图集帧号并复位溢出标记：多页图集已接管容量（新页/按页
+    /// LRU 驱逐），不再整页重建（SPEC-glyph-atlas-pages-2026-12-17）。
     pub fn clear(&mut self) {
-        if self.atlas_full {
-            let size = self.atlas.size();
-            self.atlas = GlyphAtlas::with_size(size);
-            self.atlas_full = false;
-            log::info!("字形图集已满，帧边界重建图集（清空字形缓存）");
-        }
+        self.atlas.next_frame();
+        self.atlas_full = false;
         self.instances.clear();
         self.layer_marks.clear();
         self.icon_ids.clear();
@@ -571,6 +584,22 @@ impl Default for TextBatch {
     }
 }
 
+/// 把图集脏矩形 `(min_x, min_y, max_x, max_y)` 按行拷贝为紧凑缓冲（纯逻辑，便于单测）。
+fn extract_dirty_rect(
+    pixels: &[u8],
+    page_size: u32,
+    (min_x, min_y, max_x, max_y): (u32, u32, u32, u32),
+) -> Vec<u8> {
+    let width = max_x - min_x;
+    let height = max_y - min_y;
+    let mut data = Vec::with_capacity((width * height) as usize);
+    for row in min_y..max_y {
+        let start = (row * page_size + min_x) as usize;
+        data.extend_from_slice(&pixels[start..start + width as usize]);
+    }
+    data
+}
+
 /// 文本渲染管线：图集纹理 + 实例缓冲 + 采样渲染。
 pub struct TextPipeline {
     pipeline: wgpu::RenderPipeline,
@@ -580,13 +609,21 @@ pub struct TextPipeline {
     atlas_bind: wgpu::BindGroup,
     instance_buf: wgpu::Buffer,
     capacity: usize,
+    /// 纹理数组层数上限（与建纹理时的 max_pages 一致；越页上传会被截断保护）。
+    max_pages: usize,
 }
 
 impl TextPipeline {
     const INITIAL_CAPACITY: usize = 512;
 
-    /// 创建管线，图集纹理按 atlas_size 建 (u8 alpha → R8Unorm)。
-    pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat, atlas_size: u32) -> Self {
+    /// 创建管线，图集纹理按 atlas_size × atlas_size × max_pages 纹理数组建
+    /// (u8 alpha → R8Unorm；SPEC-glyph-atlas-pages）。
+    pub fn new(
+        device: &wgpu::Device,
+        target_format: wgpu::TextureFormat,
+        atlas_size: u32,
+        max_pages: u32,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("text shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("text.wgsl").into()),
@@ -630,7 +667,7 @@ impl TextPipeline {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
                     count: None,
@@ -644,11 +681,11 @@ impl TextPipeline {
             ],
         });
         let atlas_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("glyph atlas"),
+            label: Some("glyph atlas pages"),
             size: wgpu::Extent3d {
                 width: atlas_size,
                 height: atlas_size,
-                depth_or_array_layers: 1,
+                depth_or_array_layers: max_pages.max(1),
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -657,7 +694,10 @@ impl TextPipeline {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let atlas_view = atlas_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let atlas_view = atlas_tex.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("atlas sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -695,6 +735,7 @@ impl TextPipeline {
                 4 => Float32x4, // color
                 5 => Float32x2, // clip_min
                 6 => Float32x2, // clip_max
+                7 => Uint32,    // page
             ],
         };
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -741,45 +782,54 @@ impl TextPipeline {
             atlas_bind,
             instance_buf,
             capacity: Self::INITIAL_CAPACITY,
+            max_pages: max_pages.max(1) as usize,
         }
     }
 
-    /// 把图集脏区域上传 GPU(增量)。
+    /// 把各页图集脏区域上传 GPU（增量；每页一纹理数组层；不超过纹理层数）。
     fn sync_atlas(&mut self, queue: &wgpu::Queue, batch: &mut TextBatch) {
-        let Some((min_x, min_y, max_x, max_y)) = batch.atlas.take_dirty() else {
-            return;
-        };
-        let width = max_x - min_x;
-        let height = max_y - min_y;
-        // 按行拷贝脏矩形为紧凑缓冲
-        let mut data = Vec::with_capacity((width * height) as usize);
-        for row in min_y..max_y {
-            let start = (row * batch.atlas.size() + min_x) as usize;
-            data.extend_from_slice(&batch.atlas.pixels()[start..start + width as usize]);
-        }
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.atlas_tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: min_x,
-                    y: min_y,
-                    z: 0,
-                },
-                aspect: wgpu::TextureAspect::All,
-            },
-            &data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width),
-                rows_per_image: Some(height),
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
+        let page_size = batch.atlas.page_size();
+        debug_assert!(
+            batch.atlas.page_count() <= self.max_pages,
+            "TextBatch 页数 {} 超过管道纹理层数 {}",
+            batch.atlas.page_count(),
+            self.max_pages
         );
+        for page in 0..batch.atlas.page_count().min(self.max_pages) {
+            let Some(rect) = batch.atlas.take_dirty(page) else {
+                continue;
+            };
+            let Some(pixels) = batch.atlas.page_pixels(page) else {
+                continue;
+            };
+            let data = extract_dirty_rect(pixels, page_size, rect);
+            let (min_x, min_y, max_x, max_y) = rect;
+            let width = max_x - min_x;
+            let height = max_y - min_y;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.atlas_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: min_x,
+                        y: min_y,
+                        z: page as u32,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width),
+                    rows_per_image: Some(height),
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
     }
 
     fn ensure_capacity(&mut self, device: &wgpu::Device, needed: usize) {
@@ -870,8 +920,24 @@ mod tests {
             size_of::<[f32; 4]>(),
             "线性色必须与 [f32; 4] 同尺寸"
         );
-        // dst_pos(8)+dst_size(8)+uv_min(8)+uv_max(8)+color(16)+clip_min(8)+clip_max(8)
-        assert_eq!(size_of::<GlyphInstance>(), 64, "实例总布局不得变");
+        // dst_pos(8)+dst_size(8)+uv_min(8)+uv_max(8)+color(16)+clip_min(8)+clip_max(8)+page(4)
+        assert_eq!(size_of::<GlyphInstance>(), 68, "实例总布局（含页号）不得变");
+        assert_eq!(std::mem::offset_of!(GlyphInstance, dst_pos), 0);
+        assert_eq!(std::mem::offset_of!(GlyphInstance, page), 64);
+    }
+
+    /// 脏矩形按行紧凑提取（`sync_atlas` 的行拷贝算术纯逻辑锁）。
+    #[test]
+    fn dirty_rect_rows_are_compacted() {
+        let mut pixels = vec![0u8; 4 * 4];
+        for y in 0..4u32 {
+            for x in 0..4u32 {
+                pixels[(y * 4 + x) as usize] = (y * 10 + x) as u8;
+            }
+        }
+        // 取 (1,1)..(3,3) 两行两列。
+        let got = extract_dirty_rect(&pixels, 4, (1, 1, 3, 3));
+        assert_eq!(got, vec![11, 12, 21, 22]);
     }
 
     #[test]
@@ -1281,43 +1347,170 @@ mod tests {
         assert_eq!(batch.atlas_glyph_count(), n, "同值重复设置不得清缓存");
     }
 
-    /// 图集满自愈（2026-12-16 报修：设置「隐私与诊断」缺字、切历史会话正文
-    /// 空白）：图集满的该帧跳过新字形；下一次 `clear()`（帧边界）重建图集，
-    /// 下一帧重新栅格化正常绘制（不会永久缺字）。正常帧边界不重建。
+    /// 多页图集帧边界语义（等价迁移自「溢出→整页重建」）：单页上限内图集满的
+    /// 该帧跳过新字形；`clear()` 只推进帧号不清缓存，下一帧按页 LRU 驱逐旧页
+    /// 后可画新字形（不永久缺字、不再整页重建）。
     #[test]
     fn atlas_full_frame_recovers_on_next_frame_clear() {
-        let mut batch = TextBatch::new();
-        batch.atlas = GlyphAtlas::with_size(32);
+        let mut batch = TextBatch::with_atlas_limits(24, 1);
         batch.push_text_in(FontFamily::Reading, "甲", 0.0, 20.0, 16, Color::BLACK);
-        assert_eq!(batch.len(), 1, "小图集应能放下第一个字形");
+        assert_eq!(batch.len(), 1, "小页应能放下第一个字形");
         batch.push_text_in(FontFamily::Reading, "乙", 0.0, 20.0, 16, Color::BLACK);
-        assert_eq!(batch.len(), 1, "图集满时该帧跳过放不下的字形");
-        assert!(batch.atlas_full, "图集满应记溢出标记");
+        assert_eq!(batch.len(), 1, "页满且本帧已触碰时该帧跳过放不下的字形");
+        assert!(batch.atlas_full, "满页应记溢出标记");
         batch.clear();
-        assert_eq!(batch.atlas_glyph_count(), 0, "溢出后帧边界应重建空图集");
+        assert_eq!(
+            batch.atlas_glyph_count(),
+            1,
+            "帧边界不再整页重建：缓存页保留"
+        );
         batch.push_text_in(FontFamily::Reading, "乙", 0.0, 20.0, 16, Color::BLACK);
-        assert_eq!(batch.len(), 1, "重建图集后新字形应正常入集并绘制");
-        assert_eq!(batch.atlas_glyph_count(), 1);
-        // 未溢出的帧边界不重建（缓存保留）。
-        let n = batch.atlas_glyph_count();
+        assert_eq!(batch.len(), 1, "下一帧 LRU 驱逐后可画新字形");
+        assert_eq!(batch.atlas_glyph_count(), 1, "被逐旧页只余新字形");
+        // 正常帧边界清实例但不丢缓存页（集实例前先清上一次的 1 条）。
         batch.clear();
-        assert_eq!(batch.atlas_glyph_count(), n, "正常帧边界不得清字形缓存");
+        batch.push_text_in(FontFamily::Reading, "乙", 0.0, 20.0, 16, Color::BLACK);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch.atlas_glyph_count(), 1, "同帧再取命中缓存页");
     }
 
-    /// 测量路径踩到图集满同样触发下一帧重建（measure 与 paint 同源）。
+    /// 测量路径踩满同样「本帧跳过后下一帧驱逐恢复」（measure 与 paint 同源）。
     #[test]
     fn measure_overflow_also_rebuilds_atlas_on_next_frame() {
-        let mut batch = TextBatch::new();
-        batch.atlas = GlyphAtlas::with_size(32);
+        let mut batch = TextBatch::with_atlas_limits(24, 1);
         let w_first = batch.measure_in(FontFamily::Reading, "甲", 16);
         assert!(w_first > 0.0, "首字应测得正宽度");
         let w_full = batch.measure_in(FontFamily::Reading, "乙", 16);
-        assert_eq!(w_full, 0.0, "图集满时测量按 0 宽计（与现状告警一致）");
+        assert_eq!(
+            w_full, 0.0,
+            "满页且本帧已触碰时测量按 0 宽计（与现状告警一致）"
+        );
         assert!(batch.atlas_full, "measure 踩满也应记溢出标记");
         batch.clear();
-        assert_eq!(batch.atlas_glyph_count(), 0);
+        assert_eq!(batch.atlas_glyph_count(), 1, "帧边界保留缓存页");
         let w_again = batch.measure_in(FontFamily::Reading, "乙", 16);
-        assert!(w_again > 0.0, "重建图集后测量应恢复正宽度");
+        assert!(w_again > 0.0, "下一帧驱逐后可测得正宽度");
+    }
+
+    /// 多页实例页号链：TextBatch 推到第二页的字形实例带正确 page 号；
+    /// `clear` 保留多页缓存；`set_scale_factor` 清整池。
+    #[test]
+    fn textbatch_instances_carry_page_indices_across_pages() {
+        let mut batch = TextBatch::with_atlas_limits(24, 3);
+        batch.push_text_in(FontFamily::Reading, "甲乙", 0.0, 20.0, 16, Color::BLACK);
+        assert_eq!(batch.len(), 2, "跨页两字都应入实例（不再因单页满缺字）");
+        assert_eq!(batch.instance_pages(), vec![0, 1]);
+        assert_eq!(batch.atlas_glyph_count(), 2);
+        // 帧边界不清页缓存：下一帧同字仍同页命中。
+        batch.clear();
+        batch.push_text_in(FontFamily::Reading, "甲", 0.0, 20.0, 16, Color::BLACK);
+        batch.push_text_in(FontFamily::Reading, "乙", 0.0, 20.0, 16, Color::BLACK);
+        assert_eq!(batch.instance_pages(), vec![0, 1]);
+        assert_eq!(batch.atlas_glyph_count(), 2);
+        // scale 变更清整池（键是物理字号）。
+        batch.set_scale_factor(2.0);
+        assert_eq!(batch.atlas_glyph_count(), 0);
+        batch.clear();
+        batch.set_scale_factor(1.0);
+        assert_eq!(batch.atlas_glyph_count(), 0);
+        batch.push_text_in(FontFamily::Reading, "甲", 0.0, 20.0, 16, Color::BLACK);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch.atlas_glyph_count(), 1);
+    }
+
+    /// 多页图集 + 图标命中同帧保护（评审 Critical 回归锁）：本帧先推图标 1 命中
+    /// 页 0，再推图标 3 缺页时必须驱逐页 1，不得重置已推实例引用的页 0。
+    #[test]
+    fn icon_hit_protects_page_in_same_frame() {
+        let mut batch = TextBatch::with_atlas_limits(32, 2);
+        let data = vec![255u8; 28 * 28];
+        let rect = Rect::from_xywh(0.0, 0.0, 28.0, 28.0);
+        batch.push_icon(1, &data, 28, rect, Color::BLACK);
+        batch.push_icon(2, &data, 28, rect, Color::BLACK);
+        assert_eq!(batch.instance_pages(), vec![0, 1]);
+        batch.clear(); // 下一帧
+        batch.push_icon(1, &data, 28, rect, Color::BLACK);
+        assert_eq!(batch.instance_pages(), vec![0], "图标 1 命中页 0");
+        batch.push_icon(3, &data, 28, rect, Color::BLACK);
+        assert_eq!(batch.instance_pages(), vec![0, 1], "图标 3 落被逐页 1");
+        assert_eq!(
+            batch.atlas.mask_ids(),
+            vec![1, 3],
+            "页 0（本帧已推图标 1）不得被驱逐，页 1 旧图标 2 被逐"
+        );
+    }
+
+    /// 单页上限下图标路径的帧内保护 + 下一帧驱逐恢复（等价迁移）。
+    #[test]
+    fn icon_overflow_recovers_next_frame() {
+        let mut batch = TextBatch::with_atlas_limits(32, 1);
+        let data = vec![255u8; 28 * 28];
+        let rect = Rect::from_xywh(0.0, 0.0, 28.0, 28.0);
+        batch.push_icon(1, &data, 28, rect, Color::BLACK);
+        assert_eq!(batch.len(), 1);
+        batch.push_icon(2, &data, 28, rect, Color::BLACK);
+        assert_eq!(batch.len(), 1, "满页且本帧已触碰时跳过");
+        assert!(batch.atlas_full);
+        batch.clear();
+        batch.push_icon(2, &data, 28, rect, Color::BLACK);
+        assert_eq!(batch.len(), 1, "下一帧驱逐后可画图标 2");
+        assert_eq!(batch.icon_mask_ids(), vec![2]);
+    }
+
+    /// 多帧连续滚动模拟：每帧换不同字形对，页数稳定不超上限、每帧两字都画全。
+    #[test]
+    fn continuous_scroll_keeps_page_count_bounded() {
+        let mut batch = TextBatch::with_atlas_limits(24, 2);
+        let chars = ['甲', '乙', '丙', '丁', '戊', '己', '庚', '辛'];
+        for frame in 0..20 {
+            batch.clear();
+            let c1 = chars[frame % chars.len()];
+            let c2 = chars[(frame + 1) % chars.len()];
+            batch.push_text_in(
+                FontFamily::Reading,
+                &c1.to_string(),
+                0.0,
+                20.0,
+                16,
+                Color::BLACK,
+            );
+            batch.push_text_in(
+                FontFamily::Reading,
+                &c2.to_string(),
+                0.0,
+                20.0,
+                16,
+                Color::BLACK,
+            );
+            assert_eq!(batch.len(), 2, "第 {frame} 帧窗口两字都应画全");
+            assert!(
+                batch.atlas.page_count() <= 2,
+                "第 {frame} 帧页数不得超上限: {}",
+                batch.atlas.page_count()
+            );
+        }
+    }
+
+    /// 静态需求持续超页容量：每帧尾字被跳过（有界内存/尾丢语义），不崩不涨页。
+    #[test]
+    fn static_over_capacity_drops_tail_each_frame() {
+        let mut batch = TextBatch::with_atlas_limits(24, 2);
+        for frame in 0..5 {
+            batch.clear();
+            for ch in ['甲', '乙', '丙'] {
+                batch.push_text_in(
+                    FontFamily::Reading,
+                    &ch.to_string(),
+                    0.0,
+                    20.0,
+                    16,
+                    Color::BLACK,
+                );
+            }
+            assert_eq!(batch.len(), 2, "第 {frame} 帧超容量尾字跳过");
+            assert!(batch.atlas_full);
+            assert_eq!(batch.atlas.page_count(), 2, "页数封顶");
+        }
     }
 
     #[test]

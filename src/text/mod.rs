@@ -13,7 +13,7 @@ pub mod line_layout;
 pub mod selection;
 
 pub(crate) use atlas::resize_alpha;
-pub use atlas::{AtlasError, GlyphAtlas, GlyphInfo};
+pub use atlas::{AtlasError, GlyphAtlas, GlyphAtlasSet, GlyphInfo};
 pub use crlf::{to_crlf, to_lf};
 pub use font::{Font, FontError, FontFamily, FontSet};
 pub(crate) use font::{FontBase, FontWeight};

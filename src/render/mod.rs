@@ -204,7 +204,12 @@ impl Context {
 
         stage = std::time::Instant::now();
         let rect_pipeline = RectPipeline::new(&device, format);
-        let text_pipeline = TextPipeline::new(&device, format, crate::GlyphAtlas::DEFAULT_SIZE);
+        let text_pipeline = TextPipeline::new(
+            &device,
+            format,
+            crate::GlyphAtlas::DEFAULT_SIZE,
+            crate::GlyphAtlasSet::DEFAULT_MAX_PAGES as u32,
+        );
         let background_pipeline = BackgroundPipeline::new(&device, &queue, format, background);
         let image_pipeline = ImagePipeline::new(&device, format);
         log::info!("渲染管线创建耗时：{:?}", stage.elapsed());

@@ -1,7 +1,7 @@
-// 文本渲染管线:实例化字形 quad,采样字形图集(u8 alpha)。
+// 文本渲染管线:实例化字形 quad,采样多页字形图集(u8 alpha,纹理数组)。
 //
-// 实例:屏幕像素坐标 dst_pos/dst_size、图集 uv(0..1 归一化)、RGBA 颜色。
-// 片元采样图集 R 通道作为覆盖率,与颜色相乘。
+// 实例:屏幕像素坐标 dst_pos/dst_size、页内图集 uv(0..1 归一化)、页号、
+// RGBA 颜色。片元按页号采样纹理数组 R 通道作为覆盖率,与颜色相乘。
 
 struct Uniforms {
     screen_size: vec2<f32>,
@@ -11,7 +11,7 @@ struct Uniforms {
 @group(0) @binding(0)
 var<uniform> u: Uniforms;
 @group(1) @binding(0)
-var atlas_tex: texture_2d<f32>;
+var atlas_tex: texture_2d_array<f32>;
 @group(1) @binding(1)
 var atlas_samp: sampler;
 
@@ -22,6 +22,7 @@ struct VsOut {
     @location(2) px: vec2<f32>,        // 片段像素坐标(用于裁剪)
     @location(3) clip_min: vec2<f32>,
     @location(4) clip_max: vec2<f32>,
+    @location(5) @interpolate(flat) page: u32,
 };
 
 @vertex
@@ -34,6 +35,7 @@ fn vs_main(
     @location(4) color: vec4<f32>,
     @location(5) clip_min: vec2<f32>,
     @location(6) clip_max: vec2<f32>,
+    @location(7) page: u32,
 ) -> VsOut {
     var corners = array<vec2<f32>, 6>(
         vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0),
@@ -54,6 +56,7 @@ fn vs_main(
     out.px = px;
     out.clip_min = clip_min;
     out.clip_max = clip_max;
+    out.page = page;
     return out;
 }
 
@@ -64,6 +67,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         || in.px.y < in.clip_min.y || in.px.y >= in.clip_max.y {
         discard;
     }
-    let coverage = textureSample(atlas_tex, atlas_samp, in.uv).r;
+    let coverage = textureSample(atlas_tex, atlas_samp, in.uv, i32(in.page)).r;
     return vec4<f32>(in.color.rgb, in.color.a * coverage);
 }
