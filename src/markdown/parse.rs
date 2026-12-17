@@ -89,6 +89,87 @@ pub fn parse_markdown(input: &str) -> Document {
     }
 }
 
+/// Markdown 源码 → 渲染纯文本（无 markdown 定界符；不依赖排版宽度/字形）。
+///
+/// 语义对齐 `Markdown::rendered_text`：粗斜/行内码/链接剥定界符取渲染文本；
+/// 有序列表保留原编号 `N.`，无序列表省略圆点标记；代码块取原文行；表格逐行
+/// 拼接单元格；分割线不产文本。
+pub fn markdown_to_text(source: &str) -> String {
+    let doc = parse_markdown(source);
+    let mut lines = Vec::new();
+    blocks_to_text(&doc.blocks, &mut lines);
+    lines.join("\n")
+}
+
+fn blocks_to_text(blocks: &[Block], out: &mut Vec<String>) {
+    for block in blocks {
+        match block {
+            Block::Heading { inlines, .. } | Block::Paragraph(inlines) => {
+                push_inline_lines(inlines, out, None);
+            }
+            Block::Rule => {}
+            Block::Quote(inner) => blocks_to_text(inner, out),
+            Block::List {
+                ordered,
+                start,
+                items,
+            } => {
+                for (n, item) in items.iter().enumerate() {
+                    let marker = ordered.then(|| format!("{}.", start + n as u64));
+                    let mut first = true;
+                    for part in &item.blocks {
+                        if let Block::Paragraph(inlines) = part {
+                            let prefix = if first { marker.as_deref() } else { None };
+                            push_inline_lines(inlines, out, prefix);
+                            first = false;
+                        } else {
+                            blocks_to_text(std::slice::from_ref(part), out);
+                        }
+                    }
+                    if first {
+                        out.push(marker.unwrap_or_default());
+                    }
+                }
+            }
+            Block::CodeBlock { code, .. } => {
+                out.extend(code.lines().map(str::to_string));
+            }
+            Block::Table { header, rows, .. } => {
+                out.push(header.join(" "));
+                for row in rows {
+                    out.push(row.join(" "));
+                }
+            }
+        }
+    }
+}
+
+fn push_inline_lines(inlines: &[Inline], out: &mut Vec<String>, prefix: Option<&str>) {
+    let mut text = String::new();
+    inlines_text(inlines, &mut text);
+    for (i, line) in text.split('\n').enumerate() {
+        if i == 0 {
+            if let Some(p) = prefix {
+                out.push(format!("{p}{line}"));
+                continue;
+            }
+        }
+        out.push(line.to_string());
+    }
+}
+
+fn inlines_text(inlines: &[Inline], out: &mut String) {
+    for node in inlines {
+        match node {
+            Inline::Text(s) => out.push_str(s),
+            Inline::Strong(children) | Inline::Emphasis(children) => inlines_text(children, out),
+            Inline::Code(c) => out.push_str(c),
+            Inline::Link { label, .. } => inlines_text(label, out),
+            Inline::HardBreak => out.push('\n'),
+        }
+    }
+}
+
 /// 块级分派：逐行识别块起点，引用/列表递归解析（`depth` 防病态嵌套爆栈）。
 fn parse_blocks(lines: &[&str], depth: usize) -> Vec<Block> {
     if depth >= MAX_DEPTH {
@@ -309,7 +390,7 @@ fn append_inlines(acc: &mut Vec<Inline>, part: Vec<Inline>) {
 // ---------- 块级识别 ----------
 
 /// ATX 标题：`#{1,6}` + 空格；尾部 ` #` 闭合序列可剪。
-fn atx_heading(line: &str) -> Option<(u8, String)> {
+pub(super) fn atx_heading(line: &str) -> Option<(u8, String)> {
     let t = line.trim_start();
     let hashes = t.bytes().take_while(|b| *b == b'#').count();
     if hashes == 0 || hashes > 6 {
@@ -331,15 +412,15 @@ fn atx_heading(line: &str) -> Option<(u8, String)> {
     Some((hashes as u8, content))
 }
 
-/// 围栏代码块的开启行。
-struct Fence {
-    marker: char,
-    len: usize,
-    lang: String,
+/// 围栏代码块的开启行（`split` 分块器复用同一识别）。
+pub(super) struct Fence {
+    pub(super) marker: char,
+    pub(super) len: usize,
+    pub(super) lang: String,
 }
 
 impl Fence {
-    fn open(line: &str) -> Option<Fence> {
+    pub(super) fn open(line: &str) -> Option<Fence> {
         let t = line.trim_start();
         let marker = t.chars().next()?;
         if marker != '`' && marker != '~' {
@@ -357,14 +438,14 @@ impl Fence {
         Some(Fence { marker, len, lang })
     }
 
-    fn closes(&self, line: &str) -> bool {
+    pub(super) fn closes(&self, line: &str) -> bool {
         let t = line.trim();
         !t.is_empty() && t.chars().all(|c| c == self.marker) && t.chars().count() >= self.len
     }
 }
 
 /// 分割线：同一符号 ≥3 个（可夹空格）；与列表/标题的边界在分派顺序里保证。
-fn is_rule(line: &str) -> bool {
+pub(super) fn is_rule(line: &str) -> bool {
     let t = line.trim();
     let mut chars = t.chars();
     let Some(c @ ('-' | '*' | '_')) = chars.next() else {
@@ -382,7 +463,7 @@ fn is_rule(line: &str) -> bool {
 }
 
 /// 引用行剥一层 `>` 标记后的内文（非引用行返回 `None`）。
-fn quote_line(line: &str) -> Option<&str> {
+pub(super) fn quote_line(line: &str) -> Option<&str> {
     let rest = line.trim_start().strip_prefix('>')?;
     Some(rest.strip_prefix(' ').unwrap_or(rest))
 }
@@ -392,14 +473,14 @@ fn quote_line(line: &str) -> Option<&str> {
 /// 流式友好口径（对 GFM 的刻意放宽）：标记后**允许行尾**（空内容项），
 /// 让 `-`/`N.` 等半截标记行自起始即为列表项——否则段落尾行补出空格后
 /// 会并进上一个列表块，破坏「已成型块稳定」。
-struct ListMarker {
-    indent: usize,
-    ordered: bool,
-    start: u64,
-    content_col: usize,
+pub(super) struct ListMarker {
+    pub(super) indent: usize,
+    pub(super) ordered: bool,
+    pub(super) start: u64,
+    pub(super) content_col: usize,
 }
 
-fn list_marker(line: &str) -> Option<ListMarker> {
+pub(super) fn list_marker(line: &str) -> Option<ListMarker> {
     let indent = leading_spaces(line);
     let t = line.trim_start();
     let bytes = t.as_bytes();
@@ -431,7 +512,7 @@ fn list_marker(line: &str) -> Option<ListMarker> {
 }
 
 /// 表格起点：当前行有表头样子、下一行是列数相符的分隔行。
-fn table_start(lines: &[&str], i: usize) -> Option<(Vec<String>, Vec<Align>)> {
+pub(super) fn table_start(lines: &[&str], i: usize) -> Option<(Vec<String>, Vec<Align>)> {
     if i + 1 >= lines.len() || !has_unescaped_pipe(lines[i]) {
         return None;
     }
@@ -500,7 +581,7 @@ fn split_row(line: &str) -> Vec<String> {
         .collect()
 }
 
-fn has_unescaped_pipe(line: &str) -> bool {
+pub(super) fn has_unescaped_pipe(line: &str) -> bool {
     let bytes = line.as_bytes();
     bytes
         .iter()
@@ -509,7 +590,7 @@ fn has_unescaped_pipe(line: &str) -> bool {
 }
 
 /// 段落会被哪些行打断（标题/围栏/分割线/引用/列表；表格不打断段落）。
-fn is_block_interrupt(line: &str) -> bool {
+pub(super) fn is_block_interrupt(line: &str) -> bool {
     atx_heading(line).is_some()
         || Fence::open(line).is_some()
         || is_rule(line)
@@ -517,7 +598,7 @@ fn is_block_interrupt(line: &str) -> bool {
         || list_marker(line).is_some()
 }
 
-fn leading_spaces(line: &str) -> usize {
+pub(super) fn leading_spaces(line: &str) -> usize {
     line.len() - line.trim_start().len()
 }
 

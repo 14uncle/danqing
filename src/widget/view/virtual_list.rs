@@ -89,6 +89,11 @@ pub trait VirtualRows {
     fn cursor_icon_row(&self, _row: u64, _area: Rect, _pos: Point) -> Option<CursorIcon> {
         None
     }
+    /// 本行「行前间距」覆写（`None` = 用 `VirtualList::row_gap` 配置；返回
+    /// `Some(g)` 时该行与上一行之间用 `g`，如同一消息的续块传 `Some(0.0)`）。
+    fn row_gap_before(&self, _row: u64) -> Option<f32> {
+        None
+    }
     /// 大纲锚点（行号锚定）。
     fn anchors(&self) -> Vec<VirtualAnchor> {
         Vec::new()
@@ -170,6 +175,20 @@ impl VirtualShared {
         self.recompute_offsets();
     }
 
+    /// 第 `i` 行之后的行间距：取决于下一行是否有 `row_gap_before` 覆写；
+    /// 末行沿用配置 `row_gap`（保持既有总高口径）。
+    fn gap_after(&self, i: usize) -> f32 {
+        let n = self.heights.len();
+        if i + 1 < n {
+            match self.source.row_gap_before((i + 1) as u64) {
+                Some(g) => g.max(0.0),
+                None => self.row_gap,
+            }
+        } else {
+            self.row_gap
+        }
+    }
+
     fn recompute_offsets(&mut self) {
         let n = self.heights.len();
         self.offsets.clear();
@@ -182,7 +201,7 @@ impl VirtualShared {
                     .estimate_row_height(i as u64, self.width)
                     .max(1.0)
             });
-            y += h + self.row_gap;
+            y += h + self.gap_after(i);
         }
         self.offsets.push(y);
         self.total = y;
@@ -190,7 +209,8 @@ impl VirtualShared {
     }
 
     fn row_bottom(&self, i: usize) -> f32 {
-        self.offsets.get(i + 1).copied().unwrap_or(self.total) - self.row_gap
+        let next = self.offsets.get(i + 1).copied().unwrap_or(self.total);
+        (next - self.gap_after(i)).max(self.offsets[i])
     }
 
     fn row_height(&self, i: usize) -> f32 {
@@ -598,6 +618,7 @@ mod tests {
         measured: Rc<RefCell<Vec<u64>>>,
         painted: Rc<RefCell<Vec<(u64, u64)>>>,
         anchors: Vec<VirtualAnchor>,
+        gaps: Vec<(u64, f32)>,
     }
 
     impl VirtualRows for Probe {
@@ -626,6 +647,9 @@ mod tests {
         fn anchors(&self) -> Vec<VirtualAnchor> {
             self.anchors.clone()
         }
+        fn row_gap_before(&self, row: u64) -> Option<f32> {
+            self.gaps.iter().find(|(r, _)| *r == row).map(|(_, g)| *g)
+        }
     }
 
     #[test]
@@ -639,6 +663,7 @@ mod tests {
             measured: Rc::clone(&measured),
             painted: Rc::clone(&painted),
             anchors: Vec::new(),
+            gaps: Vec::new(),
         });
         let mut texts = TextBatch::new();
         list.sync(&());
@@ -688,6 +713,7 @@ mod tests {
             measured: Rc::clone(&measured),
             painted: Rc::clone(&painted),
             anchors: Vec::new(),
+            gaps: Vec::new(),
         });
         let mut texts = TextBatch::new();
         list.sync(&());
@@ -724,6 +750,7 @@ mod tests {
             measured,
             painted,
             anchors: Vec::new(),
+            gaps: Vec::new(),
         })
         .bind_follow_bottom(|s: &State| s.follow)
         .bind_reset_bottom(|s: &State| s.reset);
@@ -786,6 +813,7 @@ mod tests {
                 row: 50,
                 offset: 2.0,
             }],
+            gaps: Vec::new(),
         });
         let mut texts = TextBatch::new();
         list.sync(&());
@@ -811,6 +839,7 @@ mod tests {
             measured: Rc::new(RefCell::new(Vec::new())),
             painted: Rc::new(RefCell::new(Vec::new())),
             anchors: Vec::new(),
+            gaps: Vec::new(),
         }))));
         let mut canvas = VirtualCanvas {
             shared: Rc::clone(&shared),
@@ -824,6 +853,50 @@ mod tests {
             (size.height - 1_200_000.0).abs() < 0.01,
             "总高不得被 MAX_CONTENT_SIZE 钳断: {}",
             size.height
+        );
+    }
+
+    /// SPEC-message-chunking：`row_gap_before` 覆写（续行 `Some(0.0)`）——
+    /// 续行不占行间距，默认行仍用 `VirtualList::row_gap`；偏移/总高/可见窗口一致。
+    #[test]
+    fn per_row_gap_before_override_zeroes_continuation_gaps() {
+        let measured = Rc::new(RefCell::new(Vec::new()));
+        let painted = Rc::new(RefCell::new(Vec::new()));
+        let mut list = VirtualList::new(Probe {
+            rows: 6,
+            est: 20.0,
+            actual: 20.0,
+            measured: Rc::clone(&measured),
+            painted: Rc::clone(&painted),
+            anchors: Vec::new(),
+            // 第 2、3 行是续块：与上一行零间距（第 1 行仍走 row_gap）。
+            gaps: vec![(2, 0.0), (3, 0.0)],
+        })
+        .row_gap(10.0);
+        let mut texts = TextBatch::new();
+        let area = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
+        list.sync(&());
+        list.layout(Constraints::tight(area.size), &mut texts);
+        let shared = list.shared.borrow();
+        // 行顶：0, 30, 50, 70, 100, 130；总高（含末行尾 gap）= 160。
+        assert_eq!(
+            shared.offsets,
+            vec![0.0, 30.0, 50.0, 70.0, 100.0, 130.0, 160.0]
+        );
+        assert!(
+            (shared.total - 160.0).abs() < 0.01,
+            "总高: {}",
+            shared.total
+        );
+        drop(shared);
+        list.paint(area, &mut RectBatch::new(), &mut texts);
+        let p = *painted.borrow().last().unwrap();
+        assert!(p.1 - p.0 <= 6, "可见窗口只画可见行: {p:?}");
+        // 首屏 100px 可见行 0..4（行 4 顶 100 起超出，不含）。
+        assert!(
+            measured.borrow().iter().all(|&r| r < 5),
+            "只见窗口附近行: {:?}",
+            measured.borrow()
         );
     }
 }

@@ -9,11 +9,13 @@ mod highlight;
 mod html;
 mod parse;
 mod render;
+mod split;
 
 pub use highlight::{TokenClass, TokenSpan, highlight};
 pub use html::markdown_to_html;
-pub use parse::{Align, Block, Document, Inline, ListItem, parse_markdown};
+pub use parse::{Align, Block, Document, Inline, ListItem, markdown_to_text, parse_markdown};
 pub use render::{
     BlockKind, CODE_HEADER_H, CODE_PAD_Y, CODE_TEXT_PAD_X, Metrics, RenderBlock, RenderDoc,
     RenderLine, RenderSpan, TextStyle, render_markdown, render_markdown_capped,
 };
+pub use split::{MarkdownChunk, split_markdown_chunks};

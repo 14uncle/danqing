@@ -47,9 +47,9 @@ pub use layout::{
 };
 /// markdown 渲染组件（GFM 子集）：解析 → AST → 样式段行块排版 → 组件绘制。
 pub use markdown::{
-    Align, Block, BlockKind, Document, Inline, ListItem, Metrics, RenderBlock, RenderDoc,
-    RenderLine, RenderSpan, TextStyle, TokenClass, TokenSpan, highlight, parse_markdown,
-    render_markdown,
+    Align, Block, BlockKind, Document, Inline, ListItem, MarkdownChunk, Metrics, RenderBlock,
+    RenderDoc, RenderLine, RenderSpan, TextStyle, TokenClass, TokenSpan, highlight,
+    markdown_to_text, parse_markdown, render_markdown, split_markdown_chunks,
 };
 pub use render::{
     BackgroundConfig, BackgroundFrame, Context as RenderContext, ImageBatch, RectBatch,
