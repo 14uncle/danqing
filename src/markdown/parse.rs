@@ -93,7 +93,8 @@ pub fn parse_markdown(input: &str) -> Document {
 ///
 /// 语义对齐 `Markdown::rendered_text`：粗斜/行内码/链接剥定界符取渲染文本；
 /// 有序列表保留原编号 `N.`，无序列表省略圆点标记；代码块取原文行；表格逐行
-/// 拼接单元格；分割线不产文本。
+/// 拼接单元格（单元格内行内标记同样剥掉；格间以单空格分隔——比
+/// `rendered_text` 的紧邻拼接更可读）；分割线不产文本。
 pub fn markdown_to_text(source: &str) -> String {
     let doc = parse_markdown(source);
     let mut lines = Vec::new();
@@ -135,9 +136,16 @@ fn blocks_to_text(blocks: &[Block], out: &mut Vec<String>) {
                 out.extend(code.lines().map(str::to_string));
             }
             Block::Table { header, rows, .. } => {
-                out.push(header.join(" "));
+                let cell_text = |cell: &String| {
+                    let mut text = String::new();
+                    inlines_text(&parse_inlines(cell), &mut text);
+                    text
+                };
+                let join_row =
+                    |cells: &[String]| cells.iter().map(cell_text).collect::<Vec<_>>().join(" ");
+                out.push(join_row(header));
                 for row in rows {
-                    out.push(row.join(" "));
+                    out.push(join_row(row));
                 }
             }
         }

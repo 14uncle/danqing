@@ -27,6 +27,9 @@ pub struct MarkdownChunk {
     /// 本块在原始源码中的起始字节（未加工的顶层块/行拆块满足
     /// `text == source[src_start..next]`；流式追加时据此只重切尾块）。
     pub src_start: usize,
+    /// 本块是否起于顶层块边界（外层贪心打包产物）。流式追加只允许尾块
+    /// 增量重切落在此类块上——中途/行内硬拆块重切会把后缀当新文档解析。
+    pub unit_start: bool,
 }
 
 /// 把 markdown 源码按字符预算切成若干可独立渲染的块。
@@ -40,6 +43,7 @@ pub fn split_markdown_chunks(source: &str, max_chars: usize) -> Vec<MarkdownChun
             text: source.to_string(),
             full_code: None,
             src_start: 0,
+            unit_start: true,
         }];
     }
     let lines = Lines::new(source);
@@ -49,6 +53,7 @@ pub fn split_markdown_chunks(source: &str, max_chars: usize) -> Vec<MarkdownChun
             text: source.to_string(),
             full_code: None,
             src_start: 0,
+            unit_start: true,
         }];
     }
     let mut out = Vec::new();
@@ -72,6 +77,7 @@ pub fn split_markdown_chunks(source: &str, max_chars: usize) -> Vec<MarkdownChun
             if a == 0 && units[a].start_byte > 0 {
                 if let Some(first) = pieces.first_mut() {
                     first.text = format!("{}{}", &source[..units[a].start_byte], first.text);
+                    first.src_start = 0;
                 }
             }
             if span_end > units[a].end_byte {
@@ -103,6 +109,7 @@ pub fn split_markdown_chunks(source: &str, max_chars: usize) -> Vec<MarkdownChun
             text: source[start_byte..end_byte].to_string(),
             full_code: None,
             src_start: start_byte,
+            unit_start: true,
         });
         a = b;
     }
@@ -353,6 +360,7 @@ fn split_fence(
             text: format!("{open_text}\n{close_text}"),
             full_code: Some(full_code),
             src_start: unit.start_byte,
+            unit_start: false,
         }];
     }
     let mut out = Vec::new();
@@ -367,6 +375,7 @@ fn split_fence(
             text: format!("{open_text}\n{body}\n{close_text}"),
             full_code: Some(Arc::clone(&full_code)),
             src_start: unit.start_byte,
+            unit_start: false,
         });
         cur.clear();
         *cur_chars = 0;
@@ -422,6 +431,7 @@ fn split_table(
             text: format!("{header}\n{delim}\n{body}"),
             full_code: None,
             src_start: unit.start_byte,
+            unit_start: false,
         });
         cur.clear();
         *cur_chars = 0;
@@ -489,6 +499,7 @@ fn split_list(
             text: source[start..end].to_string(),
             full_code: None,
             src_start: start,
+            unit_start: false,
         });
         a = b;
     }
@@ -508,6 +519,7 @@ fn split_raw(
             text: String::new(),
             full_code: None,
             src_start: start_byte,
+            unit_start: false,
         }];
     }
     let mut out: Vec<MarkdownChunk> = Vec::new();
@@ -521,6 +533,7 @@ fn split_raw(
                     text: std::mem::take(&mut cur),
                     full_code: None,
                     src_start: 0,
+                    unit_start: false,
                 });
                 cur_chars = 0;
             }
@@ -531,6 +544,7 @@ fn split_raw(
                     text: p.to_string(),
                     full_code: None,
                     src_start: 0,
+                    unit_start: false,
                 });
             }
             if let Some(last) = last {
@@ -544,6 +558,7 @@ fn split_raw(
                 text: std::mem::take(&mut cur),
                 full_code: None,
                 src_start: 0,
+                unit_start: false,
             });
             cur_chars = 0;
         }
@@ -555,6 +570,7 @@ fn split_raw(
             text: cur,
             full_code: None,
             src_start: 0,
+            unit_start: false,
         });
     }
     // 本路径各块文本首尾相接分尽 raw：顺序回填源码起点。
@@ -814,15 +830,15 @@ mod tests {
 
     #[test]
     fn markdown_to_text_strips_markers_without_layout() {
-        let source = "# 标题\n\n**粗**和`码`及[链](http://x)\n\n- 甲\n- 乙\n\n1. 一\n2. 二\n\n```\nlet x = 1;\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |";
+        let source = "# 标题\n\n**粗**和`码`及[链](http://x)\n\n- 甲\n- 乙\n\n1. 一\n2. 二\n\n```\nlet x = 1;\n```\n\n| **A** | `B` |\n|---|---|\n| [1](http://x) | 2 |";
         let text = super::super::markdown_to_text(source);
         assert!(text.contains("标题"));
         assert!(text.contains("粗和码及链"));
         assert!(text.contains("甲\n乙"));
         assert!(text.contains("1.一\n2.二"));
         assert!(text.contains("let x = 1;"));
-        assert!(text.contains("A B"));
-        assert!(text.contains("1 2"));
+        assert!(text.contains("A B"), "表头单元格内标记应剥掉: {text}");
+        assert!(text.contains("1 2"), "表体单元格内标记应剥掉: {text}");
         for marker in ["**", "`", "# ", "](", "```"] {
             assert!(
                 !text.contains(marker),

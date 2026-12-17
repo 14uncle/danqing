@@ -856,8 +856,9 @@ mod tests {
         );
     }
 
-    /// SPEC-message-chunking：`row_gap_before` 覆写（续行 `Some(0.0)`）——
-    /// 续行不占行间距，默认行仍用 `VirtualList::row_gap`；偏移/总高/可见窗口一致。
+    /// SPEC-message-chunking：`row_gap_before` 覆写——续行 `Some(0.0)` 不占
+    /// 行间距，自定义 `Some(g)` 生效，默认行仍用 `VirtualList::row_gap`；
+    /// 偏移/总高/可见窗口一致。
     #[test]
     fn per_row_gap_before_override_zeroes_continuation_gaps() {
         let measured = Rc::new(RefCell::new(Vec::new()));
@@ -869,8 +870,8 @@ mod tests {
             measured: Rc::clone(&measured),
             painted: Rc::clone(&painted),
             anchors: Vec::new(),
-            // 第 2、3 行是续块：与上一行零间距（第 1 行仍走 row_gap）。
-            gaps: vec![(2, 0.0), (3, 0.0)],
+            // 第 2、3 行是续块：与上一行零间距；第 5 行自定义行前间距 4。
+            gaps: vec![(2, 0.0), (3, 0.0), (5, 4.0)],
         })
         .row_gap(10.0);
         let mut texts = TextBatch::new();
@@ -878,13 +879,13 @@ mod tests {
         list.sync(&());
         list.layout(Constraints::tight(area.size), &mut texts);
         let shared = list.shared.borrow();
-        // 行顶：0, 30, 50, 70, 100, 130；总高（含末行尾 gap）= 160。
+        // 行顶：0, 30, 50, 70, 100, 124；总高（含末行尾 gap）= 154。
         assert_eq!(
             shared.offsets,
-            vec![0.0, 30.0, 50.0, 70.0, 100.0, 130.0, 160.0]
+            vec![0.0, 30.0, 50.0, 70.0, 100.0, 124.0, 154.0]
         );
         assert!(
-            (shared.total - 160.0).abs() < 0.01,
+            (shared.total - 154.0).abs() < 0.01,
             "总高: {}",
             shared.total
         );
