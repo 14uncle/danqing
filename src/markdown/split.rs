@@ -66,23 +66,47 @@ pub fn split_markdown_chunks(source: &str, max_chars: usize) -> Vec<MarkdownChun
         };
         let first_span = unit_span_chars(source, &units, a);
         if base + first_span > max_chars {
-            // 单个单元自身超预算：按类型拆；首块带前导空白、末块带尾随空白
-            //（行/字节分区不丢字符）。
+            // 单个单元自身超预算：按类型拆；前后空白预算内并入首/末块，
+            // 装不下则独立拆成空白块（每块 ≤ 预算、不丢字符、src_start 准确）。
             let mut pieces = split_oversized(source, &lines, &units[a], max_chars);
             let span_end = if a + 1 < units.len() {
                 units[a + 1].start_byte
             } else {
                 source.len()
             };
-            if a == 0 && units[a].start_byte > 0 {
-                if let Some(first) = pieces.first_mut() {
-                    first.text = format!("{}{}", &source[..units[a].start_byte], first.text);
+            let lead = if a == 0 {
+                &source[..units[a].start_byte]
+            } else {
+                ""
+            };
+            if !lead.is_empty() {
+                let fits = pieces
+                    .first()
+                    .is_some_and(|p| lead.chars().count() + p.text.chars().count() <= max_chars);
+                if fits {
+                    let first = pieces.first_mut().expect("fits 蕴含非空");
+                    first.text = format!("{lead}{}", first.text);
                     first.src_start = 0;
+                } else {
+                    out.extend(split_raw(source, 0, units[a].start_byte, max_chars));
                 }
             }
-            if span_end > units[a].end_byte {
-                if let Some(last) = pieces.last_mut() {
-                    last.text.push_str(&source[units[a].end_byte..span_end]);
+            let trail = &source[units[a].end_byte..span_end];
+            if !trail.is_empty() {
+                let fits = pieces
+                    .last()
+                    .is_some_and(|p| p.text.chars().count() + trail.chars().count() <= max_chars);
+                if fits {
+                    pieces
+                        .last_mut()
+                        .expect("fits 蕴含非空")
+                        .text
+                        .push_str(trail);
+                } else {
+                    out.extend(pieces);
+                    out.extend(split_raw(source, units[a].end_byte, span_end, max_chars));
+                    a += 1;
+                    continue;
                 }
             }
             out.extend(pieces);
@@ -334,12 +358,49 @@ fn split_fence(
         return split_raw(source, unit.start_byte, unit.end_byte, max_chars);
     };
     let (open_line, code_start, code_end) = (*open_line, *code_start, *code_end);
-    let open_text = lines.lines[open_line];
-    let close_text: String = std::iter::repeat_n(fence.marker, fence.len).collect();
+    let open_raw = lines.lines[open_line];
+    let marker = fence.marker;
+    // 围栏标记冲突：代码体中最长连续标记 run ≥ 开围栏长度时，字符拆分可能
+    // 产出纯标记伪行提前闭合围栏 → 围栏加长到 run+1（保留语言）；任何纯标记
+    // 伪行长度 ≤ run < 新长度，闭合不了。
+    let mut max_run = 0usize;
+    for line in &lines.lines[code_start..code_end] {
+        let mut run = 0usize;
+        for ch in line.chars() {
+            if ch == marker {
+                run += 1;
+                max_run = max_run.max(run);
+            } else {
+                run = 0;
+            }
+        }
+    }
+    let fence_len = if max_run >= fence.len {
+        max_run + 1
+    } else {
+        fence.len
+    };
+    let indent_len = open_raw.len() - open_raw.trim_start().len();
+    let open_trimmed = &open_raw[indent_len..];
+    let marker_run = open_trimmed.chars().take_while(|c| *c == marker).count();
+    let lang_suffix = &open_trimmed[open_trimmed
+        .char_indices()
+        .nth(marker_run)
+        .map(|(i, _)| i)
+        .unwrap_or(open_trimmed.len())..];
+    let open_text = format!(
+        "{}{}{}",
+        &open_raw[..indent_len],
+        std::iter::repeat_n(marker, fence_len).collect::<String>(),
+        lang_suffix
+    );
+    // 闭围栏不还原文行的缩进/尾随空白（`Fence::closes` 语义等价，解析侧 trim）。
+    let close_text: String = std::iter::repeat_n(marker, fence_len).collect();
     let full_code: Arc<str> = Arc::from(lines.lines[code_start..code_end].join("\n"));
     let overhead = open_text.chars().count() + 1 + 1 + close_text.chars().count();
     if overhead >= max_chars {
-        // 开围栏行本身就把预算占满：退化按行/字符拆，避免补围栏块爆炸。
+        // 开围栏行本身就把预算占满（或加长围栏后超预算）：退化按行/字符拆，
+        // 避免补围栏块爆炸 / 伪代码块。
         return split_raw(source, unit.start_byte, unit.end_byte, max_chars);
     }
     let budget = max_chars - overhead;
@@ -411,16 +472,14 @@ fn split_table(
         return split_raw(source, unit.start_byte, unit.end_byte, max_chars);
     }
     let budget = max_chars - overhead;
-    let mut row_lines: Vec<String> = Vec::new();
-    for line in &lines.lines[rows] {
-        if line.chars().count() > budget {
-            for seg in split_by_chars(line, budget.max(1)) {
-                row_lines.push(seg.to_string());
-            }
-        } else {
-            row_lines.push((*line).to_string());
-        }
+    // 超宽单行表格：按字符拆行会产出无 `|` 的伪行截断表格 → 整表退化按行/字符拆。
+    if lines.lines[rows.clone()]
+        .iter()
+        .any(|l| l.chars().count() > budget)
+    {
+        return split_raw(source, unit.start_byte, unit.end_byte, max_chars);
     }
+    let row_lines: Vec<&str> = lines.lines[rows].to_vec();
     let mut out = Vec::new();
     let flush = |out: &mut Vec<MarkdownChunk>, cur: &mut Vec<&str>, cur_chars: &mut usize| {
         if cur.is_empty() {
@@ -438,13 +497,13 @@ fn split_table(
     };
     let mut cur: Vec<&str> = Vec::new();
     let mut cur_chars = 0usize;
-    for line in &row_lines {
+    for &line in &row_lines {
         let c = line.chars().count();
         let extra = if cur.is_empty() { c } else { c + 1 };
         if !cur.is_empty() && cur_chars + extra > budget {
             flush(&mut out, &mut cur, &mut cur_chars);
         }
-        cur.push(line.as_str());
+        cur.push(line);
         cur_chars += if cur.len() == 1 { c } else { c + 1 };
     }
     flush(&mut out, &mut cur, &mut cur_chars);
@@ -784,6 +843,75 @@ mod tests {
         let chunks = split_markdown_chunks(ws, 3);
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].text, ws);
+    }
+
+    /// 评审收口：超长单元前后空白也受预算约束——装不下时独立拆成空白块，
+    /// 每块 ≤ 预算、拼接等于原文。
+    #[test]
+    fn oversized_whitespace_run_stays_within_budget() {
+        let source = format!("{}\n{}", "甲".repeat(10), "\n".repeat(5000));
+        let chunks = split_markdown_chunks(&source, 2000);
+        assert!(
+            chunks.iter().all(|c| c.text.chars().count() <= 2000),
+            "含空白在内每块不得超预算: {:?}",
+            chunks
+                .iter()
+                .map(|c| c.text.chars().count())
+                .collect::<Vec<_>>()
+        );
+        let joined: String = chunks.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(joined, source, "空白拆块不得丢字符");
+    }
+
+    /// 评审收口：代码行含围栏标记且字符拆分可能产出纯标记伪行时，自动加长
+    /// 围栏——每段仍解析为单个 CodeBlock（不提前闭合/不产出伪段落）。
+    #[test]
+    fn code_line_with_fence_marker_run_uses_longer_fence() {
+        let code = format!("{}\nlet a = 1;", "x".repeat(30) + "```");
+        let source = format!("```js\n{code}\n```");
+        let chunks = split_markdown_chunks(&source, 25);
+        assert!(chunks.len() > 1);
+        let mut saw_marker_body = false;
+        for c in &chunks {
+            assert_eq!(
+                c.full_code.as_deref(),
+                Some(code.as_str()),
+                "完整原代码不丢"
+            );
+            match parse_markdown(&c.text).blocks.as_slice() {
+                [Block::CodeBlock { lang, code: body }] => {
+                    assert_eq!(lang, "js", "语言标注保留");
+                    if body.contains("```") {
+                        saw_marker_body = true;
+                    }
+                }
+                other => panic!("围栏标记冲突不得破坏代码块解析: {other:?}"),
+            }
+        }
+        assert!(saw_marker_body, "纯标记伪行应作为代码内容留在加长围栏内");
+    }
+
+    /// 评审收口：超宽单行表格按字符拆行会产出断表伪行 → 整表退化按行/字符拆，
+    /// 任何解析出的表格行必须是原文整行。
+    #[test]
+    fn oversized_table_row_falls_back_to_raw_split() {
+        let long_row = format!("| {} | b |", "长".repeat(60));
+        let source = format!("| A | B |\n|---|---|\n{long_row}\n| 1 | 2 |");
+        let chunks = split_markdown_chunks(&source, 40);
+        let joined: String = chunks.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(joined, source, "退化按行拆不丢字符");
+        assert!(chunks.iter().all(|c| c.text.chars().count() <= 40));
+        for c in &chunks {
+            if let [Block::Table { rows, .. }, ..] = parse_markdown(&c.text).blocks.as_slice() {
+                for r in rows {
+                    assert!(
+                        r == &vec!["长".repeat(60), "b".to_string()]
+                            || r == &vec!["1".to_string(), "2".to_string()],
+                        "表格行必须是原文整行，不得截断: {r:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

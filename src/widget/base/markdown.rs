@@ -300,6 +300,59 @@ impl Markdown {
         self.dragging = false;
     }
 
+    /// 文档首位置（行模型 `(0, 0)`）；未排版（rows 空）返回 `None`。
+    fn doc_start(&self) -> Option<(u64, usize)> {
+        (!self.rows.is_empty()).then_some((0, 0))
+    }
+
+    /// 文档末位置（末行末字节）；未排版返回 `None`。
+    fn doc_end(&self) -> Option<(u64, usize)> {
+        let last = self.rows.last()?;
+        Some((self.rows.len() as u64 - 1, last.text.len()))
+    }
+
+    /// 当前选区锚点（按下处）；无选区/未排版返回 `None`（跨块拖选取锚点用）。
+    pub fn selection_anchor(&self) -> Option<(u64, usize)> {
+        self.selection.map(|s| s.anchor)
+    }
+
+    /// 全选全文档；未排版安全 no-op。
+    pub fn select_all(&mut self) {
+        if let (Some(start), Some(end)) = (self.doc_start(), self.doc_end()) {
+            self.selection = Some(TextSelection::new(start, end));
+        }
+    }
+
+    /// 保持锚点，光标点置文档末（跨块拖选向下扩展源块用）；无选区/未排版 no-op。
+    pub fn select_anchor_to_end(&mut self) {
+        if let (Some(anchor), Some(end)) = (self.selection.map(|s| s.anchor), self.doc_end()) {
+            self.selection = Some(TextSelection::new(anchor, end));
+        }
+    }
+
+    /// 保持锚点，光标点置文档首（跨块拖选向上扩展源块用）；无选区/未排版 no-op。
+    pub fn select_anchor_to_start(&mut self) {
+        if let (Some(anchor), Some(start)) = (self.selection.map(|s| s.anchor), self.doc_start()) {
+            self.selection = Some(TextSelection::new(anchor, start));
+        }
+    }
+
+    /// 锚点=文档首，光标点=指针位置（跨块拖选目标块向下扩展用）；
+    /// 未排版/指针不命中 no-op。
+    pub fn select_start_to_pointer(&mut self, area: Rect, pos: Point) {
+        if let (Some(start), Some(caret)) = (self.doc_start(), self.drag_hit(area, pos)) {
+            self.selection = Some(TextSelection::new(start, caret));
+        }
+    }
+
+    /// 锚点=指针位置，光标点=文档末（跨块拖选目标块向上扩展用）；
+    /// 未排版/指针不命中 no-op。
+    pub fn select_pointer_to_end(&mut self, area: Rect, pos: Point) {
+        if let (Some(anchor), Some(end)) = (self.drag_hit(area, pos), self.doc_end()) {
+            self.selection = Some(TextSelection::new(anchor, end));
+        }
+    }
+
     /// 拖选专用命中：**宽松夹取**——行间/行外拖动回钳到最近行的行首/行尾。
     /// 按下仍走严格 [`Self::hit_test`]（空白双击不选词），拖动才允许越界。
     fn drag_hit(&self, area: Rect, pos: Point) -> Option<(u64, usize)> {
@@ -2244,5 +2297,67 @@ mod tests {
         let uvs = painted.instance_uv_rects();
         assert_eq!(uvs[0], uvs[2], "非斜体 prose 应按 Reading 直立脸");
         assert_eq!(uvs[1], uvs[3], "斜体 span 走 ReadingItalic 脸");
+    }
+
+    /// 选区编程 API（SPEC-message-chunking-followups）：全选取全文、
+    /// 锚点保持只动光标、指针正反向选区语义正确。
+    #[test]
+    fn selection_programming_api_covers_document_range() {
+        let mut md = Markdown::new("第一段。\n\n第二段内容。");
+        let mut texts = TextBatch::new();
+        let size = md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut texts);
+        let area = Rect::from_xywh(0.0, 0.0, size.width, size.height);
+        // 指针落在第二行「段」字中心（跨块拖选的目标块指针定位同源）。
+        let row1 = &md.rows[1];
+        let mid_x = row1.x0 + row1.starts[2] + row1.widths[2] * 0.5;
+        let pos = Point::new(mid_x, row1.top + 2.0);
+        // 全选 = 文档首→末，取文为全文渲染文本。
+        md.select_all();
+        assert_eq!(
+            md.selected_text().as_deref(),
+            Some(md.rendered_text().as_str())
+        );
+        // 正向：文档首→指针；再保持锚点推到末（跨块向下拖选源块语义）。
+        md.clear_selection();
+        md.select_start_to_pointer(area, pos);
+        let anchor = md.selection_anchor();
+        assert_eq!(anchor, Some((0, 0)), "锚点应为文档首");
+        assert_eq!(md.selected_text().as_deref(), Some("第一段。\n第二"));
+        md.select_anchor_to_end();
+        assert_eq!(
+            md.selection_anchor(),
+            anchor,
+            "select_anchor_to_end 不得动锚点"
+        );
+        assert_eq!(
+            md.selected_text().as_deref(),
+            Some(md.rendered_text().as_str())
+        );
+        // 反向：指针→文档末；再保持锚点收回头（跨块向上拖选源块语义）。
+        md.clear_selection();
+        md.select_pointer_to_end(area, pos);
+        let anchor2 = md.selection_anchor();
+        assert_eq!(anchor2, Some((1, 6)), "锚点应为指针所在字符");
+        assert_eq!(md.selected_text().as_deref(), Some("段内容。"));
+        md.select_anchor_to_start();
+        assert_eq!(
+            md.selection_anchor(),
+            anchor2,
+            "select_anchor_to_start 不得动锚点"
+        );
+        assert_eq!(md.selected_text().as_deref(), Some("第一段。\n第二"));
+    }
+
+    /// 未排版（rows 空）时选区编程 API 全部安全 no-op。
+    #[test]
+    fn selection_programming_api_is_safe_when_unlaid_out() {
+        let mut md = Markdown::new("内容");
+        md.select_all();
+        assert!(md.selected_text().is_none(), "未排版不得产生坏选区");
+        md.select_anchor_to_end();
+        md.select_anchor_to_start();
+        md.select_start_to_pointer(Rect::default(), Point::ZERO);
+        md.select_pointer_to_end(Rect::default(), Point::ZERO);
+        assert!(md.selection_anchor().is_none());
     }
 }
