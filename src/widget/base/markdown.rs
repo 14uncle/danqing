@@ -323,30 +323,28 @@ impl Markdown {
         }
     }
 
-    /// 保持锚点，光标点置文档末（跨块拖选向下扩展源块用）；无选区/未排版 no-op。
+    /// 保持锚点，光标点置文档末；无选区/未排版 no-op。
     pub fn select_anchor_to_end(&mut self) {
         if let (Some(anchor), Some(end)) = (self.selection.map(|s| s.anchor), self.doc_end()) {
             self.selection = Some(TextSelection::new(anchor, end));
         }
     }
 
-    /// 保持锚点，光标点置文档首（跨块拖选向上扩展源块用）；无选区/未排版 no-op。
+    /// 保持锚点，光标点置文档首；无选区/未排版 no-op。
     pub fn select_anchor_to_start(&mut self) {
         if let (Some(anchor), Some(start)) = (self.selection.map(|s| s.anchor), self.doc_start()) {
             self.selection = Some(TextSelection::new(anchor, start));
         }
     }
 
-    /// 锚点=文档首，光标点=指针位置（跨块拖选目标块向下扩展用）；
-    /// 未排版/指针不命中 no-op。
+    /// 锚点=文档首，光标点=指针位置（宽松夹取）；未排版/指针不命中 no-op。
     pub fn select_start_to_pointer(&mut self, area: Rect, pos: Point) {
         if let (Some(start), Some(caret)) = (self.doc_start(), self.drag_hit(area, pos)) {
             self.selection = Some(TextSelection::new(start, caret));
         }
     }
 
-    /// 锚点=指针位置，光标点=文档末（跨块拖选目标块向上扩展用）；
-    /// 未排版/指针不命中 no-op。
+    /// 锚点=指针位置（宽松夹取），光标点=文档末；未排版/指针不命中 no-op。
     pub fn select_pointer_to_end(&mut self, area: Rect, pos: Point) {
         if let (Some(anchor), Some(end)) = (self.drag_hit(area, pos), self.doc_end()) {
             self.selection = Some(TextSelection::new(anchor, end));

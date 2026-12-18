@@ -888,7 +888,10 @@ mod tests {
                 other => panic!("围栏标记冲突不得破坏代码块解析: {other:?}"),
             }
         }
-        assert!(saw_marker_body, "纯标记伪行应作为代码内容留在加长围栏内");
+        assert!(
+            saw_marker_body,
+            "含围栏标记的拆分段应留在加长围栏内作代码内容"
+        );
     }
 
     /// 评审收口：超宽单行表格按字符拆行会产出断表伪行 → 整表退化按行/字符拆，
@@ -926,7 +929,8 @@ mod tests {
         let chunks = split_markdown_chunks(&mid, 2000);
         let joined: String = chunks.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(joined, mid, "块间分隔空行不得丢");
-        // 围栏补围栏改写的块：尾部空白挂到最后一段，后一块仍是尾段。
+        // 围栏补围栏改写的块：尾部空白并入最后一段（前提：末片预算有余量，
+        // budget 60 下成立；装不下时独立空白块，仍不丢字符）。
         let fenced = format!("```\n{}\n```\n\n尾段", "let x = 1;\n".repeat(400));
         let chunks = split_markdown_chunks(&fenced, 60);
         assert!(chunks.len() > 2);
