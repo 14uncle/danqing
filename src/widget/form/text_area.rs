@@ -88,6 +88,8 @@ pub struct TextArea {
     /// 文本字族（SPEC-ui-type-hierarchy）：内容/preedit 的 measure 与 paint 同族；
     /// 默认 Mono。
     font_family: FontFamily,
+    /// 斜体覆盖（SPEC-widget-italic）：None = 沿用显式族原值。
+    italic: Option<bool>,
     /// 占位符等辅助文字字族（字重分层低档）；默认 Mono。
     aux_font_family: FontFamily,
     /// 文本颜色。
@@ -148,6 +150,7 @@ impl TextArea {
             focused: false,
             font_size: theme.font_size_body(),
             font_family: FontFamily::Mono,
+            italic: None,
             aux_font_family: FontFamily::Mono,
             color: colors.text,
             background: colors.background,
@@ -227,6 +230,23 @@ impl TextArea {
     pub fn font_family(mut self, family: FontFamily) -> Self {
         self.font_family = family;
         self
+    }
+
+    /// 设置主文本斜体态（SPEC-widget-italic）：内容与 IME preedit 保留
+    /// 基族/字重切换真斜体脸；占位符辅助族不受影响。
+    ///
+    /// 未调用时沿用显式族原值；`false` 强制同字重直立；目标脸不存在时
+    /// 保持原族。与 [`Self::font_family`] 的调用顺序无关。
+    pub fn italic(mut self, italic: bool) -> Self {
+        self.italic = Some(italic);
+        self
+    }
+
+    /// 当前主文本有效字族：仅显式设置斜体旋钮时覆盖原族。
+    fn effective_font_family(&self) -> FontFamily {
+        self.italic.map_or(self.font_family, |italic| {
+            self.font_family.with_italic(italic)
+        })
     }
 
     /// 设置占位符等辅助文字字族（字重分层低档）；默认 [`FontFamily::Mono`]。
@@ -402,8 +422,9 @@ impl TextArea {
 
     /// 重新计算行排版与每行字符偏移。
     fn rebuild_lines(&mut self, texts: &mut TextBatch, content_width: f32) {
+        let font_family = self.effective_font_family();
         self.lines = break_lines(self.editor.text(), content_width, &mut |ch| {
-            texts.measure_in(self.font_family, &ch.to_string(), self.font_size)
+            texts.measure_in(font_family, &ch.to_string(), self.font_size)
         });
 
         self.char_offsets.clear();
@@ -413,7 +434,7 @@ impl TextArea {
             let end_byte = char_to_byte(self.editor.text(), line.end);
             let mut x = 0.0f32;
             for ch in self.editor.text()[start_byte..end_byte].chars() {
-                x += texts.measure_in(self.font_family, &ch.to_string(), self.font_size);
+                x += texts.measure_in(font_family, &ch.to_string(), self.font_size);
                 offsets.push(x);
             }
             self.char_offsets.push(offsets);
@@ -562,7 +583,8 @@ impl Widget for TextArea {
     }
 
     fn layout(&mut self, constraints: Constraints, texts: &mut TextBatch) -> Size {
-        self.line_height = texts.line_height_in(self.font_family, f32::from(self.font_size));
+        let font_family = self.effective_font_family();
+        self.line_height = texts.line_height_in(font_family, f32::from(self.font_size));
         let content_width =
             self.width.unwrap_or(constraints.max_width).max(0.0) - self.padding.horizontal();
         self.rebuild_lines(texts, content_width.max(0.0));
@@ -580,6 +602,7 @@ impl Widget for TextArea {
     }
 
     fn paint(&self, area: Rect, rects: &mut RectBatch, texts: &mut TextBatch) {
+        let font_family = self.effective_font_family();
         self.area.set(area);
 
         // 背景与边框共用同一份像素对齐几何: 轮廓精确重合 (贴合),
@@ -596,7 +619,7 @@ impl Widget for TextArea {
         rects.push_rounded_border(surface, border_color, self.radius, self.border_width);
 
         let text_x = area.origin.x + self.padding.left;
-        let ascent = texts.ascent_in(self.font_family, f32::from(self.font_size));
+        let ascent = texts.ascent_in(font_family, f32::from(self.font_size));
         let (sel_start, sel_end) = self.selection_range();
 
         for (line_idx, line) in self.lines.iter().enumerate() {
@@ -622,7 +645,7 @@ impl Widget for TextArea {
             let start_byte = char_to_byte(self.editor.text(), line.start);
             let end_byte = char_to_byte(self.editor.text(), line.end);
             texts.push_text_in(
-                self.font_family,
+                font_family,
                 &self.editor.text()[start_byte..end_byte],
                 text_x,
                 baseline,
@@ -655,14 +678,14 @@ impl Widget for TextArea {
             let pre_y = area.origin.y + self.padding.top + line_idx as f32 * self.line_height;
             let baseline = pre_y + ascent;
             texts.push_text_in(
-                self.font_family,
+                font_family,
                 preedit,
                 pre_x,
                 baseline,
                 self.font_size,
                 self.color,
             );
-            let pre_width = texts.measure_in(self.font_family, preedit, self.font_size);
+            let pre_width = texts.measure_in(font_family, preedit, self.font_size);
             let underline_y = baseline + self.line_height * 0.15;
             rects.push_rect(
                 Rect::from_xywh(pre_x, underline_y, pre_width, 1.0),
@@ -679,7 +702,7 @@ impl Widget for TextArea {
             let line = self.lines[line_idx];
             let col = self.editor.cursor() - line.start;
             let preedit_w = self.preedit.as_ref().map_or(0.0, |preedit| {
-                texts.measure_in(self.font_family, preedit, self.font_size)
+                texts.measure_in(font_family, preedit, self.font_size)
             });
             let caret_x = text_x + self.measure_to(line_idx, col) + preedit_w;
             let caret_y = area.origin.y + self.padding.top + line_idx as f32 * self.line_height;
@@ -1776,5 +1799,249 @@ mod tests {
             w_read,
             "每行字符偏移缓存必须按族度量（光标/点击几何同源）"
         );
+    }
+
+    /// 在统一约束下布局并绘制，供有效族与显式族 A/B 对照。
+    fn layout_and_paint_text_area(
+        text_area: &mut TextArea,
+        texts: &mut TextBatch,
+        rects: &mut RectBatch,
+    ) -> Size {
+        let size = text_area.layout(Constraints::loose(Size::new(300.0, 200.0)), texts);
+        text_area.paint(
+            Rect::from_xywh(0.0, 0.0, size.width, size.height),
+            rects,
+            texts,
+        );
+        size
+    }
+
+    /// 多行输入同样必须锁住默认兼容、builder 顺序与重复覆盖。
+    #[test]
+    fn text_area_italic_default_order_and_repeat_matrix() {
+        for base in [FontFamily::MonoBold, FontFamily::ReadingBold] {
+            let target = base.with_italic(true);
+            let mut explicit = TextArea::new().font_family(target).text("W");
+            let mut family_first = TextArea::new().font_family(base).italic(true).text("W");
+            let mut italic_first = TextArea::new().italic(true).font_family(base).text("W");
+            let mut texts = TextBatch::new();
+            let mut rects = RectBatch::new();
+            let expected = layout_and_paint_text_area(&mut explicit, &mut texts, &mut rects);
+            assert_eq!(
+                layout_and_paint_text_area(&mut family_first, &mut texts, &mut rects),
+                expected
+            );
+            assert_eq!(
+                layout_and_paint_text_area(&mut italic_first, &mut texts, &mut rects),
+                expected
+            );
+            let uvs = texts.instance_uv_rects();
+            assert_eq!(uvs[0], uvs[1], "family→italic 应等于显式 {target:?}");
+            assert_eq!(uvs[0], uvs[2], "italic→family 应等于显式 {target:?}");
+        }
+
+        for italic in [
+            FontFamily::MonoItalic,
+            FontFamily::MonoBoldItalic,
+            FontFamily::MonoRegularItalic,
+            FontFamily::ReadingItalic,
+            FontFamily::ReadingBoldItalic,
+        ] {
+            let upright = italic.with_italic(false);
+            let mut explicit_italic = TextArea::new().font_family(italic).text("W");
+            let mut untouched = TextArea::new().font_family(italic).text("W");
+            let mut forced = TextArea::new()
+                .font_family(italic)
+                .italic(true)
+                .italic(false)
+                .text("W");
+            let mut explicit_upright = TextArea::new().font_family(upright).text("W");
+            let mut texts = TextBatch::new();
+            let mut rects = RectBatch::new();
+            let italic_size =
+                layout_and_paint_text_area(&mut explicit_italic, &mut texts, &mut rects);
+            assert_eq!(
+                layout_and_paint_text_area(&mut untouched, &mut texts, &mut rects),
+                italic_size
+            );
+            let upright_size =
+                layout_and_paint_text_area(&mut explicit_upright, &mut texts, &mut rects);
+            assert_eq!(
+                layout_and_paint_text_area(&mut forced, &mut texts, &mut rects),
+                upright_size
+            );
+            let uvs = texts.instance_uv_rects();
+            assert_eq!(uvs[0], uvs[1], "None 必须保留显式斜体脸 {italic:?}");
+            assert_eq!(uvs[2], uvs[3], "重复覆盖最后的 false 必须强制直立");
+            assert_ne!(uvs[1], uvs[2], "斜体/直立 UV 前提必须不同");
+        }
+    }
+
+    /// 窄宽真实折行 + 跨行选区 + preedit：行模型与所有几何对照显式斜体族。
+    #[test]
+    fn text_area_italic_matches_explicit_multiline_selection_preedit_geometry() {
+        let px = LightTheme.font_size_body();
+        let mut measure = TextBatch::new();
+        let char_width = measure.measure_in(FontFamily::MonoRegularItalic, "W", px);
+        let width = char_width * 2.5
+            + Edges::symmetric(LightTheme.spacing_md(), LightTheme.spacing_sm()).horizontal();
+        let mut actual = TextArea::new()
+            .width(width)
+            .font_family(FontFamily::MonoRegular)
+            .italic(true)
+            .text("WWWW");
+        let mut expected = TextArea::new()
+            .width(width)
+            .font_family(FontFamily::MonoRegularItalic)
+            .text("WWWW");
+        for text_area in [&mut actual, &mut expected] {
+            text_area.set_cursor(4);
+            text_area.set_anchor(1);
+            let mut msgs = MsgQueue::new();
+            text_area.event(&Event::FocusIn, area(), &mut msgs);
+            text_area.event(
+                &Event::Ime(ImeEvent::Preedit {
+                    value: "i".into(),
+                    cursor: None,
+                }),
+                area(),
+                &mut msgs,
+            );
+        }
+        assert_eq!(actual.selection_range(), (1, 4), "测试必须覆盖跨行选区");
+        assert!(actual.focused && actual.caret_visible, "测试必须画聚焦光标");
+
+        let mut texts = TextBatch::new();
+        let mut rects = RectBatch::new();
+        let size = layout_and_paint_text_area(&mut actual, &mut texts, &mut rects);
+        let mut expected_texts = TextBatch::new();
+        let mut expected_rects = RectBatch::new();
+        assert_eq!(
+            layout_and_paint_text_area(&mut expected, &mut expected_texts, &mut expected_rects),
+            size
+        );
+        assert!(actual.lines.len() > 1, "窄宽 WWWW 必须真实折行");
+        assert_eq!(actual.lines, expected.lines);
+        assert_eq!(actual.char_offsets, expected.char_offsets);
+        assert_eq!(actual.line_height, expected.line_height);
+        assert!(actual.cursor_line_index() > 0, "preedit 必须落在后续行");
+        assert_eq!(actual.cursor_line_index(), expected.cursor_line_index());
+        let painted_rects = rects.instance_rects();
+        assert_eq!(painted_rects, expected_rects.instance_rects());
+        assert_eq!(texts.instance_rects(), expected_texts.instance_rects());
+
+        let selection_count = painted_rects
+            .iter()
+            .filter(|r| r.size.height == actual.line_height && r.size.width != 2.0)
+            .count();
+        assert!(selection_count >= 2, "跨行选区必须逐行实际绘制");
+        let caret = painted_rects
+            .iter()
+            .find(|r| r.size.height == actual.line_height && r.size.width == 2.0)
+            .expect("组合期光标必须实际绘制");
+        assert!(
+            caret.origin.y >= actual.padding.top + actual.line_height,
+            "光标必须跟到 preedit 所在后续行"
+        );
+        let underline_width = texts.measure_in(FontFamily::MonoRegularItalic, "i", px);
+        assert!(
+            painted_rects
+                .iter()
+                .any(|r| { r.size.height == 1.0 && r.size.width == underline_width }),
+            "preedit 下划线必须按有效族测宽"
+        );
+    }
+
+    /// 斜体旋钮（SPEC-widget-italic）：正文与 preedit 同走有效族，
+    /// 行偏移与显式目标族一致。
+    #[test]
+    fn text_area_italic_routes_content_and_preedit() {
+        let px = LightTheme.font_size_body();
+        let mut area = TextArea::new()
+            .font_family(FontFamily::MonoRegular)
+            .italic(true)
+            .text("W");
+        let mut msgs = MsgQueue::new();
+        area.event(
+            &Event::Ime(ImeEvent::Preedit {
+                value: "i".into(),
+                cursor: None,
+            }),
+            Rect::default(),
+            &mut msgs,
+        );
+        let mut texts = TextBatch::new();
+        let size = area.layout(Constraints::loose(Size::new(300.0, 200.0)), &mut texts);
+        area.paint(
+            Rect::from_xywh(0.0, 0.0, size.width, size.height),
+            &mut RectBatch::new(),
+            &mut texts,
+        );
+        assert_eq!(texts.len(), 2, "正文与 preedit 应各画一个字形");
+        texts.push_text_in(
+            FontFamily::MonoRegularItalic,
+            "W",
+            0.0,
+            -50.0,
+            px,
+            Color::BLACK,
+        );
+        texts.push_text_in(FontFamily::MonoRegular, "W", 0.0, -50.0, px, Color::BLACK);
+        texts.push_text_in(
+            FontFamily::MonoRegularItalic,
+            "i",
+            0.0,
+            -50.0,
+            px,
+            Color::BLACK,
+        );
+        texts.push_text_in(FontFamily::MonoRegular, "i", 0.0, -50.0, px, Color::BLACK);
+        let uvs = texts.instance_uv_rects();
+        assert_eq!(uvs[0], uvs[2], "正文应画 MonoRegularItalic");
+        assert_ne!(uvs[0], uvs[3], "正文不得退回 MonoRegular");
+        assert_eq!(uvs[1], uvs[4], "preedit 应画 MonoRegularItalic");
+        assert_ne!(uvs[1], uvs[5], "preedit 不得退回 MonoRegular");
+        assert_eq!(
+            area.char_offsets[0].last().copied().unwrap_or(0.0),
+            texts.measure_in(FontFamily::MonoRegularItalic, "W", px),
+            "行字符偏移必须与显式斜体族几何一致"
+        );
+    }
+
+    /// 主文本斜体覆盖不得泄漏到独立辅助占位族。
+    #[test]
+    fn text_area_italic_does_not_override_aux_placeholder() {
+        let px = LightTheme.font_size_body();
+        let mut area = TextArea::new()
+            .italic(true)
+            .font_family(FontFamily::ReadingBold)
+            .aux_font_family(FontFamily::ReadingRegular)
+            .placeholder("W", Color::BLACK);
+        let mut texts = TextBatch::new();
+        let size = area.layout(Constraints::loose(Size::new(300.0, 200.0)), &mut texts);
+        area.paint(
+            Rect::from_xywh(0.0, 0.0, size.width, size.height),
+            &mut RectBatch::new(),
+            &mut texts,
+        );
+        texts.push_text_in(
+            FontFamily::ReadingRegular,
+            "W",
+            0.0,
+            -50.0,
+            px,
+            Color::BLACK,
+        );
+        texts.push_text_in(
+            FontFamily::ReadingBoldItalic,
+            "W",
+            0.0,
+            -50.0,
+            px,
+            Color::BLACK,
+        );
+        let uvs = texts.instance_uv_rects();
+        assert_eq!(uvs[0], uvs[1], "占位符应保持 ReadingRegular");
+        assert_ne!(uvs[0], uvs[2], "占位符不得跟随主文本粗斜");
     }
 }

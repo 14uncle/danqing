@@ -29,6 +29,8 @@ pub struct Text {
     color: Color,
     /// 文本字族（SPEC-ui-type-hierarchy：族由调用方指定）；默认 Mono。
     font_family: FontFamily,
+    /// 斜体覆盖（SPEC-widget-italic）：None = 沿用显式族原值。
+    italic: Option<bool>,
     /// 是否按约束宽度自动换行 (默认单行，行为不变)。
     wrap: bool,
 }
@@ -43,6 +45,7 @@ impl Text {
             font_size: LightTheme.font_size_body(),
             color: Color::BLACK,
             font_family: FontFamily::Mono,
+            italic: None,
             wrap: false,
         }
     }
@@ -81,6 +84,22 @@ impl Text {
         self
     }
 
+    /// 设置斜体态（SPEC-widget-italic）：保留当前基族与字重切换真斜体脸。
+    ///
+    /// 未调用时沿用显式 [`FontFamily`] 原值；`false` 可强制同字重直立脸。
+    /// 目标脸不存在时保持原族。与 [`Self::font_family`] 的调用顺序无关。
+    pub fn italic(mut self, italic: bool) -> Self {
+        self.italic = Some(italic);
+        self
+    }
+
+    /// 当前有效字族：仅显式设置斜体旋钮时覆盖原族。
+    fn effective_font_family(&self) -> FontFamily {
+        self.italic.map_or(self.font_family, |italic| {
+            self.font_family.with_italic(italic)
+        })
+    }
+
     /// 设置颜色。
     pub fn color(mut self, color: Color) -> Self {
         self.color = color;
@@ -112,35 +131,37 @@ impl Widget for Text {
     }
 
     fn layout(&mut self, constraints: Constraints, texts: &mut TextBatch) -> Size {
-        let line_height = texts.line_height_in(self.font_family, f32::from(self.font_size));
+        let font_family = self.effective_font_family();
+        let line_height = texts.line_height_in(font_family, f32::from(self.font_size));
         if self.wrap {
             // 换行宽度取约束上限；上限不可得时退回内容宽度（不换行）。
             let width = if constraints.max_width.is_finite() {
                 constraints.max_width
             } else {
-                texts.measure_in(self.font_family, &self.content, self.font_size)
+                texts.measure_in(font_family, &self.content, self.font_size)
             };
             let lines = break_lines(&self.content, width, &mut |ch| {
-                texts.measure_in(self.font_family, &ch.to_string(), self.font_size)
+                texts.measure_in(font_family, &ch.to_string(), self.font_size)
             });
             return constraints.constrain(Size::new(width, line_height * lines.len() as f32));
         }
-        let width = texts.measure_in(self.font_family, &self.content, self.font_size);
+        let width = texts.measure_in(font_family, &self.content, self.font_size);
         constraints.constrain(Size::new(width, line_height))
     }
 
     fn paint(&self, area: Rect, _rects: &mut RectBatch, texts: &mut TextBatch) {
+        let font_family = self.effective_font_family();
         let font = f32::from(self.font_size);
         if self.wrap {
             let lines = break_lines(&self.content, area.size.width, &mut |ch| {
-                texts.measure_in(self.font_family, &ch.to_string(), self.font_size)
+                texts.measure_in(font_family, &ch.to_string(), self.font_size)
             });
-            let line_height = texts.line_height_in(self.font_family, font);
-            let ascent = texts.ascent_in(self.font_family, font);
+            let line_height = texts.line_height_in(font_family, font);
+            let ascent = texts.ascent_in(font_family, font);
             for (index, line) in lines.iter().enumerate() {
                 let segment = char_slice(&self.content, line.start, line.end);
                 texts.push_text_in(
-                    self.font_family,
+                    font_family,
                     segment,
                     area.origin.x,
                     area.origin.y + ascent + index as f32 * line_height,
@@ -150,14 +171,14 @@ impl Widget for Text {
             }
             return;
         }
-        let baseline = area.origin.y + texts.ascent_in(self.font_family, font);
+        let baseline = area.origin.y + texts.ascent_in(font_family, font);
 
         // 检测 "..." 并拆分渲染：前段 baseline 不变，省略号底边对齐
         if let Some(prefix) = self.content.strip_suffix("...") {
             // 前段：正常 baseline
             if !prefix.is_empty() {
                 texts.push_text_in(
-                    self.font_family,
+                    font_family,
                     prefix,
                     area.origin.x,
                     baseline,
@@ -167,11 +188,11 @@ impl Widget for Text {
             }
 
             // 省略号：底边对齐
-            let desc = texts.descent_in(self.font_family, font);
+            let desc = texts.descent_in(font_family, font);
             let ellipsis_baseline = area.origin.y + area.size.height - desc;
-            let prefix_width = texts.measure_in(self.font_family, prefix, self.font_size);
+            let prefix_width = texts.measure_in(font_family, prefix, self.font_size);
             texts.push_text_in(
-                self.font_family,
+                font_family,
                 "...",
                 area.origin.x + prefix_width,
                 ellipsis_baseline,
@@ -181,7 +202,7 @@ impl Widget for Text {
         } else {
             // 无省略号：正常渲染
             texts.push_text_in(
-                self.font_family,
+                font_family,
                 &self.content,
                 area.origin.x,
                 baseline,
@@ -358,5 +379,149 @@ mod tests {
         let sd = default.layout(Constraints::loose(Size::new(400.0, 100.0)), &mut texts);
         let se = explicit.layout(Constraints::loose(Size::new(400.0, 100.0)), &mut texts);
         assert_eq!(sd, se, "默认族与显式 Mono 应逐值一致");
+    }
+
+    /// 在相同约束下 layout 并 paint，供 UV 身份与几何对照。
+    fn layout_and_paint(text: &mut Text, texts: &mut TextBatch) -> Size {
+        let size = text.layout(Constraints::loose(Size::new(400.0, 100.0)), texts);
+        text.paint(
+            Rect::from_xywh(0.0, 0.0, size.width, size.height),
+            &mut RectBatch::new(),
+            texts,
+        );
+        size
+    }
+
+    /// 控件斜体旋钮（SPEC-widget-italic）：保留字重，且 builder 顺序无关。
+    #[test]
+    fn text_italic_preserves_weight_and_is_builder_order_independent() {
+        for base in [FontFamily::MonoBold, FontFamily::ReadingBold] {
+            let italic = base.with_italic(true);
+            let mut family_first = Text::new("W").font_family(base).italic(true);
+            let mut italic_first = Text::new("W").italic(true).font_family(base);
+            let mut explicit = Text::new("W").font_family(italic);
+            let mut texts = TextBatch::new();
+            let expected_size = layout_and_paint(&mut explicit, &mut texts);
+            let mut painted = TextBatch::new();
+            assert_eq!(
+                layout_and_paint(&mut family_first, &mut painted),
+                expected_size
+            );
+            assert_eq!(
+                layout_and_paint(&mut italic_first, &mut painted),
+                expected_size
+            );
+            painted.push_text_in(italic, "W", 0.0, 30.0, 15, Color::BLACK);
+            painted.push_text_in(base, "W", 0.0, 30.0, 15, Color::BLACK);
+            let uvs = painted.instance_uv_rects();
+            assert_eq!(uvs[0], uvs[2], "先设族后设斜体应命中 {italic:?}");
+            assert_eq!(uvs[1], uvs[2], "先设斜体后设族应命中 {italic:?}");
+            assert_ne!(uvs[0], uvs[3], "不得丢斜退回 {base:?}");
+        }
+    }
+
+    /// 未设置旋钮时显式斜体族原样保留；显式 false 与重复设置均最后值生效。
+    #[test]
+    fn text_italic_none_preserves_explicit_face_and_false_forces_upright() {
+        for italic in [
+            FontFamily::MonoItalic,
+            FontFamily::MonoBoldItalic,
+            FontFamily::MonoRegularItalic,
+            FontFamily::ReadingItalic,
+            FontFamily::ReadingBoldItalic,
+        ] {
+            let upright = italic.with_italic(false);
+            let mut untouched = Text::new("W").font_family(italic);
+            let mut forced = Text::new("W")
+                .font_family(italic)
+                .italic(true)
+                .italic(false);
+            let mut texts = TextBatch::new();
+            layout_and_paint(&mut untouched, &mut texts);
+            layout_and_paint(&mut forced, &mut texts);
+            texts.push_text_in(italic, "W", 0.0, 30.0, 15, Color::BLACK);
+            texts.push_text_in(upright, "W", 0.0, 30.0, 15, Color::BLACK);
+            let uvs = texts.instance_uv_rects();
+            assert_eq!(uvs[0], uvs[2], "None 不得改显式斜体族 {italic:?}");
+            assert_eq!(uvs[1], uvs[3], "最后的 italic(false) 应强制直立");
+            assert_ne!(uvs[0], uvs[1], "测试前提：斜体与直立 UV 应不同");
+        }
+    }
+
+    /// wrap 与省略号特殊绘制路径也必须走有效斜体族。
+    #[test]
+    fn text_italic_routes_wrap_and_ellipsis_paths() {
+        let mut wrapped = Text::new("W\nW")
+            .wrap()
+            .font_family(FontFamily::ReadingBold)
+            .italic(true);
+        let mut texts = TextBatch::new();
+        layout_and_paint(&mut wrapped, &mut texts);
+        texts.push_text_in(
+            FontFamily::ReadingBoldItalic,
+            "W",
+            0.0,
+            50.0,
+            15,
+            Color::BLACK,
+        );
+        texts.push_text_in(FontFamily::ReadingBold, "W", 0.0, 50.0, 15, Color::BLACK);
+        let uvs = texts.instance_uv_rects();
+        assert_eq!(uvs[0], uvs[2], "wrap 首行应画粗斜体");
+        assert_eq!(uvs[1], uvs[2], "wrap 次行应画粗斜体");
+        assert_ne!(uvs[0], uvs[3], "wrap 不得退回直立粗体");
+
+        let mut ellipsis = Text::new("W...")
+            .font_family(FontFamily::MonoRegular)
+            .italic(true);
+        let mut explicit = Text::new("W...").font_family(FontFamily::MonoRegularItalic);
+        let mut texts = TextBatch::new();
+        let size = layout_and_paint(&mut ellipsis, &mut texts);
+        let mut expected_texts = TextBatch::new();
+        let expected_size = layout_and_paint(&mut explicit, &mut expected_texts);
+        assert_eq!(size, expected_size, "省略号整体几何应等于显式斜体族");
+        assert_eq!(
+            texts.instance_rects(),
+            expected_texts.instance_rects(),
+            "前段终点/省略号起点必须与显式斜体族一致"
+        );
+        texts.push_text_in(
+            FontFamily::MonoRegularItalic,
+            "W",
+            0.0,
+            30.0,
+            15,
+            Color::BLACK,
+        );
+        texts.push_text_in(FontFamily::MonoRegular, "W", 0.0, 30.0, 15, Color::BLACK);
+        texts.push_text_in(
+            FontFamily::MonoRegularItalic,
+            ".",
+            0.0,
+            30.0,
+            15,
+            Color::BLACK,
+        );
+        texts.push_text_in(FontFamily::MonoRegular, ".", 0.0, 30.0, 15, Color::BLACK);
+        let uvs = texts.instance_uv_rects();
+        assert_eq!(uvs[0], uvs[4], "非空前段应画 MonoRegularItalic");
+        assert_ne!(uvs[0], uvs[5], "非空前段不得退回直立轻脸");
+        assert!(uvs[1..4].iter().all(|uv| *uv == uvs[6]));
+        assert_ne!(uvs[1], uvs[7], "省略号不得退回直立轻脸");
+    }
+
+    /// ReadingRegular 无斜脸：旋钮只能丢斜，不能改成 Reading 或 Mono。
+    #[test]
+    fn text_italic_missing_face_keeps_reading_regular() {
+        let mut text = Text::new("W")
+            .font_family(FontFamily::ReadingRegular)
+            .italic(true);
+        let mut texts = TextBatch::new();
+        layout_and_paint(&mut text, &mut texts);
+        texts.push_text_in(FontFamily::ReadingRegular, "W", 0.0, 30.0, 15, Color::BLACK);
+        texts.push_text_in(FontFamily::Reading, "W", 0.0, 30.0, 15, Color::BLACK);
+        let uvs = texts.instance_uv_rects();
+        assert_eq!(uvs[0], uvs[1], "缺脸应保持 ReadingRegular");
+        assert_ne!(uvs[0], uvs[2], "不得改字重到 Reading");
     }
 }

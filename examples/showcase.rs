@@ -20,9 +20,9 @@ use danqing::widget::{
     Text, TextArea, TextInput, TitleBar, Widget,
 };
 use danqing::{
-    App, AsyncJob, BackgroundConfig, Color, Crossfade, Easing, Event, FontFamily, GlobalHotkey,
-    Key, LightTheme, NamedKey, Point, Pulse, Rect, ScaleMode, Shadow, Size, Theme, Tween,
-    WindowAction, WindowEventSender,
+    App, AsyncJob, BackgroundConfig, Color, Crossfade, DarkTheme, Easing, Event, FontFamily,
+    GlobalHotkey, Key, LightTheme, NamedKey, Point, Pulse, Rect, ScaleMode, Shadow, Size, Theme,
+    Tween, WindowAction, WindowEventSender,
 };
 /// 键盘移动方块的区域尺寸。
 const KEYBOARD_AREA: Size = Size::new(300.0, 180.0);
@@ -1347,6 +1347,92 @@ fn empty_state_card(t: &LightTheme) -> impl Widget + 'static {
         .child(echo)
 }
 
+/// 非 Markdown 控件斜体旋钮：字重保持、缺脸与辅助占位对照（SPEC-widget-italic）。
+fn widget_italic_card(t: &impl Theme, theme_name: &str) -> impl Widget + 'static {
+    let label = |text: &'static str, family: FontFamily, italic: Option<bool>| {
+        let text = Text::new(text)
+            .font_family(family)
+            .font_size(t.font_size_body())
+            .color(t.text_primary());
+        match italic {
+            Some(italic) => text.italic(italic),
+            None => text,
+        }
+    };
+    let mut icon_input = IconInput::themed(t)
+        .width(460.0)
+        .font_family(FontFamily::Reading)
+        .italic(true)
+        .placeholder("IconInput 占位", t.text_secondary());
+    icon_input.set_text("IconInput 斜体输入：Aa 你，可编辑 / 拖选 / IME");
+    let content = Column::new()
+        .gap(t.spacing_sm())
+        .child(
+            Text::new(format!("控件斜体旋钮（{theme_name}，可实际编辑）"))
+                .font_size(t.font_size_body())
+                .color(t.text_secondary()),
+        )
+        .child(label(
+            "ReadingBold 直立对照 Aa 你",
+            FontFamily::ReadingBold,
+            None,
+        ))
+        .child(label(
+            "ReadingBold + italic(true) 粗斜 Aa 你",
+            FontFamily::ReadingBold,
+            Some(true),
+        ))
+        .child(label(
+            "MonoRegular + italic(true) 轻斜 Aa 你",
+            FontFamily::MonoRegular,
+            Some(true),
+        ))
+        .child(label(
+            "ReadingRegular + italic(true)：无对应斜脸，只丢斜并保持直立",
+            FontFamily::ReadingRegular,
+            Some(true),
+        ))
+        .child(
+            TextInput::themed(t)
+                .width(460.0)
+                .font_family(FontFamily::Reading)
+                .italic(true)
+                .text("TextInput 斜体输入：Aa 你，可编辑 / 拖选 / IME"),
+        )
+        .child(
+            TextArea::themed(t)
+                .width(460.0)
+                .height(76.0)
+                .font_family(FontFamily::Reading)
+                .italic(true)
+                .text("TextArea 斜体多行输入：Aa 你\n第二行可编辑、拖选并验证中文 IME"),
+        )
+        .child(icon_input)
+        .child(
+            TextInput::themed(t)
+                .width(460.0)
+                .font_family(FontFamily::ReadingBold)
+                .italic(true)
+                .aux_font_family(FontFamily::ReadingRegular)
+                .placeholder(
+                    "辅助占位对照：ReadingRegular 直立，不随主文本粗斜",
+                    t.text_secondary(),
+                ),
+        );
+    UiBox::themed(t)
+        .radius(t.radius_lg())
+        .child(Padding::all(t.spacing_lg(), content))
+}
+
+/// 暗色斜体卡：独立组合入口，保证展示页与回归测试走同一条装配路径。
+fn dark_widget_italic_card() -> impl Widget + 'static {
+    // DarkTheme.surface 是 2.2% 白色玻璃层，必须叠在同主题 opaque 页面底上；
+    // 直接嵌进浅色父页面会让玻璃层近乎透明，浅色文字因此失去承托。
+    UiBox::new(DarkTheme.background())
+        .radius(DarkTheme.radius_lg())
+        .child(widget_italic_card(&DarkTheme, "暗色"))
+}
+
 /// 基础页：按钮与文本。
 fn page_base(t: &LightTheme) -> impl Widget + 'static {
     page(
@@ -1410,6 +1496,8 @@ fn page_base(t: &LightTheme) -> impl Widget + 'static {
                             .color(t.text_primary()),
                     ),
             ))
+            .child(widget_italic_card(t, "浅色"))
+            .child(dark_widget_italic_card())
             .child(card(t, "Image 组件", ImageDemo::new()))
             .child(card(t, "渲染分层 (push_layer)", LayerDemo::new()))
             .child(card(
@@ -2338,4 +2426,42 @@ fn main() -> anyhow::Result<()> {
     };
     danqing::run_app(config, &mut app)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use danqing::{Constraints, RectBatch, TextBatch};
+
+    /// 暗色 glass surface 只有 2.2% 白色，嵌进浅色页面时必须自带 opaque
+    /// DarkTheme.background 底板，否则浅色文字会直接压到浅色页面上。
+    #[test]
+    fn dark_widget_italic_card_has_opaque_dark_backing() {
+        let mut card = dark_widget_italic_card();
+        let mut texts = TextBatch::new();
+        let size = card.layout(Constraints::loose(Size::new(800.0, 1000.0)), &mut texts);
+        let mut rects = RectBatch::new();
+        card.paint(
+            Rect::from_xywh(0.0, 0.0, size.width, size.height),
+            &mut rects,
+            &mut texts,
+        );
+
+        let background = DarkTheme.background();
+        let expected = [
+            danqing::srgb_to_linear(background.r),
+            danqing::srgb_to_linear(background.g),
+            danqing::srgb_to_linear(background.b),
+            background.a,
+        ];
+        assert_eq!(
+            rects.instance_colors().first(),
+            Some(&expected),
+            "暗色玻璃卡首层必须是 opaque DarkTheme.background，而不是透明 surface"
+        );
+        let backing = rects.instance_rects()[0];
+        assert_eq!(backing.origin, Point::ZERO);
+        assert!(backing.size.width >= size.width - 1.0);
+        assert!(backing.size.height >= size.height - 1.0);
+    }
 }

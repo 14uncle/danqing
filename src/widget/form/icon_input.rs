@@ -208,6 +208,12 @@ impl IconInput {
         self
     }
 
+    /// 设置主文本斜体态（SPEC-widget-italic）：透传内层 [`TextInput`]。
+    pub fn italic(mut self, italic: bool) -> Self {
+        self.input = self.input.italic(italic);
+        self
+    }
+
     /// 设置占位符等辅助文字字族：透传内层 [`TextInput`]。
     pub fn aux_font_family(mut self, family: FontFamily) -> Self {
         self.input = self.input.aux_font_family(family);
@@ -1091,5 +1097,36 @@ mod tests {
             "占位符应以绑定色绘制（got {:?}）",
             texts.instance_colors()
         );
+    }
+
+    /// 斜体旋钮必须透传到内层 TextInput（SPEC-widget-italic）。
+    #[test]
+    fn italic_reaches_inner_text_input() {
+        let px = LightTheme.font_size_body();
+        let mut input = IconInput::new()
+            .width(200.0)
+            .italic(true)
+            .font_family(FontFamily::MonoRegular);
+        input.set_text("W");
+        let mut texts = TextBatch::new();
+        let size = input.layout(Constraints::loose(Size::new(400.0, 400.0)), &mut texts);
+        input.paint(
+            Rect::new(Point::ZERO, size),
+            &mut RectBatch::new(),
+            &mut texts,
+        );
+        assert_eq!(texts.len(), 2, "应先画图标，再画一个正文字形");
+        texts.push_text_in(
+            FontFamily::MonoRegularItalic,
+            "W",
+            0.0,
+            -50.0,
+            px,
+            Color::BLACK,
+        );
+        texts.push_text_in(FontFamily::MonoRegular, "W", 0.0, -50.0, px, Color::BLACK);
+        let uvs = texts.instance_uv_rects();
+        assert_eq!(uvs[1], uvs[2], "内层正文应画 MonoRegularItalic");
+        assert_ne!(uvs[1], uvs[3], "透传缺失时会退回 MonoRegular");
     }
 }

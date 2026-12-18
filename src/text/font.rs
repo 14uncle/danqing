@@ -266,6 +266,16 @@ impl FontFamily {
         })
     }
 
+    /// 保留基族与字重切换斜体态（SPEC-widget-italic）。
+    ///
+    /// 目标斜体/直立脸存在时返回对应变体；不存在时保留原族（只丢斜，
+    /// 不降字重、不跨基族）。例如 `MonoBold → MonoBoldItalic`，而
+    /// `ReadingRegular.with_italic(true)` 仍为 `ReadingRegular`。
+    pub fn with_italic(self, italic: bool) -> FontFamily {
+        let axis = self.axis();
+        Self::from_axis(axis.base, axis.weight, italic).unwrap_or(self)
+    }
+
     /// 行高倍率下限（由基族决定；SPEC-font-axis-2026-12-16）：Reading 基族恒 1.6×
     /// 松行距提升长文可读性；Mono 基族无下限，取字体自然行高。
     pub fn line_height_min_mul(self) -> Option<f32> {
@@ -875,6 +885,72 @@ mod tests {
                 },
                 "轴映射错: {family:?}"
             );
+        }
+    }
+
+    /// 控件斜体旋钮（SPEC-widget-italic）：保留基族/字重切换斜体轴；
+    /// ReadingRegular 无对应斜脸，只能保持原族，不得降字重或跨族。
+    #[test]
+    fn font_family_with_italic_preserves_base_and_weight() {
+        let cases = [
+            (FontFamily::Mono, FontFamily::Mono, FontFamily::MonoItalic),
+            (
+                FontFamily::MonoRegular,
+                FontFamily::MonoRegular,
+                FontFamily::MonoRegularItalic,
+            ),
+            (
+                FontFamily::MonoBold,
+                FontFamily::MonoBold,
+                FontFamily::MonoBoldItalic,
+            ),
+            (
+                FontFamily::MonoItalic,
+                FontFamily::Mono,
+                FontFamily::MonoItalic,
+            ),
+            (
+                FontFamily::MonoRegularItalic,
+                FontFamily::MonoRegular,
+                FontFamily::MonoRegularItalic,
+            ),
+            (
+                FontFamily::MonoBoldItalic,
+                FontFamily::MonoBold,
+                FontFamily::MonoBoldItalic,
+            ),
+            (
+                FontFamily::Reading,
+                FontFamily::Reading,
+                FontFamily::ReadingItalic,
+            ),
+            (
+                FontFamily::ReadingRegular,
+                FontFamily::ReadingRegular,
+                FontFamily::ReadingRegular,
+            ),
+            (
+                FontFamily::ReadingBold,
+                FontFamily::ReadingBold,
+                FontFamily::ReadingBoldItalic,
+            ),
+            (
+                FontFamily::ReadingItalic,
+                FontFamily::Reading,
+                FontFamily::ReadingItalic,
+            ),
+            (
+                FontFamily::ReadingBoldItalic,
+                FontFamily::ReadingBold,
+                FontFamily::ReadingBoldItalic,
+            ),
+        ];
+        assert_eq!(cases.len(), FontFamily::ALL.len(), "必须覆盖全部字族");
+        for (family, upright, italic) in cases {
+            assert_eq!(family.with_italic(false), upright, "直立映射: {family:?}");
+            assert_eq!(family.with_italic(true), italic, "斜体映射: {family:?}");
+            assert_eq!(upright.with_italic(true).with_italic(true), italic);
+            assert_eq!(italic.with_italic(false).with_italic(false), upright);
         }
     }
 
