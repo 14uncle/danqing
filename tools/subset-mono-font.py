@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # @author 十四叔
 # @date 2026/09/06
-"""从 Sarasa Mono SC (静态 TTF) 导出四张 UI 子集：
+"""从 Sarasa Mono SC (静态 TTF) 导出六张 UI 子集：
 - assets/fonts/ofl-mono.ttf          = SemiBold (600) UI/代码字重（默认等宽脸）
 - assets/fonts/ofl-mono-regular.ttf  = Regular (400) 等宽轻脸，等宽三档字重最低档
   （SPEC-mono-regular-2026-12-16）
@@ -9,8 +9,12 @@
   faux-bold 错位双绘（SPEC-mono-bold-2026-12-15）
 - assets/fonts/ofl-mono-italic.ttf   = SemiBold Italic (600) 等宽真斜体，Mono 文档
   `*斜体*` 用（SPEC-mono-italic-2026-12-16）
+- assets/fonts/ofl-mono-bold-italic.ttf    = Bold Italic (700) 等宽粗斜体，
+  Mono 文档 `***粗斜***` 用（SPEC-mono-italic-completion-2026-12-18）
+- assets/fonts/ofl-mono-regular-italic.ttf = Regular Italic (400) 等宽轻斜体，
+  配 MonoRegular 显式选用（SPEC-mono-italic-completion-2026-12-18）
 
-与 subset-reading-font.py 同一工艺；四张脸同字符集、同参数、同 3MB 上限。
+与 subset-reading-font.py 同一工艺；六张脸同字符集、同参数、同 3MB 上限。
 现库 ofl-mono*.ttf 以已提交字节为准（重出若不一致只入库新脸）。
 
 用法:
@@ -18,7 +22,8 @@
 
 源字体默认目录: _font_tmp/sarasa-mono-sc-1.0.41/
 （SarasaMonoSC-SemiBold.ttf + SarasaMonoSC-Regular.ttf + SarasaMonoSC-Bold.ttf
- + SarasaMonoSC-SemiBoldItalic.ttf，与现 ofl-mono.ttf 源同版）。下载来源:
+ + SarasaMonoSC-SemiBoldItalic.ttf + SarasaMonoSC-BoldItalic.ttf
+ + SarasaMonoSC-Italic.ttf，与现 ofl-mono.ttf 源同版）。下载来源:
     https://github.com/be5invis/Sarasa-Gothic/releases
     v1.0.41 的 SarasaMonoSC-TTF-Unhinted-1.0.41.7z (OFL)
 
@@ -44,7 +49,7 @@ CHARSET_FILE = REPO_ROOT / "tools" / "gb2312-charset.txt"
 EXTRA_FILE = REPO_ROOT / "tools" / "glyph-extras.txt"
 OUTPUT_DIR = REPO_ROOT / "assets" / "fonts"
 SIZE_LIMIT = 3 * 1024 * 1024  # 3 MB, 与 tests/assets.rs 断言一致
-# (源字体文件名, 输出文件名, 用途) —— 四张 UI 脸一起重出。
+# (源字体文件名, 输出文件名, 用途) —— 六张 UI 脸一起重出。
 FACES = [
     ("SarasaMonoSC-SemiBold.ttf", "ofl-mono.ttf", "UI SemiBold (600)"),
     ("SarasaMonoSC-Bold.ttf", "ofl-mono-bold.ttf", "UI 粗体 Bold (700)"),
@@ -53,6 +58,16 @@ FACES = [
         "SarasaMonoSC-SemiBoldItalic.ttf",
         "ofl-mono-italic.ttf",
         "UI 斜体 SemiBold Italic (600)",
+    ),
+    (
+        "SarasaMonoSC-BoldItalic.ttf",
+        "ofl-mono-bold-italic.ttf",
+        "UI 粗斜体 Bold Italic (700)",
+    ),
+    (
+        "SarasaMonoSC-Italic.ttf",
+        "ofl-mono-regular-italic.ttf",
+        "UI 轻斜体 Regular Italic (400)",
     ),
 ]
 

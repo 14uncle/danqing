@@ -20,9 +20,9 @@ use danqing::widget::{
     Text, TextArea, TextInput, TitleBar, Widget,
 };
 use danqing::{
-    App, AsyncJob, BackgroundConfig, Color, Crossfade, Easing, Event, GlobalHotkey, Key,
-    LightTheme, NamedKey, Point, Pulse, Rect, ScaleMode, Shadow, Size, Theme, Tween, WindowAction,
-    WindowEventSender,
+    App, AsyncJob, BackgroundConfig, Color, Crossfade, Easing, Event, FontFamily, GlobalHotkey,
+    Key, LightTheme, NamedKey, Point, Pulse, Rect, ScaleMode, Shadow, Size, Theme, Tween,
+    WindowAction, WindowEventSender,
 };
 /// 键盘移动方块的区域尺寸。
 const KEYBOARD_AREA: Size = Size::new(300.0, 180.0);
@@ -1383,8 +1383,32 @@ fn page_base(t: &LightTheme) -> impl Widget + 'static {
                 "Markdown 渲染（GFM 子集）",
                 widget::Markdown::themed(
                     t,
-                    "## 二级标题\n\n**粗体**、*斜体*、`行内代码` 与 [链接](https://example.cn) 混排演示。\n\n- 无序甲\n- 无序乙\n  - 嵌套丙\n\n1. 有序一\n2. 有序二\n\n> 引用块：不代决，但敢给倾向。\n\n```rust\nfn main() { // 注释\n    let answer = \"四十二\";\n}\n```\n\n| 选项 | 倾向 |\n| --- | --- |\n| 甲方案 | 稳 |\n| 乙方案 | 快但糙，长单元格截断示意文字 |\n\n---",
+                    "## 二级标题\n\n**粗体**、*斜体*、***粗斜***、`行内代码` 与 [链接](https://example.cn) 混排演示。\n\n- 无序甲\n- 无序乙\n  - 嵌套丙\n\n1. 有序一\n2. 有序二\n\n> 引用块：不代决，但敢给倾向。\n\n```rust\nfn main() { // 注释\n    let answer = \"四十二\";\n}\n```\n\n| 选项 | 倾向 |\n| --- | --- |\n| 甲方案 | 稳 |\n| 乙方案 | 快但糙，长单元格截断示意文字 |\n\n---",
                 ),
+            ))
+            .child(card(
+                t,
+                "Mono 斜体矩阵（FontFamily）",
+                Column::new()
+                    .gap(t.spacing_xs())
+                    .child(
+                        Text::new("MonoItalic 半粗斜 Aa 你")
+                            .font_family(FontFamily::MonoItalic)
+                            .font_size(t.font_size_body())
+                            .color(t.text_primary()),
+                    )
+                    .child(
+                        Text::new("MonoBoldItalic 粗斜 Aa 你")
+                            .font_family(FontFamily::MonoBoldItalic)
+                            .font_size(t.font_size_body())
+                            .color(t.text_primary()),
+                    )
+                    .child(
+                        Text::new("MonoRegularItalic 轻斜 Aa 你")
+                            .font_family(FontFamily::MonoRegularItalic)
+                            .font_size(t.font_size_body())
+                            .color(t.text_primary()),
+                    ),
             ))
             .child(card(t, "Image 组件", ImageDemo::new()))
             .child(card(t, "渲染分层 (push_layer)", LayerDemo::new()))

@@ -5,7 +5,8 @@
 //! 样式颜色一律走 `Theme` token（正文/次级/危险/accent/surface/分割线/选区），
 //! 不自定义颜色。粗体/标题走各族真 Bold 脸（SPEC-reading-bold / SPEC-mono-bold），
 //! Reading 斜体/粗斜走真斜体脸 ReadingItalic / ReadingBoldItalic（SPEC-reading-italic）；
-//! Mono 文档斜体走真斜体脸 MonoItalic（SPEC-mono-italic），代码块/行内码恒直立；
+//! Mono 文档斜体/粗斜走真斜体脸 MonoItalic / MonoBoldItalic（SPEC-mono-italic /
+//! SPEC-mono-italic-completion），代码块/行内码恒直立；
 //! 代码块轻底色 + 三类 token 着色
 //! （关键字 accent / 字符串 danger / 注释次级），链接 accent + 下划线。
 //!
@@ -160,7 +161,8 @@ impl Markdown {
     /// 文档字族只应是 [`FontFamily::Mono`] / [`FontFamily::Reading`]；
     /// [`FontFamily::ReadingBold`] / [`FontFamily::MonoBold`] /
     /// [`FontFamily::ReadingItalic`] / [`FontFamily::ReadingBoldItalic`] /
-    /// [`FontFamily::MonoItalic`] 是字重/斜体路由的内部态，误传入时按基族归一
+    /// [`FontFamily::MonoItalic`] / [`FontFamily::MonoBoldItalic`] /
+    /// [`FontFamily::MonoRegularItalic`] 是字重/斜体路由的内部态，误传入时按基族归一
     /// （见 [`family_of`]）。
     pub fn font_family(mut self, family: FontFamily) -> Self {
         self.font_family = family;
@@ -510,14 +512,15 @@ impl Markdown {
 }
 
 /// 样式 → 字族（`SPEC-reading-font` / `SPEC-reading-bold` / `SPEC-mono-bold` /
-/// `SPEC-reading-italic` / `SPEC-mono-italic` / `SPEC-font-axis`）：轴驱动——
+/// `SPEC-reading-italic` / `SPEC-mono-italic` / `SPEC-mono-italic-completion` /
+/// `SPEC-font-axis`）：轴驱动——
 /// 基族取文档字族的 `axis().base`（误传 ReadingBold/Italic/… 或 MonoBold/
-/// MonoItalic 自动按基族归一，防止整篇 prose 变粗/变斜）；等宽样式（行内码/
-/// 代码 token）恒走等宽基族且**忽略 italic**（代码/日志永远直立）；粗体取 Bold
-/// 否则 SemiBold；组合经 [`FontFamily::from_axis`] 查内嵌面表（Reading 四态齐全；
-/// Mono 有直立 SemiBold/Bold + 真斜体 MonoItalic——Regular 轻脸仅供产品显式
-/// 选用，本路由不产；无斜体脸组合如 Mono 粗斜回退直立再查）；查无此脸防御性
-/// 兜底 Mono。
+/// MonoItalic/MonoBoldItalic/… 自动按基族归一，防止整篇 prose 变粗/变斜）；等宽
+/// 样式（行内码/代码 token）恒走等宽基族且**忽略 italic**（代码/日志永远直立）；
+/// 粗体取 Bold 否则 SemiBold；组合经 [`FontFamily::from_axis`] 查内嵌面表
+/// （Reading 四态齐全；Mono 路由可产 SemiBold/Bold 直立 + SemiBold/Bold 斜体
+/// ——`MonoRegular`/`MonoRegularItalic` 轻脸仅供显式选用，本路由不产；查无此脸
+/// 回退直立再查）；查无此脸防御性兜底 Mono。
 /// measure / paint / 行模型三方共用，防止几何与绘制各走一族（选区漂移病灶）。
 fn family_of(doc_family: FontFamily, style: TextStyle) -> FontFamily {
     let base = if style.mono {
@@ -2100,8 +2103,8 @@ mod tests {
     // ---- 真斜体（SPEC-reading-italic-2026-12-16）：ReadingItalic / ReadingBoldItalic ----
 
     /// `family_of` 四态路由锁：斜体→ReadingItalic；粗斜→ReadingBoldItalic；
-    /// 粗→ReadingBold；Mono 文档斜体→MonoItalic、粗斜→MonoBold 直立；
-    /// Mono 样式（代码/行内码）忽略 italic 恒直立；斜体态作文档族按基族归一。
+    /// 粗→ReadingBold；Mono 文档斜体→MonoItalic、**粗斜→MonoBoldItalic**；
+    /// Mono 样式（代码/行内码）忽略 italic 恒直立；斜体态/粗斜态作文档族按基族归一。
     #[test]
     fn family_of_routes_italic_and_bold_italic() {
         let plain = TextStyle::BODY;
@@ -2144,8 +2147,8 @@ mod tests {
         );
         assert_eq!(
             family_of(FontFamily::Mono, bold_italic),
-            FontFamily::MonoBold,
-            "无 MonoBoldItalic 脸：粗斜回退直立 MonoBold（SPEC-mono-italic）"
+            FontFamily::MonoBoldItalic,
+            "Mono 文档粗斜走真粗斜体脸 MonoBoldItalic（SPEC-mono-italic-completion）"
         );
         assert_eq!(
             family_of(FontFamily::Reading, code_italic),
@@ -2161,6 +2164,16 @@ mod tests {
             family_of(FontFamily::MonoItalic, plain),
             FontFamily::Mono,
             "斜体态误作文档字族应按 Mono 基族归一"
+        );
+        assert_eq!(
+            family_of(FontFamily::MonoBoldItalic, plain),
+            FontFamily::Mono,
+            "粗斜体态误作文档字族应按 Mono 基族归一"
+        );
+        assert_eq!(
+            family_of(FontFamily::MonoRegularItalic, plain),
+            FontFamily::Mono,
+            "常规斜体态误作文档字族应按 Mono 基族归一"
         );
         assert_eq!(
             family_of(FontFamily::ReadingItalic, plain),
@@ -2262,9 +2275,11 @@ mod tests {
         assert_ne!(uvs[0], uvs[1], "绘制字面不得是直立 Mono 脸");
     }
 
-    /// Mono 文档 `***W***` 无 MonoBoldItalic 脸 → 回退直立 MonoBold 单绘。
+    /// Mono 文档 `***W***` 逐字单绘且字面来自 MonoBoldItalic 脸（既不丢粗也不丢斜；
+    /// UV 同批参考对照——斜体与直立 advance 逐值相同，度量分不出两脸；
+    /// SPEC-mono-italic-completion）。
     #[test]
-    fn mono_bold_italic_falls_back_to_upright_mono_bold() {
+    fn mono_bold_italic_routes_to_real_bold_italic_face() {
         let mut md = Markdown::new("***W***");
         let mut texts = TextBatch::new();
         let size = md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut texts);
@@ -2279,10 +2294,12 @@ mod tests {
         assert_eq!(inst.len(), 1, "粗斜每字只绘一遍: {inst:?}");
         let px = md.base_px;
         painted.push_text_in(FontFamily::MonoBold, "W", 0.0, 20.0, px, Color::BLACK);
+        painted.push_text_in(FontFamily::MonoBoldItalic, "W", 0.0, 20.0, px, Color::BLACK);
         painted.push_text_in(FontFamily::MonoItalic, "W", 0.0, 20.0, px, Color::BLACK);
         let uvs = painted.instance_uv_rects();
-        assert_eq!(uvs[0], uvs[1], "粗斜应回退直立 MonoBold 脸");
-        assert_ne!(uvs[0], uvs[2], "不得落 MonoItalic 非粗斜脸");
+        assert_eq!(uvs[0], uvs[2], "粗斜应画 MonoBoldItalic 脸");
+        assert_ne!(uvs[0], uvs[1], "不得落 MonoBold 直立粗脸");
+        assert_ne!(uvs[0], uvs[3], "不得落 MonoItalic 非粗斜脸");
     }
 
     /// 文档字族误传 ReadingItalic 时按 Reading 归一：非斜体 prose 直立、
