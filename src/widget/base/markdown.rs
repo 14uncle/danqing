@@ -300,6 +300,21 @@ impl Markdown {
         self.dragging = false;
     }
 
+    /// 清除指针 hover 反馈（不动拖选状态与选区）；指针离开本件但拖选仍在
+    /// 进行（跨行/跨块拖动由外部接管）时用。
+    pub fn clear_hover(&mut self) {
+        self.hover_pos.set(None);
+        self.hover_text.set(false);
+        self.hover_link.set(false);
+    }
+
+    /// 结束拖选状态并保留既有选区；拖选在其它行/块抬起（本件收不到抬起
+    /// 事件）时由外部收尾。
+    pub fn end_drag(&mut self) {
+        self.dragging = false;
+        self.link_press = None;
+    }
+
     /// 文档首位置（行模型 `(0, 0)`）；未排版（rows 空）返回 `None`。
     fn doc_start(&self) -> Option<(u64, usize)> {
         (!self.rows.is_empty()).then_some((0, 0))
@@ -979,11 +994,8 @@ impl Widget for Markdown {
                 // 离窗清 hover + 解拖（2026-12-08 review：只写不清会把复制
                 // 按钮永久粘在 hover 提亮态；拖拽若未收到抬起事件，下次
                 // CursorMoved 会继续拉选）。
-                self.hover_pos.set(None);
-                self.hover_text.set(false);
-                self.hover_link.set(false);
-                self.dragging = false;
-                self.link_press = None;
+                self.clear_hover();
+                self.end_drag();
                 EventResult::Ignored
             }
             _ => EventResult::Ignored,
@@ -2357,5 +2369,49 @@ mod tests {
         md.select_start_to_pointer(Rect::default(), Point::ZERO);
         md.select_pointer_to_end(Rect::default(), Point::ZERO);
         assert!(md.selection_anchor().is_none());
+    }
+
+    /// `clear_hover` 只清 hover 不动拖选；`end_drag` 收拖选并保留选区。
+    #[test]
+    fn clear_hover_and_end_drag_are_orthogonal() {
+        let mut md = Markdown::new("第一段内容。\n\n第二段内容。");
+        let mut texts = TextBatch::new();
+        let size = md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut texts);
+        let area = Rect::from_xywh(0.0, 0.0, size.width, size.height);
+        let (p0, p1, p3) = {
+            let row = &md.rows[0];
+            (
+                Point::new(row.x0 + row.starts[0] + 1.0, row.top + 2.0),
+                Point::new(row.x0 + row.starts[3] + 1.0, row.top + 2.0),
+                Point::new(row.x0 + row.starts[1] + 1.0, row.top + 2.0),
+            )
+        };
+        let p2 = {
+            let row = &md.rows[1];
+            Point::new(row.x0 + row.starts[2] + 1.0, row.top + 2.0)
+        };
+        md.event(
+            &Event::MouseInput {
+                button: MouseButton::Left,
+                pressed: true,
+                position: p0,
+            },
+            area,
+            &mut Vec::new(),
+        );
+        md.event(&Event::CursorMoved(p1), area, &mut Vec::new());
+        let before = md.selected_text();
+        assert!(before.is_some(), "前提：按下拖动已产生选区");
+        md.clear_hover();
+        assert!(md.hover_pos.get().is_none(), "clear_hover 清 hover 位置");
+        assert!(md.dragging, "clear_hover 不得解拖");
+        md.event(&Event::CursorMoved(p2), area, &mut Vec::new());
+        let dragged = md.selected_text();
+        assert_ne!(dragged, before, "仍拖动时指针移动应继续扩选");
+        md.end_drag();
+        assert!(!md.dragging, "end_drag 解拖");
+        assert_eq!(md.selected_text(), dragged, "end_drag 保留选区");
+        md.event(&Event::CursorMoved(p3), area, &mut Vec::new());
+        assert_eq!(md.selected_text(), dragged, "解拖后移动不得继续改选区");
     }
 }

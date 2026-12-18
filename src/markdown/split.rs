@@ -360,22 +360,35 @@ fn split_fence(
     let (open_line, code_start, code_end) = (*open_line, *code_start, *code_end);
     let open_raw = lines.lines[open_line];
     let marker = fence.marker;
-    // 围栏标记冲突：代码体中最长连续标记 run ≥ 开围栏长度时，字符拆分可能
-    // 产出纯标记伪行提前闭合围栏 → 围栏加长到 run+1（保留语言）；任何纯标记
-    // 伪行长度 ≤ run < 新长度，闭合不了。
+    let orig_overhead = open_raw.chars().count() + 1 + 1 + fence.len;
+    if orig_overhead >= max_chars {
+        // 开围栏行本身就把预算占满：退化按行/字符拆，避免补围栏块爆炸。
+        return split_raw(source, unit.start_byte, unit.end_byte, max_chars);
+    }
+    let orig_budget = max_chars - orig_overhead;
+    // 只有存在超原预算的代码行（会被字符拆分）才可能产出伪行；整行都装得下
+    // 时不加长围栏，避免无谓增大开销、把可整行装下的代码行拆碎。
+    let needs_split = lines.lines[code_start..code_end]
+        .iter()
+        .any(|l| l.chars().count() > orig_budget);
+    // 围栏标记冲突：被拆的超长行里最长连续标记 run ≥ 开围栏长度时，字符拆分
+    // 可能产出纯标记伪行提前闭合围栏 → 围栏加长到 run+1（保留语言）；任何
+    // 纯标记伪行长度 ≤ run < 新长度，闭合不了。
     let mut max_run = 0usize;
-    for line in &lines.lines[code_start..code_end] {
-        let mut run = 0usize;
-        for ch in line.chars() {
-            if ch == marker {
-                run += 1;
-                max_run = max_run.max(run);
-            } else {
-                run = 0;
+    if needs_split {
+        for line in &lines.lines[code_start..code_end] {
+            let mut run = 0usize;
+            for ch in line.chars() {
+                if ch == marker {
+                    run += 1;
+                    max_run = max_run.max(run);
+                } else {
+                    run = 0;
+                }
             }
         }
     }
-    let fence_len = if max_run >= fence.len {
+    let fence_len = if needs_split && max_run >= fence.len {
         max_run + 1
     } else {
         fence.len
@@ -863,6 +876,36 @@ mod tests {
         assert_eq!(joined, source, "空白拆块不得丢字符");
     }
 
+    /// 评审收口：超长**前导**空白同样受预算约束（与尾随空白对称），且未加工
+    /// 拆块 `src_start` 准确（`text == source[src_start..next]`）。
+    #[test]
+    fn oversized_leading_whitespace_and_src_start_within_budget() {
+        let source = format!("{}{}", "\n".repeat(5000), "甲".repeat(10));
+        let chunks = split_markdown_chunks(&source, 2000);
+        assert!(chunks.len() > 1);
+        assert!(
+            chunks.iter().all(|c| c.text.chars().count() <= 2000),
+            "含前导空白在内每块不得超预算: {:?}",
+            chunks
+                .iter()
+                .map(|c| c.text.chars().count())
+                .collect::<Vec<_>>()
+        );
+        let joined: String = chunks.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(joined, source, "前导空白拆块不得丢字符");
+        for (i, c) in chunks.iter().enumerate() {
+            let end = chunks
+                .get(i + 1)
+                .map(|n| n.src_start)
+                .unwrap_or(source.len());
+            assert_eq!(
+                c.text,
+                &source[c.src_start..end],
+                "未加工块 text 应等于 source[src_start..next]: 块 {i}"
+            );
+        }
+    }
+
     /// 评审收口：代码行含围栏标记且字符拆分可能产出纯标记伪行时，自动加长
     /// 围栏——每段仍解析为单个 CodeBlock（不提前闭合/不产出伪段落）。
     #[test]
@@ -871,6 +914,14 @@ mod tests {
         let source = format!("```js\n{code}\n```");
         let chunks = split_markdown_chunks(&source, 25);
         assert!(chunks.len() > 1);
+        assert!(
+            chunks.iter().all(|c| c.text.chars().count() <= 25),
+            "加长围栏后每块仍不得超预算: {:?}",
+            chunks
+                .iter()
+                .map(|c| c.text.chars().count())
+                .collect::<Vec<_>>()
+        );
         let mut saw_marker_body = false;
         for c in &chunks {
             assert_eq!(
@@ -914,6 +965,64 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// 评审收口：数据行超**预算**（表头+分隔开销挤占）但未超 `max_chars` 时
+    /// 同样整表退化为按行/字符拆（锁预算口径而非 max_chars 口径）。
+    #[test]
+    fn table_row_over_budget_but_within_max_chars_falls_back_to_raw_split() {
+        let row = format!("| {} | b |", "长".repeat(15));
+        // 表头 9 + 分隔 9 + 两换行 = 开销 20 → 预算 20；本行 23 超预算未超 40。
+        assert!(row.chars().count() > 20 && row.chars().count() <= 40);
+        let source = format!("| A | B |\n|---|---|\n{row}\n| 1 | 2 |");
+        let chunks = split_markdown_chunks(&source, 40);
+        let joined: String = chunks.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(joined, source, "退化按行拆不丢字符");
+        assert!(
+            chunks.iter().all(|c| c.text.chars().count() <= 40),
+            "退化拆块不得超预算: {:?}",
+            chunks
+                .iter()
+                .map(|c| c.text.chars().count())
+                .collect::<Vec<_>>()
+        );
+        for c in &chunks {
+            if let [Block::Table { rows, .. }, ..] = parse_markdown(&c.text).blocks.as_slice() {
+                for r in rows {
+                    assert!(
+                        r == &vec!["长".repeat(15), "b".to_string()]
+                            || r == &vec!["1".to_string(), "2".to_string()],
+                        "表格行必须是原文整行，不得截断: {r:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 评审收口：整行装得下时不因代码体含围栏标记而无谓加长围栏（不增大
+    /// 开销、不把可整行装下的代码行拆碎）。
+    #[test]
+    fn fitting_code_line_with_fence_marker_keeps_original_fence() {
+        let line = "let s = \"```\";";
+        let source = format!("```js\n{line}\n{line}\n```");
+        let chunks = split_markdown_chunks(&source, 25);
+        assert_eq!(chunks.len(), 2, "两行各成一块即可: {}", chunks.len());
+        for c in &chunks {
+            assert!(c.text.chars().count() <= 25);
+            assert!(
+                c.text.starts_with("```js\n"),
+                "整行可装下时围栏不得加长: {:?}",
+                c.text
+            );
+            assert!(
+                matches!(
+                    parse_markdown(&c.text).blocks.as_slice(),
+                    [Block::CodeBlock { lang, .. }] if lang == "js"
+                ),
+                "每块仍解析为单个 CodeBlock: {:?}",
+                c.text
+            );
         }
     }
 

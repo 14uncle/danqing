@@ -81,6 +81,12 @@ pub trait VirtualRows {
     ) -> EventResult {
         EventResult::Ignored
     }
+    /// 指针离开某行但窗口未离（移到另一行/行间隙）时的通知。默认按离窗
+    /// 语义向该行转发 `Event::CursorLeft`（清 hover/解拖）；需要跨行拖选
+    /// 或按压保持的实现可覆写为只清该行 hover 反馈并保留拖态。
+    fn pointer_left_row(&mut self, row: u64, area: Rect, msgs: &mut MsgQueue) -> EventResult {
+        self.event_row(row, &Event::CursorLeft, area, msgs)
+    }
     /// 无坐标事件（Copy 等命令事件）转发。
     fn event_command(&mut self, _event: &Event, _msgs: &mut MsgQueue) -> EventResult {
         EventResult::Ignored
@@ -134,6 +140,8 @@ struct VirtualShared {
     /// 当前 Scrollable 视口屏幕矩形（VirtualList paint/event 写入）。
     viewport: Rect,
     hover: Option<(u64, Rect)>,
+    /// 最近一次按下派发的行（指针捕获）：间隙/视口外抬起的派发回退。
+    pressed: Option<(u64, Rect)>,
     hover_pos: Option<Point>,
     last_paint: Option<PaintInfo>,
 }
@@ -151,6 +159,7 @@ impl VirtualShared {
             offsets_dirty: true,
             viewport: Rect::default(),
             hover: None,
+            pressed: None,
             hover_pos: None,
             last_paint: None,
         }
@@ -167,6 +176,7 @@ impl VirtualShared {
             self.width = width;
             self.offsets_dirty = true;
             self.hover = None;
+            self.pressed = None;
             self.last_paint = None;
         }
         if !self.offsets_dirty && self.offsets.len() == n + 1 {
@@ -393,11 +403,19 @@ impl Widget for VirtualCanvas {
         s.refresh(width);
         if matches!(event, Event::CursorLeft) {
             let prev = s.hover.take();
+            let pressed = s.pressed.take();
             s.hover_pos = None;
+            let mut res = EventResult::Ignored;
             if let Some((row, rect)) = prev {
-                return s.source.event_row(row, event, rect, msgs);
+                res = s.source.event_row(row, event, rect, msgs);
             }
-            return EventResult::Ignored;
+            // 按压捕获行与 hover 行不同（按住拖到别行后离窗）：也补离窗通知。
+            if let Some((row, rect)) = pressed
+                && Some((row, rect)) != prev
+            {
+                let _ = s.source.event_row(row, event, rect, msgs);
+            }
+            return res;
         }
         let Some(pos) = event.position() else {
             return s.source.event_command(event, msgs);
@@ -413,12 +431,19 @@ impl Widget for VirtualCanvas {
         let prev = s.hover;
         match event {
             Event::CursorMoved(_) => {
-                if let Some((prev_row, _)) = prev {
+                if let Some((prev_row, prev_rect)) = prev {
                     let same = row.is_some_and(|r| r as u64 == prev_row);
                     if !same {
-                        let _ =
-                            s.source
-                                .event_row(prev_row, &Event::CursorLeft, prev.unwrap().1, msgs);
+                        // 视口内行间/行→间隙：指针离行通知（实现可保留跨行拖态）；
+                        // 离开视口：按离窗处理（收 hover/拖态——视口外收不到
+                        // 抬起事件，留拖态回视口会继续拉选）。
+                        if vp.contains(pos) {
+                            let _ = s.source.pointer_left_row(prev_row, prev_rect, msgs);
+                        } else {
+                            let _ =
+                                s.source
+                                    .event_row(prev_row, &Event::CursorLeft, prev_rect, msgs);
+                        }
                         s.hover = None;
                     }
                 }
@@ -432,15 +457,18 @@ impl Widget for VirtualCanvas {
                 EventResult::Ignored
             }
             _ => {
-                // 按下/抬起类事件：命中行派发；行间隙/视口外释放转给上一 hover 行
-                //（让按下锚点按既有「area 外取消」语义复位）。
+                // 按下/抬起类事件：命中行派发；行间隙/视口外释放转给上一 hover
+                // 行或按压捕获行（让按下锚点/拖选按既有「area 外取消」语义复位）。
                 let target = if let Some(i) = row {
                     Some((i as u64, Self::row_rect(&s, area, i)))
                 } else if matches!(event, Event::MouseInput { .. }) {
-                    prev
+                    prev.or(s.pressed)
                 } else {
                     None
                 };
+                if let Event::MouseInput { pressed, .. } = event {
+                    s.pressed = if *pressed { target } else { None };
+                }
                 match target {
                     Some((r, rect)) => s.source.event_row(r, event, rect, msgs),
                     None => EventResult::Ignored,
@@ -898,6 +926,156 @@ mod tests {
             measured.borrow().iter().all(|&r| r < 5),
             "只见窗口附近行: {:?}",
             measured.borrow()
+        );
+    }
+
+    /// 指针事件探针：记录 event_row / pointer_left_row 调用顺序。
+    struct EventProbe {
+        log: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl VirtualRows for EventProbe {
+        fn sync_rows(&mut self, _state: &dyn Any) {}
+        fn row_count(&self) -> u64 {
+            4
+        }
+        fn estimate_row_height(&self, _row: u64, _width: f32) -> f32 {
+            20.0
+        }
+        fn measure_row(&mut self, _row: u64, _width: f32, _texts: &mut TextBatch) -> f32 {
+            20.0
+        }
+        fn paint_window(
+            &self,
+            _first: u64,
+            _last: u64,
+            _origin: Point,
+            _width: f32,
+            _rects: &mut RectBatch,
+            _texts: &mut TextBatch,
+        ) {
+        }
+        fn event_row(
+            &mut self,
+            row: u64,
+            event: &Event,
+            _area: Rect,
+            _msgs: &mut MsgQueue,
+        ) -> EventResult {
+            let kind = match event {
+                Event::CursorMoved(_) => "move",
+                Event::CursorLeft => "left",
+                Event::MouseInput { pressed: true, .. } => "press",
+                Event::MouseInput { pressed: false, .. } => "release",
+                _ => "other",
+            };
+            self.log.borrow_mut().push(format!("row{row}:{kind}"));
+            EventResult::Ignored
+        }
+        fn pointer_left_row(&mut self, row: u64, _area: Rect, _msgs: &mut MsgQueue) -> EventResult {
+            self.log.borrow_mut().push(format!("leave{row}"));
+            EventResult::Ignored
+        }
+    }
+
+    /// 行间移动走 `pointer_left_row`（不冒充离窗 CursorLeft）；离开视口与离窗
+    /// 仍发 CursorLeft；间隙抬起回退派发到按压捕获行。
+    #[test]
+    fn row_transition_uses_pointer_left_and_pressed_row_captures_release() {
+        use crate::event::MouseButton;
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut list = VirtualList::new(EventProbe {
+            log: Rc::clone(&log),
+        })
+        .row_gap(4.0);
+        let mut texts = TextBatch::new();
+        let area = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
+        list.sync(&());
+        list.layout(Constraints::tight(area.size), &mut texts);
+        list.paint(area, &mut RectBatch::new(), &mut texts);
+        let press = |y: f32| Event::MouseInput {
+            button: MouseButton::Left,
+            pressed: true,
+            position: Point::new(10.0, y),
+        };
+        let release = |y: f32| Event::MouseInput {
+            button: MouseButton::Left,
+            pressed: false,
+            position: Point::new(10.0, y),
+        };
+        // 行高 20 + 间距 4：row0 0..20、row1 24..44、row2 48..68、row3 72..92。
+        // 悬停 row0 → 按下 row0 → 移到 row1；再移到行间隙（y=22）并在间隙抬起。
+        list.event(
+            &Event::CursorMoved(Point::new(10.0, 5.0)),
+            area,
+            &mut Vec::new(),
+        );
+        list.event(&press(5.0), area, &mut Vec::new());
+        list.event(
+            &Event::CursorMoved(Point::new(10.0, 30.0)),
+            area,
+            &mut Vec::new(),
+        );
+        list.event(
+            &Event::CursorMoved(Point::new(10.0, 22.0)),
+            area,
+            &mut Vec::new(),
+        );
+        list.event(&release(22.0), area, &mut Vec::new());
+        assert_eq!(
+            *log.borrow(),
+            vec![
+                "row0:move",
+                "row0:press",
+                "leave0",
+                "row1:move",
+                "leave1",
+                "row0:release",
+            ],
+            "行间移动/间隙释放的派发序列"
+        );
+        // 离开视口（y 超 area）→ 旧行按离窗 CursorLeft 处理（收拖态）。
+        log.borrow_mut().clear();
+        list.event(
+            &Event::CursorMoved(Point::new(10.0, 80.0)),
+            area,
+            &mut Vec::new(),
+        );
+        list.event(
+            &Event::CursorMoved(Point::new(10.0, 150.0)),
+            area,
+            &mut Vec::new(),
+        );
+        assert_eq!(
+            *log.borrow(),
+            vec!["row3:move", "row3:left"],
+            "离开视口按离窗通知旧行"
+        );
+        // 窗口离窗：hover 行与按压捕获行不同也各自收到 CursorLeft。
+        log.borrow_mut().clear();
+        list.event(
+            &Event::CursorMoved(Point::new(10.0, 50.0)),
+            area,
+            &mut Vec::new(),
+        );
+        list.event(&press(50.0), area, &mut Vec::new());
+        list.event(
+            &Event::CursorMoved(Point::new(10.0, 80.0)),
+            area,
+            &mut Vec::new(),
+        );
+        list.event(&Event::CursorLeft, area, &mut Vec::new());
+        assert_eq!(
+            *log.borrow(),
+            vec![
+                "row2:move",
+                "row2:press",
+                "leave2",
+                "row3:move",
+                "row3:left",
+                "row2:left",
+            ],
+            "离窗：hover 行与按压行都收 CursorLeft"
         );
     }
 }
