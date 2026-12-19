@@ -186,6 +186,9 @@ pub struct Scrollable {
     outline_accent: Color,
     /// 悬停的大纲条目下标。
     outline_hover: Cell<Option<usize>>,
+    /// 大纲面板滚动起点（绝对锚点下标；SPEC-ledger-status-outline T5）。
+    /// 锚点数超出面板一屏时可滚轮滚动；面板关闭/锚点收缩时 clamp/复位。
+    outline_scroll: Cell<usize>,
 }
 
 impl Scrollable {
@@ -235,6 +238,7 @@ impl Scrollable {
             outline_text: colors.outline_text,
             outline_accent: colors.outline_accent,
             outline_hover: Cell::new(None),
+            outline_scroll: Cell::new(0),
         }
     }
 
@@ -592,18 +596,55 @@ impl Scrollable {
         f32::from(self.outline_px) + 12.0
     }
 
-    /// 大纲条目命中（面板内第几条）。
+    /// 大纲面板滚动起点（绝对锚点下标；无溢出/越界自动 clamp）。
+    fn outline_offset(&self, rows: usize) -> usize {
+        let total = self.child.anchors().len();
+        let max = total.saturating_sub(rows);
+        let offset = self.outline_scroll.get().min(max);
+        if offset != self.outline_scroll.get() {
+            self.outline_scroll.set(offset);
+        }
+        offset
+    }
+
+    /// 大纲面板滚轮滚动（SPEC-ledger-status-outline T5）：一格至少一行、
+    /// 像素增量按 25 折算行数；滚后清 hover（指针下条目已变，待下次移动重算）。
+    fn scroll_outline(&mut self, area: Rect, delta: (f32, f32)) {
+        let Some((_, rows)) = self.outline_geometry(area) else {
+            return;
+        };
+        let total = self.child.anchors().len();
+        if total <= rows || delta.1 == 0.0 {
+            return;
+        }
+        let max = total - rows;
+        let step = ((delta.1.abs() / 25.0).ceil() as usize).max(1);
+        let current = self.outline_offset(rows);
+        let next = if delta.1 > 0.0 {
+            current.saturating_sub(step)
+        } else {
+            (current + step).min(max)
+        };
+        self.outline_scroll.set(next);
+        self.outline_hover.set(None);
+    }
+
+    /// 大纲条目命中（返回绝对锚点下标：滚动起点 + 可见行号）。
     fn outline_entry_at(&self, area: Rect, p: Point) -> Option<usize> {
         let (panel, rows) = self.outline_geometry(area)?;
         if !panel.contains(p) {
             return None;
         }
-        let idx = ((p.y - panel.origin.y - 10.0) / self.outline_row_h()).floor();
-        if idx < 0.0 {
+        let row = ((p.y - panel.origin.y - 10.0) / self.outline_row_h()).floor();
+        if row < 0.0 {
             return None;
         }
-        let idx = idx as usize;
-        (idx < rows).then_some(idx)
+        let row = row as usize;
+        if row >= rows {
+            return None;
+        }
+        let idx = self.outline_offset(rows) + row;
+        (idx < self.child.anchors().len()).then_some(idx)
     }
 
     /// 指针按下：滚动条（含轨道点击）与大纲优先于子件。
@@ -738,8 +779,11 @@ impl Scrollable {
             .rposition(|(_, y)| *y <= self.scroll_offset.y + 1.0);
         let px = self.outline_px;
         let ascent = texts.ascent(f32::from(px));
-        for (i, anchor) in anchors.iter().enumerate().take(rows) {
-            let top = panel.origin.y + 10.0 + i as f32 * row_h;
+        let offset = self.outline_offset(rows);
+        let end = (offset + rows).min(anchors.len());
+        for (row_index, anchor) in anchors[offset..end].iter().enumerate() {
+            let i = offset + row_index;
+            let top = panel.origin.y + 10.0 + row_index as f32 * row_h;
             if hover == Some(i) {
                 rects.push_rect(
                     Rect::from_xywh(
@@ -997,6 +1041,10 @@ impl Widget for Scrollable {
                 self.outline_rail_hover.set(rail_hit);
                 // 面板几何只在展开态有效，因此 panel_hit 隐含「原本已展开」。
                 self.outline_open.set(rail_hit || panel_hit);
+                if !(rail_hit || panel_hit) {
+                    // 离开导轨/面板即收起并回到列表顶部（下次悬停从头看）。
+                    self.outline_scroll.set(0);
+                }
                 self.outline_hover.set(self.outline_entry_at(area, *p));
                 // 拖动滑块（条 4）：拖动中指针事件优先，不再下传给子件
                 //（否则会误启动文本拖选）。指针移出视口（留 24px 余量）即
@@ -1023,11 +1071,22 @@ impl Widget for Scrollable {
                 self.outline_hover.set(None);
                 self.outline_rail_hover.set(false);
                 self.outline_open.set(false);
+                self.outline_scroll.set(0);
                 self.dragging_thumb = false;
                 self.child.event(event, child_area, msgs);
                 return EventResult::Ignored;
             }
             Event::MouseWheel { delta, .. } if inside => {
+                // SPEC-ledger-status-outline T5：大纲面板展开且锚点溢出时，
+                // 滚轮优先滚动面板列表（不滚正文）；无溢出/未展开走原路。
+                let outline_overflow = self.outline_open.get()
+                    && self
+                        .outline_geometry(area)
+                        .is_some_and(|(_, rows)| self.child.anchors().len() > rows);
+                if outline_overflow {
+                    self.scroll_outline(area, *delta);
+                    return EventResult::Consumed;
+                }
                 self.handle_wheel(*delta);
                 return EventResult::Consumed;
             }
@@ -1857,6 +1916,139 @@ mod tests {
         assert!(
             scroll.outline_geometry(area).is_none(),
             "离开导轨/面板后面板应收起"
+        );
+    }
+
+    /// SPEC-ledger-status-outline T5：大纲面板锚点溢出时滚轮滚面板（正文不动），
+    /// 滚到底可点击定位末条；离开面板收起并复位顶部。
+    #[test]
+    fn outline_panel_scrolls_overflowing_anchors() {
+        let anchors: Vec<(String, f32)> = (0..12)
+            .map(|i| (format!("锚点{i}"), i as f32 * 300.0))
+            .collect();
+        let mut scroll = Scrollable::new(AnchorProbe {
+            anchors,
+            height: 4000.0,
+        })
+        .outline();
+        let area = Rect::from_xywh(0.0, 0.0, 400.0, 200.0);
+        let mut texts = TextBatch::new();
+        scroll.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
+        let mut msgs = MsgQueue::new();
+        let rail = scroll.outline_rail(area).expect("溢出内容应有导轨");
+        let rail_point = Point::new(rail.origin.x + 4.0, rail.origin.y + 4.0);
+        scroll.event(&Event::CursorMoved(rail_point), area, &mut msgs);
+        let (panel, rows) = scroll.outline_geometry(area).expect("悬停后应有面板");
+        assert!(rows < 12, "前提：锚点数超过一屏行数（rows={rows}）");
+        assert_eq!(scroll.outline_offset(rows), 0);
+
+        // 滚轮向下 1 行（delta -25）：面板列表滚动，正文偏移不动。
+        scroll.event(
+            &Event::MouseWheel {
+                delta: (0.0, -25.0),
+                position: rail_point,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            },
+            area,
+            &mut msgs,
+        );
+        assert_eq!(scroll.outline_offset(rows), 1, "一格面板下移一行");
+        assert_eq!(scroll.scroll_offset.y, 0.0, "滚面板不滚正文");
+
+        // 滚后第一可见行 = 绝对锚点 1（y=300）。
+        let row_h = scroll.outline_row_h();
+        let first_visible = Point::new(panel.origin.x + 20.0, panel.origin.y + 10.0 + row_h * 0.5);
+        scroll.event(
+            &Event::MouseInput {
+                button: MouseButton::Left,
+                pressed: true,
+                position: first_visible,
+            },
+            area,
+            &mut msgs,
+        );
+        assert!(
+            (scroll.scroll_offset.y - 300.0).abs() < 1.0,
+            "滚后首行应定位到第 2 条锚点（实际 {}）",
+            scroll.scroll_offset.y
+        );
+
+        // 大滚轮到底 → clamp 到末屏；最后一行定位到末条锚点（y=3300）。
+        scroll.event(
+            &Event::MouseWheel {
+                delta: (0.0, -500.0),
+                position: rail_point,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            },
+            area,
+            &mut msgs,
+        );
+        assert_eq!(scroll.outline_offset(rows), 12 - rows, "滚到底 clamp");
+        let last_visible = Point::new(
+            panel.origin.x + 20.0,
+            panel.origin.y + 10.0 + row_h * (rows as f32 - 0.5),
+        );
+        scroll.event(
+            &Event::MouseInput {
+                button: MouseButton::Left,
+                pressed: true,
+                position: last_visible,
+            },
+            area,
+            &mut msgs,
+        );
+        assert!(
+            (scroll.scroll_offset.y - 3300.0).abs() < 1.0,
+            "末行应定位到末条锚点（实际 {}）",
+            scroll.scroll_offset.y
+        );
+
+        // 离开面板 → 收起并复位滚动起点；再次悬停从顶部开始。
+        scroll.event(&Event::CursorMoved(Point::new(10.0, 10.0)), area, &mut msgs);
+        assert!(scroll.outline_geometry(area).is_none());
+        assert_eq!(scroll.outline_scroll.get(), 0, "收起即复位滚动起点");
+        scroll.event(&Event::CursorMoved(rail_point), area, &mut msgs);
+        assert_eq!(scroll.outline_offset(rows), 0, "再开回到顶部");
+    }
+
+    /// SPEC-ledger-status-outline T5 回归锁：面板无溢出（锚点 ≤ 一屏行数）
+    /// 时滚轮仍走原路滚正文，不被大纲吞掉。
+    #[test]
+    fn outline_wheel_without_overflow_still_scrolls_content() {
+        let mut scroll = Scrollable::new(AnchorProbe {
+            anchors: vec![("甲".into(), 0.0), ("乙".into(), 400.0)],
+            height: 1000.0,
+        })
+        .outline();
+        let area = Rect::from_xywh(0.0, 0.0, 400.0, 200.0);
+        let mut texts = TextBatch::new();
+        scroll.layout(Constraints::tight(Size::new(400.0, 200.0)), &mut texts);
+        let mut msgs = MsgQueue::new();
+        let rail = scroll.outline_rail(area).expect("溢出内容应有导轨");
+        let rail_point = Point::new(rail.origin.x + 4.0, rail.origin.y + 4.0);
+        scroll.event(&Event::CursorMoved(rail_point), area, &mut msgs);
+        let (_, rows) = scroll.outline_geometry(area).expect("悬停后应有面板");
+        assert_eq!(rows, 2, "两条锚点无溢出");
+        scroll.event(
+            &Event::MouseWheel {
+                delta: (0.0, -25.0),
+                position: rail_point,
+                shift: false,
+                ctrl: false,
+                alt: false,
+            },
+            area,
+            &mut msgs,
+        );
+        assert_eq!(scroll.outline_offset(rows), 0);
+        assert!(
+            (scroll.scroll_offset.y - 800.0).abs() < 1.0,
+            "无溢出时滚轮照旧滚正文（实际 {}）",
+            scroll.scroll_offset.y
         );
     }
 
