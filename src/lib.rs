@@ -57,7 +57,7 @@ pub use render::{
 };
 pub use text::{
     AtlasError, Font, FontError, FontFamily, FontSet, GlyphAtlas, GlyphAtlasSet, GlyphInfo, Line,
-    RunLine, RunSpan, break_lines, break_runs, to_crlf, to_lf,
+    RunLine, RunSpan, break_lines, break_runs, split_plain_text_chunks, to_crlf, to_lf,
 };
 pub use text::{fit, selection};
 pub use theme::{
