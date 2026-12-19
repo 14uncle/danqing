@@ -1424,6 +1424,28 @@ fn widget_italic_card(t: &impl Theme, theme_name: &str) -> impl Widget + 'static
         .child(Padding::all(t.spacing_lg(), content))
 }
 
+/// 代码注释字重对照：同一段真实 Markdown，仅第二个组件开启语义旋钮。
+fn code_comment_regular_card(t: &LightTheme) -> impl Widget + 'static {
+    let code = "```rust\nfn main() { // 注释：次要说明\n    let answer = \"四十二\";\n}\n```";
+    Column::new()
+        .gap(t.spacing_sm())
+        .cross_stretch()
+        .child(
+            Text::new("默认：注释与代码同为 SemiBold")
+                .font_family(FontFamily::Reading)
+                .font_size(t.font_size_small())
+                .color(t.text_secondary()),
+        )
+        .child(widget::Markdown::themed(t, code))
+        .child(
+            Text::new("开启 code_comment_regular：仅注释降为 Regular")
+                .font_family(FontFamily::Reading)
+                .font_size(t.font_size_small())
+                .color(t.text_secondary()),
+        )
+        .child(widget::Markdown::themed(t, code).code_comment_regular(true))
+}
+
 /// 暗色斜体卡：独立组合入口，保证展示页与回归测试走同一条装配路径。
 fn dark_widget_italic_card() -> impl Widget + 'static {
     // DarkTheme.surface 是 2.2% 白色玻璃层，必须叠在同主题 opaque 页面底上；
@@ -1471,6 +1493,11 @@ fn page_base(t: &LightTheme) -> impl Widget + 'static {
                     t,
                     "## 二级标题\n\n**粗体**、*斜体*、***粗斜***、`行内代码` 与 [链接](https://example.cn) 混排演示。\n\n- 无序甲\n- 无序乙\n  - 嵌套丙\n\n1. 有序一\n2. 有序二\n\n> 引用块：不代决，但敢给倾向。\n\n```rust\nfn main() { // 注释\n    let answer = \"四十二\";\n}\n```\n\n| 选项 | 倾向 |\n| --- | --- |\n| 甲方案 | 稳 |\n| 乙方案 | 快但糙，长单元格截断示意文字 |\n\n---",
                 ),
+            ))
+            .child(card(
+                t,
+                "代码注释字重（Mono Regular）",
+                code_comment_regular_card(t),
             ))
             .child(card(
                 t,

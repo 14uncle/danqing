@@ -9,6 +9,7 @@
 //! SPEC-mono-italic-completion），代码块/行内码恒直立；
 //! 代码块轻底色 + 三类 token 着色
 //! （关键字 accent / 字符串 danger / 注释次级），链接 accent + 下划线。
+//! 代码注释可经 `code_comment_regular` 显式降为 MonoRegular；默认保持 SemiBold。
 //!
 //! 选中复制沿 `text::selection` 肌肉：鼠标拖选 → `TextSelection`（行, 字节
 //! 偏移），`selected_text()` 取**渲染文本**（粗体取 `粗` 而非 `**粗**`）；
@@ -61,8 +62,11 @@ pub struct Markdown {
     content: String,
     binding: Option<ContentBinding>,
     base_px: u16,
-    /// 正文字族（`SPEC-reading-font`）：prose 用所选族排版，代码恒 [`FontFamily::Mono`]。
+    /// 正文字族（`SPEC-reading-font`）：prose 用所选族排版，代码默认走 Mono 基族；
+    /// 代码注释轻脸由 [`Self::code_comment_regular`] 独立控制。
     font_family: FontFamily,
+    /// 代码块注释是否使用 Regular 轻脸；默认关闭，保持既有 Mono 路由。
+    code_comment_regular: bool,
     text_color: Color,
     secondary_color: Color,
     accent_color: Color,
@@ -122,6 +126,7 @@ impl Markdown {
             binding: None,
             base_px: theme.font_size_body(),
             font_family: FontFamily::Mono,
+            code_comment_regular: false,
             text_color: theme.text_primary(),
             secondary_color: theme.text_secondary(),
             accent_color: theme.accent(),
@@ -156,10 +161,12 @@ impl Markdown {
     }
 
     /// 设置正文字族（`SPEC-reading-font`）：prose 按所选族排版，
-    /// 代码块/行内代码恒 [`FontFamily::Mono`]。默认 [`FontFamily::Mono`]（行为不变）。
+    /// 代码块/行内代码默认走 [`FontFamily::Mono`]；代码注释轻脸由
+    /// [`Self::code_comment_regular`] 独立控制。默认文档族为 [`FontFamily::Mono`]（行为不变）。
     ///
     /// 文档字族只应是 [`FontFamily::Mono`] / [`FontFamily::Reading`]；
-    /// [`FontFamily::ReadingBold`] / [`FontFamily::MonoBold`] /
+    /// [`FontFamily::ReadingBold`] / [`FontFamily::MonoRegular`] /
+    /// [`FontFamily::MonoBold`] /
     /// [`FontFamily::ReadingItalic`] / [`FontFamily::ReadingBoldItalic`] /
     /// [`FontFamily::MonoItalic`] / [`FontFamily::MonoBoldItalic`] /
     /// [`FontFamily::MonoRegularItalic`] 是字重/斜体路由的内部态，误传入时按基族归一
@@ -170,9 +177,20 @@ impl Markdown {
         self
     }
 
-    /// 样式 → 字族：等宽样式（行内码/代码 token）恒 Mono，其余 prose 用所选族。
+    /// 设置代码块注释是否使用 [`FontFamily::MonoRegular`] 轻脸。
+    ///
+    /// 默认 `false`，所有代码 token 保持既有 SemiBold/Bold 路由；开启后仅非粗体
+    /// 注释降档，普通代码、字符串、关键字、行内码与代码直立语义均不变。
+    /// 重复调用以最后一次为准。
+    pub fn code_comment_regular(mut self, regular: bool) -> Self {
+        self.code_comment_regular = regular;
+        self.cached = None;
+        self
+    }
+
+    /// 样式 → 字族：等宽样式（行内码/代码 token）走 Mono 基族，其余 prose 用所选族。
     fn family_of(&self, style: TextStyle) -> FontFamily {
-        family_of(self.font_family, style)
+        family_of_with_code_comment(self.font_family, style, self.code_comment_regular)
     }
 
     /// 设置正文换行预算（px）。段落/标题/列表/代码按此宽换行；**表格仍按
@@ -418,10 +436,15 @@ impl Markdown {
     fn rebuild_caches(&mut self, rendered: RenderDoc, width: f32, texts: &mut TextBatch) {
         let base_px = self.base_px;
         let family = self.font_family;
+        let code_comment_regular = self.code_comment_regular;
         let (rows, links) = build_rows(&rendered, &mut |ch, style| {
             let px = (style.size * f32::from(base_px)).round().max(1.0) as u16;
             // 栈缓冲编码，避免逐字符 String 分配（review O7）。
-            texts.measure_in(family_of(family, style), ch.encode_utf8(&mut [0u8; 4]), px)
+            texts.measure_in(
+                family_of_with_code_comment(family, style, code_comment_regular),
+                ch.encode_utf8(&mut [0u8; 4]),
+                px,
+            )
         });
         self.rows = rows;
         self.link_ranges = links;
@@ -509,6 +532,19 @@ impl Markdown {
             }
         }
     }
+}
+
+/// 带代码注释字重旋钮的有效族映射：默认分支原样委托 [`family_of`]；
+/// 只有显式开启且命中非粗体代码注释时切到 Regular 直立轻脸。
+fn family_of_with_code_comment(
+    doc_family: FontFamily,
+    style: TextStyle,
+    code_comment_regular: bool,
+) -> FontFamily {
+    if code_comment_regular && style.mono && style.class == TokenClass::Comment && !style.bold {
+        return FontFamily::MonoRegular;
+    }
+    family_of(doc_family, style)
 }
 
 /// 样式 → 字族（`SPEC-reading-font` / `SPEC-reading-bold` / `SPEC-mono-bold` /
@@ -797,7 +833,7 @@ impl Widget for Markdown {
                         continue;
                     }
                     let color = self.color_of(style, in_code);
-                    let fam = family_of(self.font_family, style);
+                    let fam = self.family_of(style);
                     // 粗体由 family_of 路由到各族真 Bold 脸（MonoBold/ReadingBold），
                     // 每字单绘——错位双绘已整体拆除（SPEC-mono-bold：双绘在整数
                     // 像素吸附下 0/1px 跳变发虚）。
@@ -2300,6 +2336,215 @@ mod tests {
         assert_eq!(uvs[0], uvs[2], "粗斜应画 MonoBoldItalic 脸");
         assert_ne!(uvs[0], uvs[1], "不得落 MonoBold 直立粗脸");
         assert_ne!(uvs[0], uvs[3], "不得落 MonoItalic 非粗斜脸");
+    }
+
+    // ---- Mono Regular 产品消费（SPEC-mono-regular-consumption-2026-12-19） ----
+
+    /// 默认路由保持原样；显式开启后只有非粗体代码注释降 Regular，
+    /// 普通代码、字符串、关键字、粗体、非代码上下文与行内码均不受影响。
+    #[test]
+    fn code_comment_regular_routes_only_nonbold_code_comments() {
+        let comment = TextStyle {
+            mono: true,
+            class: TokenClass::Comment,
+            ..TextStyle::BODY
+        };
+        assert_eq!(family_of(FontFamily::Reading, comment), FontFamily::Mono);
+        assert_eq!(
+            family_of_with_code_comment(FontFamily::Reading, comment, false),
+            FontFamily::Mono
+        );
+        assert_eq!(
+            family_of_with_code_comment(FontFamily::Reading, comment, true),
+            FontFamily::MonoRegular
+        );
+
+        let italic_comment = TextStyle {
+            italic: true,
+            ..comment
+        };
+        assert_eq!(
+            family_of_with_code_comment(FontFamily::Reading, italic_comment, true),
+            FontFamily::MonoRegular,
+            "代码注释只降字重，仍须保持直立"
+        );
+        let bold_comment = TextStyle {
+            bold: true,
+            ..comment
+        };
+        assert_eq!(
+            family_of_with_code_comment(FontFamily::Reading, bold_comment, true),
+            FontFamily::MonoBold,
+            "粗体优先，不得跌成 Regular"
+        );
+        let prose_comment = TextStyle {
+            mono: false,
+            ..comment
+        };
+        assert_eq!(
+            family_of_with_code_comment(FontFamily::Reading, prose_comment, true),
+            FontFamily::Reading,
+            "不能脱离 mono 上下文按 token 类降档"
+        );
+        for class in [TokenClass::Plain, TokenClass::String, TokenClass::Keyword] {
+            let style = TextStyle {
+                mono: true,
+                class,
+                ..TextStyle::BODY
+            };
+            assert_eq!(
+                family_of_with_code_comment(FontFamily::Reading, style, true),
+                FontFamily::Mono,
+                "非注释代码 token 不得降档: {class:?}"
+            );
+        }
+        let inline_italic = TextStyle {
+            mono: true,
+            italic: true,
+            class: TokenClass::Plain,
+            ..TextStyle::BODY
+        };
+        assert_eq!(
+            family_of_with_code_comment(FontFamily::Reading, inline_italic, true),
+            FontFamily::Mono,
+            "行内码继续忽略 italic 并保持 SemiBold"
+        );
+    }
+
+    /// builder 默认关闭、重复设置最后值生效，且与字族/字号设置顺序无关。
+    #[test]
+    fn code_comment_regular_builder_default_order_and_repeat() {
+        assert!(!Markdown::new("W").code_comment_regular);
+        assert!(
+            !Markdown::new("W")
+                .code_comment_regular(false)
+                .code_comment_regular
+        );
+        assert!(
+            !Markdown::new("W")
+                .code_comment_regular(true)
+                .code_comment_regular(false)
+                .code_comment_regular
+        );
+
+        let knob_first = Markdown::new("W")
+            .code_comment_regular(true)
+            .font_size(18)
+            .font_family(FontFamily::Reading);
+        let knob_last = Markdown::new("W")
+            .font_family(FontFamily::Reading)
+            .font_size(18)
+            .code_comment_regular(true);
+        assert!(knob_first.code_comment_regular);
+        assert!(knob_last.code_comment_regular);
+        assert_eq!(knob_first.font_family, knob_last.font_family);
+        assert_eq!(knob_first.base_px, knob_last.base_px);
+    }
+
+    /// 真实代码块中，普通 W 保持 Mono，注释 W 只在开启后切 MonoRegular。
+    /// 同批单字 UV 参考锁字面身份；advance/位图尺寸相同不能代替此断言。
+    #[test]
+    fn code_comment_regular_paints_only_comment_with_regular_uv() {
+        fn paint_code(regular: Option<bool>) -> (TextBatch, usize, usize, u16) {
+            let mut md = Markdown::new("```\nW // W\n```");
+            if let Some(regular) = regular {
+                md = md.code_comment_regular(regular);
+            }
+            let mut measured = TextBatch::new();
+            let size = md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut measured);
+            let mut painted = TextBatch::new();
+            md.paint(
+                Rect::from_xywh(0.0, 0.0, size.width, size.height),
+                &mut RectBatch::new(),
+                &mut painted,
+            );
+            let count = painted.instance_rects().len();
+            assert!(count >= 6, "语言标签 + W // W 应产生足够字形: {count}");
+            // 无语言标签画「代码」两字；末四个字形依次是 W、/、/、W。
+            let plain_w = count - 4;
+            let comment_w = count - 1;
+            let px = md.base_px;
+            (painted, plain_w, comment_w, px)
+        }
+
+        for regular in [None, Some(false)] {
+            let (mut painted, plain_w, comment_w, px) = paint_code(regular);
+            let count = painted.instance_rects().len();
+            painted.push_text_in(FontFamily::Mono, "W", 0.0, 20.0, px, Color::BLACK);
+            painted.push_text_in(FontFamily::MonoRegular, "W", 0.0, 20.0, px, Color::BLACK);
+            let uvs = painted.instance_uv_rects();
+            assert_eq!(uvs[plain_w], uvs[count], "默认普通代码应画 Mono");
+            assert_eq!(uvs[comment_w], uvs[count], "默认/显式 false 注释仍画 Mono");
+            assert_ne!(uvs[comment_w], uvs[count + 1], "前提：两脸 UV 必须可分");
+        }
+
+        let (mut painted, plain_w, comment_w, px) = paint_code(Some(true));
+        let count = painted.instance_rects().len();
+        painted.push_text_in(FontFamily::Mono, "W", 0.0, 20.0, px, Color::BLACK);
+        painted.push_text_in(FontFamily::MonoRegular, "W", 0.0, 20.0, px, Color::BLACK);
+        let uvs = painted.instance_uv_rects();
+        assert_eq!(uvs[plain_w], uvs[count], "普通代码不得跟注释降档");
+        assert_ne!(uvs[plain_w], uvs[count + 1]);
+        assert_eq!(uvs[comment_w], uvs[count + 1], "注释应画 MonoRegular");
+        assert_ne!(uvs[comment_w], uvs[count], "注释不得继续画 Mono");
+    }
+
+    /// 窄宽真实折行 + 全选绘制 A/B：轻脸只换字面，不改排版、行模型、
+    /// 代码块、选区矩形、字形实例数或复制文本。
+    #[test]
+    fn code_comment_regular_preserves_wrap_selection_and_copy_geometry() {
+        fn assert_same_row(expected: &Row, actual: &Row) {
+            assert_eq!(expected.top, actual.top);
+            assert_eq!(expected.height, actual.height);
+            assert_eq!(expected.x0, actual.x0);
+            assert_eq!(expected.text, actual.text);
+            assert_eq!(expected.starts, actual.starts);
+            assert_eq!(expected.widths, actual.widths);
+        }
+
+        let source = "```rust\nlet W = \"四十二\"; // 注释 comment W 继续说明更多内容\n```";
+        let constraints = Constraints::loose(Size::new(150.0, 900.0));
+        let mut default = Markdown::new(source);
+        let mut off = Markdown::new(source).code_comment_regular(false);
+        let mut on = Markdown::new(source).code_comment_regular(true);
+        let default_size = default.layout(constraints, &mut TextBatch::new());
+        let off_size = off.layout(constraints, &mut TextBatch::new());
+        let on_size = on.layout(constraints, &mut TextBatch::new());
+        assert_eq!(default_size, off_size, "未调用与显式 false 布局必须一致");
+        assert_eq!(off_size, on_size);
+        assert!(off.rows.len() > 1, "前提：窄宽必须产生真实折行");
+        assert_eq!(default.rows.len(), off.rows.len());
+        assert_eq!(off.rows.len(), on.rows.len());
+        for ((default_row, before), after) in default.rows.iter().zip(&off.rows).zip(&on.rows) {
+            assert_same_row(default_row, before);
+            assert_same_row(before, after);
+        }
+        assert_eq!(&default.code_blocks, &off.code_blocks);
+        assert_eq!(&off.code_blocks, &on.code_blocks);
+        let default_doc = &default.cached.as_ref().expect("default 应有缓存").1;
+        let off_doc = &off.cached.as_ref().expect("off 应有缓存").1;
+        let on_doc = &on.cached.as_ref().expect("on 应有缓存").1;
+        assert_eq!(
+            default_doc, off_doc,
+            "未调用与显式 false RenderDoc 必须一致"
+        );
+        assert_eq!(off_doc, on_doc, "RenderDoc 行/span 几何应逐值一致");
+
+        off.select_all();
+        on.select_all();
+        assert_eq!(off.selected_text(), on.selected_text());
+        let area = Rect::from_xywh(0.0, 0.0, off_size.width, off_size.height);
+        let (mut off_rects, mut on_rects) = (RectBatch::new(), RectBatch::new());
+        let (mut off_text, mut on_text) = (TextBatch::new(), TextBatch::new());
+        off.paint(area, &mut off_rects, &mut off_text);
+        on.paint(area, &mut on_rects, &mut on_text);
+        assert!(off_rects.instance_rects().len() > 1, "应含代码底与选区矩形");
+        assert_eq!(off_rects.instance_rects(), on_rects.instance_rects());
+        assert_eq!(
+            off_text.instance_rects().len(),
+            on_text.instance_rects().len(),
+            "字形实例数一致；字面包围盒允许随真实字重变化"
+        );
     }
 
     /// 文档字族误传 ReadingItalic 时按 Reading 归一：非斜体 prose 直立、
