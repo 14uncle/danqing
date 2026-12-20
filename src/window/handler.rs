@@ -1392,6 +1392,10 @@ impl<A: App> Handler<'_, A> {
             CloseBehavior::Hide => {
                 log::info!("{source} → 隐藏");
                 self.hide_window();
+                // 隐藏同样是一次可见性变化：通知应用层（热键显隐 / 主动
+                // 回看 toast 的「隐藏态」触发依赖此回调；与 ToggleVisible /
+                // HideWindow 路径一致）。
+                self.app.visibility_changed(false);
             }
             CloseBehavior::Exit => {
                 log::info!("{source} → 退出进程");

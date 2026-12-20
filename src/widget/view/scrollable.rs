@@ -79,6 +79,9 @@ type FollowBinding = Box<dyn Fn(&dyn std::any::Any) -> u64>;
 /// 换文档重置绑定闭包: 每帧从应用状态读取 revision。
 type ResetBinding = Box<dyn Fn(&dyn std::any::Any) -> u64>;
 
+/// 一次性滚动到锚点绑定闭包: 每帧从应用状态读取 `(revision, 锚点下标)`。
+type ScrollAnchorBinding = Box<dyn Fn(&dyn std::any::Any) -> Option<(u64, usize)>>;
+
 /// 主题绑定：每帧从应用状态产出随主题流动的颜色。
 type ThemeBinding = Box<dyn Fn(&dyn std::any::Any) -> ScrollableColors>;
 
@@ -157,6 +160,14 @@ pub struct Scrollable {
     reset_rev: u64,
     /// 本帧是否需要换文档重置（在 layout 拿到内容高度后执行）。
     reset_pending: bool,
+    /// 一次性滚动到锚点绑定（SPEC-ledger-reference-links）：应用状态给
+    /// `(revision, 锚点下标)`，revision 变化登记 pending，layout 子件布局
+    /// 完成后消费一次（隐藏页不 layout → 自动保留到切页首帧）。
+    scroll_anchor_binding: Option<ScrollAnchorBinding>,
+    /// 已接收的锚点定位 revision。
+    scroll_anchor_rev: u64,
+    /// 待 layout 消费的锚点下标。
+    scroll_anchor_pending: Option<usize>,
     /// 滚动条 hover 态（交互反馈硬规则：可悬停元素必须有可见反馈）——
     /// 悬停在滚动条条带内时滑块加深、轨道加宽。
     scrollbar_hover: Cell<bool>,
@@ -222,6 +233,9 @@ impl Scrollable {
             reset_binding: None,
             reset_rev: 0,
             reset_pending: false,
+            scroll_anchor_binding: None,
+            scroll_anchor_rev: 0,
+            scroll_anchor_pending: None,
             scrollbar_hover: Cell::new(false),
             dragging_thumb: false,
             drag_vertical: true,
@@ -331,6 +345,26 @@ impl Scrollable {
     /// 当前滚动偏移。
     pub fn scroll_offset(&self) -> Point {
         self.scroll_offset
+    }
+
+    /// 绑定「一次性滚动到锚点」：每帧 `sync` 时闭包返回
+    /// `Some((revision, anchor_index))`（`None` = 无请求）；revision 变化时
+    /// 只登记待定位下标，真正的偏移调整在下一帧 `layout` 完成子件布局后执行
+    /// （此时 `Widget::anchors()` 坐标与内容高度都是新值；隐藏面板不参与
+    /// layout，pending 自动保留到切页后的首帧）。消费一次即失效——用户随后
+    /// 自由滚动不会再被拉回；下标越界安全忽略。
+    ///
+    /// 状态类型 `S` 须与 [`App`](crate::App) 实现者一致。
+    pub fn bind_scroll_anchor<S: 'static>(
+        mut self,
+        f: impl Fn(&S) -> Option<(u64, usize)> + 'static,
+    ) -> Self {
+        self.scroll_anchor_binding = Some(Box::new(move |state: &dyn std::any::Any| {
+            f(state
+                .downcast_ref::<S>()
+                .expect("Scrollable 锚点定位绑定的状态类型不匹配"))
+        }));
+        self
     }
 
     /// 绑定「保持可见」区间: 每帧 `sync` 时经闭包读取 `(revision, top, height)`
@@ -936,6 +970,15 @@ impl Widget for Scrollable {
                 self.ensure_visible(top, height);
             }
         }
+        if let Some(request) = self
+            .scroll_anchor_binding
+            .as_ref()
+            .and_then(|binding| binding(state))
+            && request.0 != self.scroll_anchor_rev
+        {
+            self.scroll_anchor_rev = request.0;
+            self.scroll_anchor_pending = Some(request.1);
+        }
     }
 
     fn animate(&mut self, ctx: &crate::app::AnimationCtx) {
@@ -979,6 +1022,18 @@ impl Widget for Scrollable {
             if self.follow_pinned {
                 self.scroll_offset.y = self.max_offset().y;
             }
+        }
+        // 一次性锚点定位（SPEC-ledger-reference-links）：在子件布局完成后
+        // 按最新锚点 y 置顶并夹紧到最大滚动距离；消费一次即清 pending。
+        // 视口零尺寸（窗口最小化/尚未就绪）不消费，留待下一次有效 layout。
+        if self.viewport_size.height > 0.0
+            && let Some(index) = self.scroll_anchor_pending.take()
+            && let Some((_, y)) = self.child.anchors().get(index)
+        {
+            let max = self.max_offset();
+            self.scroll_offset.x = self.scroll_offset.x.clamp(0.0, max.x);
+            self.scroll_offset.y = (*y).clamp(0.0, max.y);
+            self.follow_pinned = false;
         }
         // 滚动限幅：钉底用户照常贴底（跟随语义，条 16）；非钉底不强钳上界
         // ——暂态越界锚定（SPEC-block-polish T3）：内容变矮/视口变化致偏移
@@ -2427,5 +2482,90 @@ mod tests {
             fits.outline_geometry(area).is_none(),
             "内容不溢出时面板不得显示"
         );
+    }
+
+    /// SPEC-ledger-reference-links：一次性锚点定位——sync 只登记、layout 后
+    /// 置顶；消费一次后用户自由滚动不被拉回；新 revision 可再次定位；越界安全忽略。
+    #[test]
+    fn scroll_anchor_jumps_once_after_layout() {
+        struct State {
+            req: Option<(u64, usize)>,
+        }
+        let mut texts = TextBatch::new();
+        let mut scroll = Scrollable::new(AnchorProbe {
+            anchors: vec![
+                ("甲".into(), 0.0),
+                ("乙".into(), 300.0),
+                ("丙".into(), 700.0),
+            ],
+            height: 1000.0,
+        })
+        .scroll_speed(1.0)
+        .bind_scroll_anchor(|s: &State| s.req);
+        let viewport = Constraints::tight(Size::new(100.0, 100.0));
+        scroll.layout(viewport, &mut texts);
+
+        scroll.sync(&State { req: Some((1, 1)) });
+        assert_eq!(
+            scroll.scroll_offset.y, 0.0,
+            "sync 阶段不得改偏移（锚点坐标可能旧）"
+        );
+        scroll.layout(viewport, &mut texts);
+        assert_eq!(scroll.scroll_offset.y, 300.0, "layout 后定位到目标锚点");
+        assert!(!scroll.follow_pinned);
+
+        // 用户随后滚动；同一 revision 再 sync/layout 不得拽回。
+        scroll.handle_wheel((0.0, -100.0));
+        assert_eq!(scroll.scroll_offset.y, 400.0);
+        scroll.sync(&State { req: Some((1, 1)) });
+        scroll.layout(viewport, &mut texts);
+        assert_eq!(scroll.scroll_offset.y, 400.0, "一次性定位不得反复纠偏");
+
+        // 新 revision 定位新目标。
+        scroll.sync(&State { req: Some((2, 2)) });
+        scroll.layout(viewport, &mut texts);
+        assert_eq!(scroll.scroll_offset.y, 700.0);
+
+        // 越界下标安全忽略且消费 pending（不卡死后续定位）。
+        scroll.sync(&State { req: Some((3, 99)) });
+        scroll.layout(viewport, &mut texts);
+        assert_eq!(scroll.scroll_offset.y, 700.0);
+        scroll.sync(&State { req: Some((4, 1)) });
+        scroll.layout(viewport, &mut texts);
+        assert_eq!(scroll.scroll_offset.y, 300.0);
+
+        // None 请求不改变偏移。
+        scroll.sync(&State { req: None });
+        scroll.layout(viewport, &mut texts);
+        assert_eq!(scroll.scroll_offset.y, 300.0);
+    }
+
+    /// 隐藏页不 layout（或视口零尺寸）时 pending 保留，待有效 layout 首帧定位；
+    /// 目标 y 超过最大滚动距离时夹紧到底部。
+    #[test]
+    fn scroll_anchor_pending_defers_until_valid_layout_and_clamps() {
+        struct State {
+            req: Option<(u64, usize)>,
+        }
+        let mut texts = TextBatch::new();
+        let mut scroll = Scrollable::new(AnchorProbe {
+            anchors: vec![
+                ("甲".into(), 0.0),
+                ("乙".into(), 300.0),
+                ("丙".into(), 950.0),
+            ],
+            height: 1000.0,
+        })
+        .bind_scroll_anchor(|s: &State| s.req);
+
+        // 先 sync、未 layout（等价隐藏页）；重复 sync 同 revision 不丢 pending。
+        scroll.sync(&State { req: Some((1, 2)) });
+        scroll.sync(&State { req: Some((1, 2)) });
+        // 视口零尺寸（未就绪）不消费。
+        scroll.layout(Constraints::tight(Size::new(100.0, 0.0)), &mut texts);
+        assert_eq!(scroll.scroll_offset.y, 0.0);
+        // 有效 layout 首帧：夹紧到 max_offset = 1000 - 100 = 900。
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        assert_eq!(scroll.scroll_offset.y, 900.0, "定位偏移应夹紧到底部");
     }
 }
