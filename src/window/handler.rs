@@ -33,7 +33,7 @@ use crate::event::{CursorIcon, Event, ImeEvent, Key, MouseButton, NamedKey, Wind
 use crate::render::{Context, ImageBatch, RectBatch, TextBatch};
 use crate::widget::{
     FocusManager, MsgQueue, Node, dismiss_popup_at, dispatch_popup_event, event_at_path,
-    ime_area_at_path, paint_popups, selected_text_at_path, wants_ime_at_path,
+    ime_area_at_path, paint_popups, paint_tips, selected_text_at_path, wants_ime_at_path,
 };
 use crate::{Point, Rect, Size};
 
@@ -812,6 +812,8 @@ impl<A: App> Handler<'_, A> {
             // 树中间的组件自己 push_layer 盖不住后续兄弟 (它们会落进同一新层),
             // 必须集中到这里画, 见 `paint_popups` 的文档。
             paint_popups(&self.tree, &mut rects, &mut self.texts);
+            // 悬停提示趟: 主树与弹层之后开层, 提示框恒在最上 (不被底层文本盖穿)。
+            paint_tips(&self.tree, &mut rects, &mut self.texts);
             self.tree.paint_image(self.root_area, &mut self.images);
             // 无边框窗口下自绘边框与圆角。
             if self.config.border_thickness > 0.0 {

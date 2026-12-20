@@ -7,6 +7,7 @@
 //! 应用状态（发送 ⇄ 停止），底色/图标色同理。
 
 use std::any::Any;
+use std::cell::Cell;
 
 use super::icon::{IconKind, push_icon_mask};
 use crate::event::{Event, Key, NamedKey};
@@ -63,10 +64,16 @@ pub struct IconButton {
     loading_binding: Option<BoolBinding>,
     /// 当前加载脉冲 alpha（animate 推进）。
     loading_alpha: f32,
+    /// 本帧悬停提示框（主树 paint 量出，框架 `paint_tips` 读回开层绘制）。
+    tip_rect: Cell<Option<Rect>>,
 }
 
 /// 悬停提示文案绑定闭包。
 type TipBinding = Box<dyn Fn(&dyn Any) -> &'static str>;
+
+/// 提示框内边距（量宽与绘制共用同一口径）。
+const TIP_PAD_X: f32 = 7.0;
+const TIP_PAD_Y: f32 = 3.0;
 
 /// 提示框锚点（**左下弹出**语义的唯一口径）：x 对齐钮左缘、y 贴钮下缘 +6。
 fn tip_anchor(area: Rect) -> (f32, f32) {
@@ -102,6 +109,7 @@ impl IconButton {
             loading: false,
             loading_binding: None,
             loading_alpha: 1.0,
+            tip_rect: Cell::new(None),
         }
     }
 
@@ -288,6 +296,19 @@ impl IconButton {
     pub fn kind(&self) -> IconKind {
         self.kind
     }
+
+    /// 当前悬停提示矩形（未悬停 / 被阻止 / 无文案时为 None）。
+    fn tip_geometry(&self, area: Rect, texts: &mut TextBatch) -> Option<Rect> {
+        if !self.hovered || self.blocked() || self.tip.is_empty() {
+            return None;
+        }
+        let text_w = texts.measure_in(self.font_family, self.tip, self.tip_px);
+        let line_h = texts.line_height_in(self.font_family, f32::from(self.tip_px));
+        let tip_w = text_w + TIP_PAD_X * 2.0;
+        let tip_h = line_h + TIP_PAD_Y * 2.0;
+        let (tip_x, tip_y) = tip_anchor(area);
+        Some(Rect::from_xywh(tip_x, tip_y, tip_w, tip_h))
+    }
 }
 
 impl Widget for IconButton {
@@ -332,6 +353,9 @@ impl Widget for IconButton {
 
     fn paint(&self, area: Rect, rects: &mut RectBatch, texts: &mut TextBatch) {
         let area = area.snap_to_pixels();
+        // 悬停提示不内联画主层（同层矩形先画、文本后画会被后续兄弟文本盖穿）：
+        // 此处只量出提示框矩形，框架 `paint_tips` 在全部主树之后开新层绘制。
+        self.tip_rect.set(self.tip_geometry(area, texts));
         let bg = if self.hovered && !self.blocked() {
             self.hover_color.unwrap_or_else(|| {
                 let scale = 1.15;
@@ -393,30 +417,25 @@ impl Widget for IconButton {
             );
             push_icon_mask(texts, self.kind, icon_rect, icon_color);
         }
-        // 悬停提示（图标钮没有文字，语义靠它兜底）：深底浅字，**左下弹出**
-        // （x 对齐钮左缘、y 贴钮下方——2026-12-07 用户定，不走上方居中）。
-        if self.hovered && !self.blocked() && !self.tip.is_empty() {
-            let pad_x = 7.0;
-            let pad_y = 3.0;
-            let text_w = texts.measure_in(self.font_family, self.tip, self.tip_px);
-            let line_h = texts.line_height_in(self.font_family, f32::from(self.tip_px));
-            let tip_w = text_w + pad_x * 2.0;
-            let tip_h = line_h + pad_y * 2.0;
-            let (tip_x, tip_y) = tip_anchor(area);
-            rects.push_rect(
-                Rect::from_xywh(tip_x, tip_y, tip_w, tip_h),
-                Color::rgba(0.06, 0.09, 0.16, 0.96),
-                4.0,
-            );
-            texts.push_text_in(
-                self.font_family,
-                self.tip,
-                tip_x + pad_x,
-                tip_y + pad_y + texts.ascent_in(self.font_family, f32::from(self.tip_px)),
-                self.tip_px,
-                Color::WHITE,
-            );
-        }
+    }
+
+    fn tip_area(&self) -> Option<Rect> {
+        self.tip_rect.get()
+    }
+
+    /// 悬停提示（图标钮没有文字，语义靠它兜底）：深底浅字，**左下弹出**
+    /// （x 对齐钮左缘、y 贴钮下方——2026-12-07 用户定，不走上方居中）。
+    /// 由框架 `paint_tips` 在主树之后开新层调用，层内矩形 → 文本，恒在最上。
+    fn paint_tip(&self, area: Rect, rects: &mut RectBatch, texts: &mut TextBatch) {
+        rects.push_rect(area, Color::rgba(0.06, 0.09, 0.16, 0.96), 4.0);
+        texts.push_text_in(
+            self.font_family,
+            self.tip,
+            area.origin.x + TIP_PAD_X,
+            area.origin.y + TIP_PAD_Y + texts.ascent_in(self.font_family, f32::from(self.tip_px)),
+            self.tip_px,
+            Color::WHITE,
+        );
     }
 
     fn event(
@@ -599,6 +618,65 @@ mod tests {
         assert_eq!(y, 44.0);
     }
 
+    /// 回归：悬停提示不得在主树同层内联绘制（同层「矩形先画、文本后画」会让
+    /// 后续兄弟文本盖穿提示框底）。提示改走框架 `paint_tips` 叠加层。
+    #[test]
+    fn tip_is_not_painted_inline_in_main_layer() {
+        let mut button = IconButton::new(IconKind::Copy).tip("提示");
+        let area = Rect::from_xywh(0.0, 0.0, 32.0, 32.0);
+        let mut msgs: MsgQueue = Vec::new();
+        button.event(&Event::CursorMoved(Point::new(16.0, 16.0)), area, &mut msgs);
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        button.paint(area, &mut rects, &mut texts);
+
+        assert_eq!(texts.len(), 1, "主树 paint 只画图标；提示字留给叠加层");
+        assert_eq!(rects.layer_spans().len(), 1, "主树 paint 不得自行开层");
+    }
+
+    /// 提示叠加层：框架 `paint_tips` 在主树之后配对开新层，提示框矩形与文字
+    /// 都落在高层，盖得住主层后续兄弟文本（不穿透）。
+    #[test]
+    fn tip_paints_on_overlay_layer_above_main_texts() {
+        use crate::widget::{Node, node, paint_tips};
+
+        struct Host(Vec<Node>);
+        impl Widget for Host {
+            fn layout(&mut self, constraints: Constraints, _texts: &mut TextBatch) -> Size {
+                constraints.constrain(Size::new(100.0, 100.0))
+            }
+            fn paint(&self, area: Rect, rects: &mut RectBatch, texts: &mut TextBatch) {
+                for child in &self.0 {
+                    child.paint(area, rects, texts);
+                }
+            }
+            fn children(&self) -> &[Node] {
+                &self.0
+            }
+        }
+
+        let mut button = IconButton::new(IconKind::Copy).tip("返回");
+        let area = Rect::from_xywh(0.0, 0.0, 28.0, 28.0);
+        let mut msgs: MsgQueue = Vec::new();
+        button.event(&Event::CursorMoved(Point::new(10.0, 10.0)), area, &mut msgs);
+        let root = node(Host(vec![node(button)]));
+
+        let mut rects = RectBatch::new();
+        let mut texts = TextBatch::new();
+        root.paint(area, &mut rects, &mut texts);
+        texts.push_text_in(FontFamily::Mono, "同步", 0.0, 20.0, 12, Color::BLACK);
+        let main_rects = rects.len();
+        paint_tips(&root, &mut rects, &mut texts);
+
+        let rspans = rects.layer_spans();
+        let tspans = texts.layer_spans();
+        assert_eq!(rspans.len(), 2, "主层 + 提示层");
+        assert_eq!(tspans.len(), 2, "push_layer 必须配对");
+        assert_eq!(rspans[0].end, main_rects, "主层矩形不含提示框");
+        assert_eq!(rspans[1].len(), 1, "提示框单独在更高层");
+        assert!(!tspans[1].is_empty(), "提示文字在更高层");
+    }
+
     #[test]
     fn paint_draws_something_for_every_kind() {
         for kind in IconKind::ALL {
@@ -752,6 +830,8 @@ mod tests {
         let mut texts = TextBatch::new();
         let mut rects = RectBatch::new();
         button.paint(area, &mut rects, &mut texts);
+        let tip_area = button.tip_area().expect("悬停应产生提示区域");
+        button.paint_tip(tip_area, &mut rects, &mut texts);
         texts.push_text_in(FontFamily::Reading, "提", 0.0, -50.0, 12, Color::WHITE);
         texts.push_text_in(FontFamily::Mono, "提", 0.0, -50.0, 12, Color::WHITE);
         let uvs = texts.instance_uv_rects();

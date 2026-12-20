@@ -227,6 +227,23 @@ pub trait Widget {
     /// 默认实现无操作 (无弹层组件)。
     fn paint_popup(&self, _area: Rect, _rects: &mut RectBatch, _texts: &mut TextBatch) {}
 
+    /// 悬停提示区域 (窗口绝对坐标)。
+    ///
+    /// 返回 `Some` 表示当前应绘制悬停提示; 框架在 [`paint_tips`] 中于主树与
+    /// 弹层之后统一开新层绘制。提示是**纯绘制通道**: 不参与命中、不截获按键、
+    /// 不触发点外收起 —— 这些交互语义只属于 [`Widget::popup_area`] 的弹层通道,
+    /// 悬停态由组件自身事件维护。默认 None (无提示)。
+    fn tip_area(&self) -> Option<Rect> {
+        None
+    }
+
+    /// 绘制悬停提示内容。
+    ///
+    /// 仅在 [`Widget::tip_area`] 返回 `Some` 时由框架调用, `area` 即该区域。
+    /// 渲染层已由 [`paint_tips`] 配对开好, **组件不得自行 `push_layer`**。
+    /// 默认实现无操作 (无提示组件)。
+    fn paint_tip(&self, _area: Rect, _rects: &mut RectBatch, _texts: &mut TextBatch) {}
+
     /// 弹层外点回调。
     ///
     /// 弹层展开期间, 鼠标按下落在「弹层区域之外 **且** 本组件 [`Widget::hit_area`]
@@ -297,6 +314,36 @@ fn paint_popups_in(node: &Node, rects: &mut RectBatch, texts: &mut TextBatch) {
     }
     for child in node.children() {
         paint_popups_in(child, rects, texts);
+    }
+}
+
+/// 绘制全部悬停提示层。
+///
+/// 与 [`paint_popups`] 同构: 深度优先遍历组件树, 对每个 [`Widget::tip_area`]
+/// 返回 `Some` 的节点配对开启新渲染层后调用 [`Widget::paint_tip`]。
+/// **必须在主树与 [`paint_popups`] 之后调用** —— 提示框因此恒在最上:
+/// 同层内「矩形先画、文本后画」, 内联画在主层里的提示底会被后续兄弟文本盖穿
+/// (悬停提示穿透的根因), 只有独立高层才能让底矩形盖住底层全部文本。
+///
+/// 提示只走绘制通道, 不触碰事件分发 / 点外收起 / 模态屏障之外的状态。
+pub(crate) fn paint_tips(root: &Node, rects: &mut RectBatch, texts: &mut TextBatch) {
+    let path = popup_scope(root);
+    let scope = match &path {
+        Some(path) => at_path(root, path),
+        None => root,
+    };
+    paint_tips_in(scope, rects, texts);
+}
+
+/// [`paint_tips`] 的递归体。
+fn paint_tips_in(node: &Node, rects: &mut RectBatch, texts: &mut TextBatch) {
+    if let Some(area) = node.tip_area() {
+        rects.push_layer();
+        texts.push_layer();
+        node.paint_tip(area, rects, texts);
+    }
+    for child in node.children() {
+        paint_tips_in(child, rects, texts);
     }
 }
 
