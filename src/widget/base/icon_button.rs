@@ -543,6 +543,9 @@ impl Widget for IconButton {
     fn reset_focus(&mut self) {
         self.focused = false;
         self.pressed = false;
+        // 容器隐藏子树时清悬停与提示几何，避免再显示时残留上一轮提示。
+        self.hovered = false;
+        self.tip_rect.set(None);
     }
 }
 
@@ -632,6 +635,45 @@ mod tests {
 
         assert_eq!(texts.len(), 1, "主树 paint 只画图标；提示字留给叠加层");
         assert_eq!(rects.layer_spans().len(), 1, "主树 paint 不得自行开层");
+    }
+
+    /// 提示门控：仅「悬停 + 未禁用/加载 + 非空文案」才产出提示区域；
+    /// 其余一律 None（变异锁：去掉任一条件都应红）。
+    #[test]
+    fn tip_area_none_unless_hovered_unblocked_and_nonempty() {
+        let area = Rect::from_xywh(0.0, 0.0, 28.0, 28.0);
+        let hover = |button: &mut IconButton| {
+            let mut msgs: MsgQueue = Vec::new();
+            button.event(&Event::CursorMoved(Point::new(10.0, 10.0)), area, &mut msgs);
+        };
+        let paint_and_tip = |button: &IconButton| {
+            button.paint(area, &mut RectBatch::new(), &mut TextBatch::new());
+            button.tip_area()
+        };
+
+        let plain = IconButton::new(IconKind::Copy).tip("复制");
+        assert_eq!(paint_and_tip(&plain), None, "未悬停不得出提示");
+
+        let mut hovered = IconButton::new(IconKind::Copy).tip("复制");
+        hover(&mut hovered);
+        assert!(paint_and_tip(&hovered).is_some(), "悬停且有文案应出提示");
+
+        let mut empty = IconButton::new(IconKind::Copy);
+        hover(&mut empty);
+        assert_eq!(paint_and_tip(&empty), None, "空文案不得出提示");
+
+        let mut disabled = IconButton::new(IconKind::Copy).tip("复制").disabled(true);
+        hover(&mut disabled);
+        assert_eq!(paint_and_tip(&disabled), None, "禁用不得出提示");
+
+        let mut loading = IconButton::new(IconKind::Copy).tip("复制").loading(true);
+        hover(&mut loading);
+        assert_eq!(paint_and_tip(&loading), None, "加载不得出提示");
+
+        // reset_focus（容器隐藏子树）清悬停与提示，再显示时未重新悬停不得复出。
+        hovered.reset_focus();
+        assert_eq!(hovered.tip_area(), None, "reset_focus 应清提示");
+        assert_eq!(paint_and_tip(&hovered), None, "reset_focus 后不得复出提示");
     }
 
     /// 提示叠加层：框架 `paint_tips` 在主树之后配对开新层，提示框矩形与文字
