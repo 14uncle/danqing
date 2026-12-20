@@ -67,6 +67,8 @@ pub struct Markdown {
     font_family: FontFamily,
     /// 代码块注释是否使用 Regular 轻脸；默认关闭，保持既有 Mono 路由。
     code_comment_regular: bool,
+    /// 代码块标题栏语言标签是否使用 Regular 轻脸；默认关闭，保持既有 Mono 路由。
+    code_label_regular: bool,
     text_color: Color,
     secondary_color: Color,
     accent_color: Color,
@@ -127,6 +129,7 @@ impl Markdown {
             base_px: theme.font_size_body(),
             font_family: FontFamily::Mono,
             code_comment_regular: false,
+            code_label_regular: false,
             text_color: theme.text_primary(),
             secondary_color: theme.text_secondary(),
             accent_color: theme.accent(),
@@ -184,6 +187,17 @@ impl Markdown {
     /// 重复调用以最后一次为准。
     pub fn code_comment_regular(mut self, regular: bool) -> Self {
         self.code_comment_regular = regular;
+        self.cached = None;
+        self
+    }
+
+    /// 设置代码块标题栏语言标签是否使用 [`FontFamily::MonoRegular`] 轻脸。
+    ///
+    /// 默认 `false`，语言标签保持既有 [`FontFamily::Mono`]；开启后仅语言标签
+    /// （空语言显示「代码」，否则 lang）降档，不影响代码 token、注释、行内码
+    /// 与 prose。重复调用以最后一次为准。
+    pub fn code_label_regular(mut self, regular: bool) -> Self {
+        self.code_label_regular = regular;
         self.cached = None;
         self
     }
@@ -749,18 +763,26 @@ impl Widget for Markdown {
                     block.code_lang.as_str()
                 };
                 let label_px = self.base_px.saturating_sub(2).max(10);
+                let label_family = if self.code_label_regular {
+                    FontFamily::MonoRegular
+                } else {
+                    FontFamily::Mono
+                };
                 // 语言标签按可用宽截断（右侧留给复制钮，review O8）。
                 let mut label = lang.to_string();
                 let label_max_w = (text_area_w - block.indent - 48.0).max(24.0);
-                while !label.is_empty() && texts.measure(&label, label_px) > label_max_w {
+                while !label.is_empty()
+                    && texts.measure_in(label_family, &label, label_px) > label_max_w
+                {
                     label.pop();
                 }
-                texts.push_text(
+                texts.push_text_in(
+                    label_family,
                     &label,
                     x0 + 12.0,
                     block_y
                         + (CODE_HEADER_H - f32::from(label_px)) * 0.5
-                        + texts.ascent(f32::from(label_px)),
+                        + texts.ascent_in(label_family, f32::from(label_px)),
                     label_px,
                     self.secondary_color,
                 );
@@ -2544,6 +2566,208 @@ mod tests {
             off_text.instance_rects().len(),
             on_text.instance_rects().len(),
             "字形实例数一致；字面包围盒允许随真实字重变化"
+        );
+    }
+
+    // ---- 代码块语言标签轻脸（SPEC-aux-mono-regular-2026-12-20）----
+
+    /// builder 默认关闭、重复设置最后值生效，且与其它 builder 顺序无关。
+    #[test]
+    fn code_label_regular_builder_default_order_and_repeat() {
+        assert!(!Markdown::new("W").code_label_regular);
+        assert!(
+            !Markdown::new("W")
+                .code_label_regular(false)
+                .code_label_regular
+        );
+        assert!(
+            !Markdown::new("W")
+                .code_label_regular(true)
+                .code_label_regular(false)
+                .code_label_regular
+        );
+        let knob_first = Markdown::new("W")
+            .code_label_regular(true)
+            .font_size(18)
+            .font_family(FontFamily::Reading)
+            .code_comment_regular(false);
+        let knob_last = Markdown::new("W")
+            .code_comment_regular(false)
+            .font_family(FontFamily::Reading)
+            .font_size(18)
+            .code_label_regular(true);
+        assert!(knob_first.code_label_regular);
+        assert!(knob_last.code_label_regular);
+        assert_eq!(knob_first.font_family, knob_last.font_family);
+        assert_eq!(knob_first.base_px, knob_last.base_px);
+        assert_eq!(
+            knob_first.code_comment_regular,
+            knob_last.code_comment_regular
+        );
+    }
+
+    /// 代码块标题栏语言标签：默认/显式 false 保持 Mono；仅开启
+    /// `code_label_regular` 时标签切 MonoRegular；代码正文保持 Mono。
+    #[test]
+    fn code_label_regular_paints_label_with_regular_uv() {
+        fn paint_label(regular: Option<bool>) -> (TextBatch, u16, u16) {
+            let mut md = Markdown::new("```rust\nW\n```");
+            if let Some(regular) = regular {
+                md = md.code_label_regular(regular);
+            }
+            let mut measured = TextBatch::new();
+            let size = md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut measured);
+            let mut painted = TextBatch::new();
+            md.paint(
+                Rect::from_xywh(0.0, 0.0, size.width, size.height),
+                &mut RectBatch::new(),
+                &mut painted,
+            );
+            let label_px = md.base_px.saturating_sub(2).max(10);
+            (painted, label_px, md.base_px)
+        }
+
+        for regular in [None, Some(false)] {
+            let (mut painted, label_px, base_px) = paint_label(regular);
+            assert_eq!(painted.instance_rects().len(), 5, "rust 四字形 + 代码 W");
+            let count = painted.instance_rects().len();
+            painted.push_text_in(FontFamily::Mono, "r", 0.0, 20.0, label_px, Color::BLACK);
+            painted.push_text_in(
+                FontFamily::MonoRegular,
+                "r",
+                0.0,
+                20.0,
+                label_px,
+                Color::BLACK,
+            );
+            painted.push_text_in(FontFamily::Mono, "W", 0.0, 20.0, base_px, Color::BLACK);
+            let uvs = painted.instance_uv_rects();
+            assert_eq!(uvs[0], uvs[count], "默认/显式 false 语言标签应画 Mono");
+            assert_ne!(uvs[0], uvs[count + 1], "前提：两脸 UV 必须可分");
+            assert_eq!(uvs[4], uvs[count + 2], "代码正文应保持 Mono");
+        }
+
+        let (mut painted, label_px, base_px) = paint_label(Some(true));
+        assert_eq!(painted.instance_rects().len(), 5, "rust 四字形 + 代码 W");
+        let count = painted.instance_rects().len();
+        painted.push_text_in(FontFamily::Mono, "r", 0.0, 20.0, label_px, Color::BLACK);
+        painted.push_text_in(
+            FontFamily::MonoRegular,
+            "r",
+            0.0,
+            20.0,
+            label_px,
+            Color::BLACK,
+        );
+        painted.push_text_in(FontFamily::Mono, "W", 0.0, 20.0, base_px, Color::BLACK);
+        let uvs = painted.instance_uv_rects();
+        assert_eq!(uvs[0], uvs[count + 1], "语言标签应切 MonoRegular");
+        assert_ne!(uvs[0], uvs[count], "语言标签不得继续画 Mono");
+        assert_eq!(uvs[4], uvs[count + 2], "代码正文不得跟标签降档");
+    }
+
+    /// 与 `code_comment_regular` 正交：只开标签旋钮时注释仍 Mono；
+    /// 两者都开时标签与注释 Regular、普通代码 Mono。
+    #[test]
+    fn code_label_regular_and_comment_regular_are_independent() {
+        fn paint(label_regular: bool, comment_regular: bool) -> (TextBatch, u16, u16) {
+            let mut md = Markdown::new("```rust\nW // W\n```")
+                .code_label_regular(label_regular)
+                .code_comment_regular(comment_regular);
+            let mut measured = TextBatch::new();
+            let size = md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut measured);
+            let mut painted = TextBatch::new();
+            md.paint(
+                Rect::from_xywh(0.0, 0.0, size.width, size.height),
+                &mut RectBatch::new(),
+                &mut painted,
+            );
+            let label_px = md.base_px.saturating_sub(2).max(10);
+            (painted, label_px, md.base_px)
+        }
+        fn assert_uv(
+            mut painted: TextBatch,
+            label_px: u16,
+            base_px: u16,
+            label_regular: bool,
+            comment_regular: bool,
+        ) {
+            assert_eq!(painted.instance_rects().len(), 8, "rust + W // W");
+            let count = painted.instance_rects().len();
+            painted.push_text_in(FontFamily::Mono, "r", 0.0, 20.0, label_px, Color::BLACK);
+            painted.push_text_in(
+                FontFamily::MonoRegular,
+                "r",
+                0.0,
+                20.0,
+                label_px,
+                Color::BLACK,
+            );
+            painted.push_text_in(FontFamily::Mono, "W", 0.0, 20.0, base_px, Color::BLACK);
+            painted.push_text_in(
+                FontFamily::MonoRegular,
+                "W",
+                0.0,
+                20.0,
+                base_px,
+                Color::BLACK,
+            );
+            let uvs = painted.instance_uv_rects();
+            let label = if label_regular { count + 1 } else { count };
+            let mono_w = count + 2;
+            let reg_w = count + 3;
+            assert_eq!(uvs[0], uvs[label], "语言标签族与旋钮不符");
+            assert_eq!(uvs[4], uvs[mono_w], "普通代码始终 Mono");
+            if comment_regular {
+                assert_eq!(uvs[7], uvs[reg_w], "注释应切 MonoRegular");
+            } else {
+                assert_eq!(uvs[7], uvs[mono_w], "只开标签旋钮不得改注释");
+            }
+        }
+        let (p, lp, bp) = paint(true, false);
+        assert_uv(p, lp, bp, true, false);
+        let (p, lp, bp) = paint(false, true);
+        assert_uv(p, lp, bp, false, true);
+        let (p, lp, bp) = paint(true, true);
+        assert_uv(p, lp, bp, true, true);
+    }
+
+    /// 长语言标签截断与窄宽排版 A/B：只换字面，不改布局/行模型/
+    /// 代码块几何/复制文本/选区矩形。
+    #[test]
+    fn code_label_regular_preserves_truncation_and_layout() {
+        let source = "```superlonglanguagename\nlet W = \"四十二\"; // 注释\n```";
+        let constraints = Constraints::loose(Size::new(150.0, 900.0));
+        let mut default = Markdown::new(source);
+        let mut off = Markdown::new(source).code_label_regular(false);
+        let mut on = Markdown::new(source).code_label_regular(true);
+        let default_size = default.layout(constraints, &mut TextBatch::new());
+        let off_size = off.layout(constraints, &mut TextBatch::new());
+        let on_size = on.layout(constraints, &mut TextBatch::new());
+        assert_eq!(default_size, off_size);
+        assert_eq!(off_size, on_size);
+        assert_eq!(default.rows.len(), off.rows.len());
+        assert_eq!(off.rows.len(), on.rows.len());
+        assert_eq!(&default.code_blocks, &off.code_blocks);
+        assert_eq!(&off.code_blocks, &on.code_blocks);
+        let default_doc = &default.cached.as_ref().expect("default 缓存").1;
+        let off_doc = &off.cached.as_ref().expect("off 缓存").1;
+        let on_doc = &on.cached.as_ref().expect("on 缓存").1;
+        assert_eq!(default_doc, off_doc);
+        assert_eq!(off_doc, on_doc);
+        off.select_all();
+        on.select_all();
+        assert_eq!(off.selected_text(), on.selected_text());
+        let area = Rect::from_xywh(0.0, 0.0, off_size.width, off_size.height);
+        let (mut off_rects, mut on_rects) = (RectBatch::new(), RectBatch::new());
+        let (mut off_text, mut on_text) = (TextBatch::new(), TextBatch::new());
+        off.paint(area, &mut off_rects, &mut off_text);
+        on.paint(area, &mut on_rects, &mut on_text);
+        assert_eq!(off_rects.instance_rects(), on_rects.instance_rects());
+        assert_eq!(
+            off_text.instance_rects().len(),
+            on_text.instance_rects().len(),
+            "字形实例数一致；标签截断字符数不变"
         );
     }
 
