@@ -730,6 +730,91 @@ mod tests {
         assert!(p.1 - p.0 <= 7, "滚动后只画可见窗口: {p:?}");
     }
 
+    /// SPEC-block-scrollback：VirtualList 把滚轮派发给光标命中行；行消费时
+    /// 不滚外层（消息行内过程块窗口回看），行忽略时外层照旧滚动。
+    #[test]
+    fn row_consumed_wheel_is_routed_and_blocks_outer_scroll() {
+        struct WheelRows {
+            consume: Rc<RefCell<bool>>,
+            seen: Rc<RefCell<Vec<u64>>>,
+        }
+        impl VirtualRows for WheelRows {
+            fn sync_rows(&mut self, _state: &dyn Any) {}
+            fn row_count(&self) -> u64 {
+                20
+            }
+            fn estimate_row_height(&self, _row: u64, _width: f32) -> f32 {
+                20.0
+            }
+            fn measure_row(&mut self, _row: u64, _width: f32, _texts: &mut TextBatch) -> f32 {
+                20.0
+            }
+            fn paint_window(
+                &self,
+                _first: u64,
+                _last: u64,
+                _origin: Point,
+                _width: f32,
+                _rects: &mut RectBatch,
+                _texts: &mut TextBatch,
+            ) {
+            }
+            fn event_row(
+                &mut self,
+                row: u64,
+                event: &Event,
+                _area: Rect,
+                _msgs: &mut MsgQueue,
+            ) -> EventResult {
+                if matches!(event, Event::MouseWheel { .. }) {
+                    self.seen.borrow_mut().push(row);
+                    if *self.consume.borrow() {
+                        return EventResult::Consumed;
+                    }
+                }
+                EventResult::Ignored
+            }
+        }
+
+        let consume = Rc::new(RefCell::new(true));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let mut list = VirtualList::new(WheelRows {
+            consume: Rc::clone(&consume),
+            seen: Rc::clone(&seen),
+        });
+        let mut texts = TextBatch::new();
+        let area = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
+        list.sync(&());
+        list.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        let wheel = Event::MouseWheel {
+            delta: (0.0, -2.5),
+            position: Point::new(50.0, 50.0),
+            shift: false,
+            ctrl: false,
+            alt: false,
+        };
+        let result = list.event(&wheel, area, &mut Vec::new());
+        assert_eq!(result, EventResult::Consumed);
+        assert_eq!(*seen.borrow(), vec![2], "滚轮应派发给光标命中行（第 3 行）");
+        assert!(
+            list.scroll_offset_y().abs() < 0.01,
+            "行消费滚轮时外层不滚：{}",
+            list.scroll_offset_y()
+        );
+
+        // 行忽略：外层照旧滚动一屏。
+        *consume.borrow_mut() = false;
+        seen.borrow_mut().clear();
+        let result = list.event(&wheel, area, &mut Vec::new());
+        assert_eq!(result, EventResult::Consumed);
+        assert_eq!(*seen.borrow(), vec![2], "忽略态也先经过命中行");
+        assert!(
+            (list.scroll_offset_y() - 100.0).abs() < 0.01,
+            "行忽略后外层滚动：{}",
+            list.scroll_offset_y()
+        );
+    }
+
     #[test]
     fn variable_height_measured_on_visible_and_total_refined() {
         let measured = Rc::new(RefCell::new(Vec::new()));

@@ -1142,6 +1142,11 @@ impl Widget for Scrollable {
                     self.scroll_outline(area, *delta);
                     return EventResult::Consumed;
                 }
+                // 子件优先（SPEC-block-scrollback）：可滚子区（如消息行内
+                // 过程块限高窗口）消费滚轮时外层不滚；子件忽略才滚本层。
+                if self.child.event(event, child_area, msgs) == EventResult::Consumed {
+                    return EventResult::Consumed;
+                }
                 self.handle_wheel(*delta);
                 return EventResult::Consumed;
             }
@@ -1282,6 +1287,70 @@ mod tests {
         );
         assert_eq!(result, EventResult::Ignored);
         assert!(scroll.scroll_offset.y.abs() < f32::EPSILON);
+    }
+
+    /// SPEC-block-scrollback：子件消费滚轮时外层不滚（如消息行内过程块限高
+    /// 窗口的块内回看）；子件忽略才走外层滚动。
+    #[test]
+    fn child_consumed_wheel_does_not_scroll_outer() {
+        struct WheelProbe {
+            consume: Rc<RefCell<bool>>,
+            seen: Rc<RefCell<usize>>,
+        }
+        impl Widget for WheelProbe {
+            fn layout(&mut self, _c: Constraints, _t: &mut TextBatch) -> Size {
+                Size::new(100.0, 500.0)
+            }
+            fn paint(&self, _a: Rect, _r: &mut RectBatch, _t: &mut TextBatch) {}
+            fn event(&mut self, event: &Event, _a: Rect, _m: &mut MsgQueue) -> EventResult {
+                if matches!(event, Event::MouseWheel { .. }) {
+                    *self.seen.borrow_mut() += 1;
+                    if *self.consume.borrow() {
+                        return EventResult::Consumed;
+                    }
+                }
+                EventResult::Ignored
+            }
+            fn children(&self) -> &[Node] {
+                &[]
+            }
+            fn children_mut(&mut self) -> &mut [Node] {
+                &mut []
+            }
+        }
+        let mut texts = TextBatch::new();
+        let area = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
+        let consume = Rc::new(RefCell::new(true));
+        let seen = Rc::new(RefCell::new(0usize));
+        let mut scroll = Scrollable::new(WheelProbe {
+            consume: Rc::clone(&consume),
+            seen: Rc::clone(&seen),
+        });
+        scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
+        let wheel = Event::MouseWheel {
+            delta: (0.0, -5.0),
+            position: Point::new(50.0, 50.0),
+            shift: false,
+            ctrl: false,
+            alt: false,
+        };
+        let result = scroll.event(&wheel, area, &mut Vec::new());
+        assert_eq!(result, EventResult::Consumed);
+        assert_eq!(*seen.borrow(), 1, "滚轮应先派发子件");
+        assert!(
+            scroll.scroll_offset.y.abs() < f32::EPSILON,
+            "子件消费时外层不滚"
+        );
+
+        // 子件忽略：外层照旧滚动。
+        *consume.borrow_mut() = false;
+        let result = scroll.event(&wheel, area, &mut Vec::new());
+        assert_eq!(result, EventResult::Consumed);
+        assert!(
+            scroll.scroll_offset.y > 0.0,
+            "子件忽略时外层滚动：{}",
+            scroll.scroll_offset.y
+        );
     }
 
     /// 交互反馈硬规则（2026-12-07）：滚动条 hover 必须有可见反馈——滑块加深 + 轨道加宽。
