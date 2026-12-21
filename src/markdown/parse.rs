@@ -272,10 +272,14 @@ fn parse_blocks(lines: &[&str], depth: usize) -> Vec<Block> {
             i = parse_list(lines, i, &marker, depth, &mut blocks);
             continue;
         }
-        // 段落：收集到空行或块起点
+        // 段落：收集到空行或块起点（表格表头行亦可打断段落，导语紧贴表格）
         let start = i;
         i += 1;
-        while i < lines.len() && !lines[i].trim().is_empty() && !is_block_interrupt(lines[i]) {
+        while i < lines.len()
+            && !lines[i].trim().is_empty()
+            && !is_block_interrupt(lines[i])
+            && table_start(lines, i).is_none()
+        {
             i += 1;
         }
         blocks.push(paragraph_from(&lines[start..i]));
@@ -597,7 +601,8 @@ pub(super) fn has_unescaped_pipe(line: &str) -> bool {
         .any(|(i, b)| *b == b'|' && (i == 0 || bytes[i - 1] != b'\\'))
 }
 
-/// 段落会被哪些行打断（标题/围栏/分割线/引用/列表；表格不打断段落）。
+/// 段落会被哪些行打断（标题/围栏/分割线/引用/列表；表格需看下一行分隔行，
+/// 在段落收集处用 `table_start` 另判）。
 pub(super) fn is_block_interrupt(line: &str) -> bool {
     atx_heading(line).is_some()
         || Fence::open(line).is_some()
@@ -1068,6 +1073,30 @@ mod tests {
         );
         // 游离分隔行 → 段落。
         assert_eq!(parse_markdown("| --- |").blocks, vec![para("| --- |")]);
+    }
+
+    #[test]
+    fn table_interrupts_paragraph_without_blank_line() {
+        // 模型常把表格紧接在导语行后（无空行，流式输出亦如此）：表头行须
+        // 打断段落独立成表，不得被段落收集吞成原文。
+        let doc = parse_markdown(
+            "未来三天（中央气象台）：\n| 日期 | 天气 | 气温 |\n|---|---|---|\n| 12/22 周二 | 晴转多云 | 3 / -6℃ |",
+        );
+        assert_eq!(
+            doc.blocks,
+            vec![
+                para("未来三天（中央气象台）："),
+                Block::Table {
+                    header: vec!["日期".into(), "天气".into(), "气温".into()],
+                    aligns: vec![Align::None, Align::None, Align::None],
+                    rows: vec![vec![
+                        "12/22 周二".into(),
+                        "晴转多云".into(),
+                        "3 / -6℃".into(),
+                    ]],
+                },
+            ]
+        );
     }
 
     #[test]

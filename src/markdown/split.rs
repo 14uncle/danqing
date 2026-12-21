@@ -309,7 +309,11 @@ fn scan_units(lines: &Lines<'_>) -> Vec<Unit> {
             kind = UnitKind::List { item_lines };
         } else {
             i += 1;
-            while i < n && !texts[i].trim().is_empty() && !is_block_interrupt(texts[i]) {
+            while i < n
+                && !texts[i].trim().is_empty()
+                && !is_block_interrupt(texts[i])
+                && table_start(texts, i).is_none()
+            {
                 i += 1;
             }
             kind = UnitKind::Raw;
@@ -680,7 +684,7 @@ fn split_by_chars(s: &str, budget: usize) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::markdown::{Block, parse_markdown};
+    use crate::markdown::{Block, Inline, parse_markdown};
 
     #[test]
     fn short_source_and_zero_budget_return_single_chunk_unchanged() {
@@ -775,6 +779,44 @@ mod tests {
             }
         }
         assert_eq!(parts.join("\n"), code, "各段代码拼回应等于原代码");
+    }
+
+    /// 导语行紧贴表格（无空行）：顶层单元切分须在表头行前断开，表被拆行时
+    /// 每段仍补表头，不得把数据行切成无表头的原文段落。
+    #[test]
+    fn paragraph_then_table_splits_keep_table_header() {
+        let source =
+            "导语\n| 名称 | 数值 |\n|---|---|\n| 行0 | 值0 |\n| 行1 | 值1 |\n| 行2 | 值2 |";
+        let chunks = split_markdown_chunks(source, 45);
+        assert!(chunks.len() > 1, "应切成多块: {}", chunks.len());
+        assert!(
+            matches!(
+                parse_markdown(&chunks[0].text).blocks.as_slice(),
+                [Block::Paragraph(inlines)]
+                    if matches!(inlines.as_slice(), [Inline::Text(t)] if t == "导语")
+            ),
+            "首块应只是导语段落: {:?}",
+            parse_markdown(&chunks[0].text).blocks
+        );
+        let mut all_rows = Vec::new();
+        for c in &chunks[1..] {
+            match parse_markdown(&c.text).blocks.as_slice() {
+                [Block::Table { header, rows, .. }] => {
+                    assert_eq!(
+                        header,
+                        &vec!["名称".to_string(), "数值".to_string()],
+                        "拆段每块都应重复表头: {:?}",
+                        c.text
+                    );
+                    all_rows.extend(rows.clone());
+                }
+                other => panic!("导语后的表格拆段应为完整表格: {other:?} / {:?}", c.text),
+            }
+        }
+        let expected: Vec<Vec<String>> = (0..3)
+            .map(|i| vec![format!("行{i}"), format!("值{i}")])
+            .collect();
+        assert_eq!(all_rows, expected, "表格数据行不丢");
     }
 
     #[test]
