@@ -986,7 +986,11 @@ impl Widget for Scrollable {
     }
 
     fn layout(&mut self, constraints: Constraints, texts: &mut TextBatch) -> Size {
-        self.viewport_size = constraints.max();
+        let viewport = constraints.max();
+        // 视口尺寸变化（最大化/还原、拖拽改宽、DPI 切换、隐藏页切回）与内容
+        // 自身变矮须分开处理：前者必须重新限幅，后者走暂态越界锚定（见下方）。
+        let viewport_changed = viewport != self.viewport_size;
+        self.viewport_size = viewport;
         // 2026-12-09 走查 2：大纲导轨**占宽**——开启大纲时正文宽度让出右缘
         // 导轨槽（导轨不再浮在正文上）。其余页/无大纲容器不受影响。
         self.child_size = self.child.layout(
@@ -1035,10 +1039,13 @@ impl Widget for Scrollable {
             self.scroll_offset.y = (*y).clamp(0.0, max.y);
             self.follow_pinned = false;
         }
-        // 滚动限幅：钉底用户照常贴底（跟随语义，条 16）；非钉底不强钳上界
-        // ——暂态越界锚定（SPEC-block-polish T3）：内容变矮/视口变化致偏移
-        // 越界时保持原位（点击目标不动），用户下次滚动或内容增长自然回合法区。
-        if self.follow_pinned {
+        // 滚动限幅：钉底用户照常贴底（跟随语义，条 16）；非钉底且视口未变时
+        // 不强钳上界——暂态越界锚定（SPEC-block-polish T3）：内容自身变矮
+        // （折叠过程块等）时保持原位（点击目标不动），用户下次滚动或内容增长
+        // 自然回合法区。**视口变化例外**：最大化/改宽让内容随宽度回流骤矮，
+        // 旧偏移可能越过整个内容底 → 视口整页空白（2026-12-22 台账最大化
+        // 报修）；视口尺寸一变即钳回合法区。
+        if self.follow_pinned || viewport_changed {
             self.clamp_offset();
         } else {
             let max = self.max_offset();
@@ -1595,6 +1602,34 @@ mod tests {
         scroll.sync(&1u64);
         scroll.layout(Constraints::tight(Size::new(100.0, 100.0)), &mut texts);
         assert_eq!(scroll.scroll_offset.y, 850.0, "越界态 rev 不吸底");
+    }
+
+    /// 2026-12-22 报修（台账最大化后空白）：非钉底偏移不得跨视口尺寸变化沿用——
+    /// 窗高不变、仅宽度拉宽（最大化）时内容随宽度回流变矮，旧偏移越过整份内容底，
+    /// 视口整页空白。视口变化必须重新钳回合法区；同一视口内内容自身变矮仍走
+    /// 暂态越界锚定（SPEC-block-polish T3 不回归）。
+    #[test]
+    fn viewport_resize_clamps_offset_after_reflow_shrink() {
+        let h = Rc::new(RefCell::new(3000.0f32));
+        let mut texts = TextBatch::new();
+        let mut scroll = Scrollable::new(ShrinkProbe { h: Rc::clone(&h) }).scroll_speed(1.0);
+        // 窄窗：内容 3000，视口 960x800；滚到 2100（非钉底，max 2200）。
+        scroll.layout(Constraints::tight(Size::new(960.0, 800.0)), &mut texts);
+        scroll.handle_wheel((0.0, -2100.0));
+        assert_eq!(scroll.scroll_offset.y, 2100.0);
+        assert!(!scroll.follow_pinned);
+        // 最大化（窗高不变、只有宽度变化）：内容回流缩到 1400（max 600）。
+        // 旧偏移 2100 > 内容高 1400 → 不钳回即整页空白。
+        *h.borrow_mut() = 1400.0;
+        scroll.layout(Constraints::tight(Size::new(1920.0, 800.0)), &mut texts);
+        assert_eq!(
+            scroll.scroll_offset.y, 600.0,
+            "视口尺寸变化后必须钳回合法区（否则整页空白）"
+        );
+        // 视口未变、内容再变矮（等价折叠）：保持原位，不拽走点击目标。
+        *h.borrow_mut() = 800.0;
+        scroll.layout(Constraints::tight(Size::new(1920.0, 800.0)), &mut texts);
+        assert_eq!(scroll.scroll_offset.y, 600.0, "同一视口内变矮仍暂态锚定");
     }
 
     /// 2026-12-16 报修（切会话空白，主题切换后复现）：换文档重置绑定在
