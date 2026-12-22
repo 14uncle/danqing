@@ -823,7 +823,8 @@ impl Widget for Markdown {
                 // 行基线取**文档字族**的 half-leading（行盒高 = metrics.line_height
                 // 同源取自本族）——同段混排内联码共享基线; Mono 文档退化为旧 ascent。
                 let ascent = texts.ascent_in(self.font_family, f32::from(line_px));
-                // 表格行高大于字高：文字纵向居中（元宝表格的呼吸感）。
+                // 表格行盒=metrics 行高（1.0×）+ 上下行内边距；行盒内文字居中
+                // （单行表与旧 1.75× 行盒基线代数恒等，见 SPEC-table-col-token-floor）。
                 let baseline = if block.kind == BlockKind::Table {
                     ty + (block.line_height - f32::from(line_px)) * 0.5 + ascent
                 } else {

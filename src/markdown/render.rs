@@ -8,7 +8,7 @@
 
 use crate::markdown::highlight::{TokenClass, highlight};
 use crate::markdown::parse::{Block, Document, Inline};
-use crate::text::line_layout::break_runs_words;
+use crate::text::line_layout::{break_runs_words, is_word_char};
 use crate::text::{RunLine, break_runs};
 
 /// 文本样式槽位：语义描述（字号倍率/粗斜/等宽/链接/代码 token 类），
@@ -725,24 +725,30 @@ fn render_table(
     }
     let header_w: Vec<f32> = cells[0].iter().map(|runs| runs_width(runs, ctx)).collect();
     let mut natural = vec![0.0f32; cols];
-    let mut token_w = vec![0.0f32; cols];
     for row in &cells {
         for (ci, runs) in row.iter().enumerate().take(cols) {
             natural[ci] = natural[ci].max(runs_width(runs, ctx));
-            token_w[ci] = token_w[ci].max(longest_token_width(runs, ctx));
         }
     }
     let budget = (max_width - indent).max(0.0);
     let sum: f32 = natural.iter().sum();
-    // 内边距随可用宽自适应收窄：紧预算（需要压缩）先收到 6px 把宽度让给内容；
-    // 极窄窗口再按 budget/(cols×4) 继续收窄，不把行宽撑破预算。
-    let base_pad = if max_width.is_finite() && sum + TABLE_PAD_X * 2.0 * cols as f32 > budget {
-        TABLE_PAD_MIN_X
+    // 紧预算（需要压缩）时：水平内边距先降到 6px 把宽度让给内容，并统计列内最长
+    // 词块宽供列宽保底；宽裕 / ∞ 宽 / 极窄收窄由 `budget/(cols×4)` 继续兜底。
+    let tight = max_width.is_finite() && sum + TABLE_PAD_X * 2.0 * cols as f32 > budget;
+    let token_w = if tight && sum > 0.0 {
+        let mut tokens = vec![0.0f32; cols];
+        for row in &cells {
+            for (ci, runs) in row.iter().enumerate().take(cols) {
+                tokens[ci] = tokens[ci].max(longest_token_width(runs, ctx));
+            }
+        }
+        tokens
     } else {
-        TABLE_PAD_X
+        vec![0.0f32; cols]
     };
     let pad = if max_width.is_finite() {
-        base_pad.min((budget / (cols as f32 * 4.0)).max(0.0))
+        let base = if tight { TABLE_PAD_MIN_X } else { TABLE_PAD_X };
+        base.min((budget / (cols as f32 * 4.0)).max(0.0))
     } else {
         TABLE_PAD_X
     };
@@ -974,19 +980,20 @@ fn cell_runs(cell: &str, base: TextStyle, base_idx: usize, ctx: &mut Ctx) -> Vec
     runs
 }
 
-/// 列内最长无空白词块宽（空格分隔；混合样式按各字符样式宽累加）。
+/// 列内最长词块宽（与 [`break_runs_words`] 同一词块口径：`is_word_char` 连续
+/// 成块、跨样式按各字符样式宽累加；CJK/空白/标点逐字可断不累计）。
+/// 无词块（纯中文/空）返回 0。
 fn longest_token_width(runs: &[(usize, String)], ctx: &mut Ctx) -> f32 {
     let mut best = 0.0f32;
     let mut cur = 0.0f32;
     for (s, text) in runs {
         let style = ctx.styles[*s];
         for ch in text.chars() {
-            let w = (ctx.measure)(ch, style);
-            if ch.is_whitespace() {
+            if is_word_char(ch) {
+                cur += (ctx.measure)(ch, style);
+            } else {
                 best = best.max(cur);
                 cur = 0.0;
-            } else {
-                cur += w;
             }
         }
     }
@@ -1258,7 +1265,7 @@ mod tests {
 
     #[test]
     fn table_single_line_rows_keep_pitch_and_height() {
-        // SPEC-table-wrap-spacing：单行行高 = 1.3 + 0.225×2 = 1.75（与旧 1.75× 精确一致）。
+        // SPEC-table-wrap-spacing + W50：单行行高 = 1.0 + 0.375×2 = 1.75（与旧 1.75× 精确一致）。
         let doc = parse_markdown("| 甲 | 乙 |\n| --- | --- |\n| 1 | 2 |");
         let out = render_markdown(&doc, metrics(), 400.0, &mut fixed);
         let table = out
@@ -1277,7 +1284,7 @@ mod tests {
 
     #[test]
     fn table_wrapped_lines_tighten_inside_rows() {
-        // 行内折行 = 1.3×行高；行间（含行上下内边距）= 1.75×行高。
+        // 行内折行 = 1.0×行高（同正文）；行间（含行上下内边距）= 1.75×行高。
         let doc = parse_markdown("| 头 | 头 |\n| --- | --- |\n| 甲甲甲甲甲甲甲甲 | 乙 |");
         let out = render_markdown(&doc, metrics(), 104.0, &mut fixed);
         let table = out
@@ -1369,19 +1376,111 @@ mod tests {
     #[test]
     fn allocate_table_cols_token_floor_widens_date_column() {
         // 贴近截图实测（text_size 16 → T=80、token_cap=96）：
-        // 日期词块 90px > T，列下限抬到 90；短列仍保自然宽。
+        // 日期词块 90px > T，列下限抬到 90；短列仍保自然宽；CJK 列 token 16 不抬底。
         let natural = [139.0, 160.0, 380.0, 32.0, 60.0, 64.0, 314.0];
         let header = [32.0; 7];
-        let tokens = [90.0, 160.0, 176.0, 32.0, 60.0, 64.0, 198.0];
+        let tokens = [90.0, 16.0, 16.0, 16.0, 60.0, 16.0, 198.0];
         let w = allocate_table_cols(&natural, &header, &tokens, 563.0, 16.0);
         let total: f32 = w.iter().sum();
         assert!((total - 563.0).abs() < 0.01, "Σ列宽 = avail：{w:?}");
         assert!(w[0] >= 90.0 - 0.01, "日期列拿到词块宽 ≥90：{w:?}");
+        assert!(w[1] >= 80.0 - 0.01, "CJK 店铺列保 T=80 不高抬：{w:?}");
         assert!((w[3] - 32.0).abs() < 0.01, "数量保自然宽：{w:?}");
         assert!((w[4] - 60.0).abs() < 0.01, "实付保自然宽：{w:?}");
         assert!((w[5] - 64.0).abs() < 0.01, "状态保自然宽：{w:?}");
         // token 封顶 96：来源 token 198 只抬到 96 左右，不吞掉整张表。
-        assert!(w[6] < 120.0, "长 token 封顶后来源列不致失控：{w:?}");
+        assert!(w[6] >= 96.0 - 0.01 && w[6] < 120.0, "长 token 封顶：{w:?}");
+    }
+
+    /// `longest_token_width` 与 `break_runs_words` 同一词块口径：ASCII 可见
+    /// 字符（含 ¥/×，开括号除外）连续成块且跨样式不重置；CJK/空白/换行不累计。
+    #[test]
+    fn longest_token_width_uses_word_units() {
+        let mut measure = |_ch: char, _style: TextStyle| 10.0f32;
+        let mut ctx = Ctx {
+            styles: vec![
+                TextStyle::BODY,
+                TextStyle {
+                    bold: true,
+                    ..TextStyle::BODY
+                },
+            ],
+            link_urls: Vec::new(),
+            measure: &mut measure,
+        };
+        let runs = vec![
+            (1usize, "2026".to_string()),
+            (0usize, "-12-19 订单".to_string()),
+        ];
+        assert!(
+            (longest_token_width(&runs, &mut ctx) - 100.0).abs() < 0.01,
+            "跨样式 ASCII 词块不重置"
+        );
+        let runs = vec![(0usize, "2026-12-19\t8:23\nx".to_string())];
+        assert!(
+            (longest_token_width(&runs, &mut ctx) - 100.0).abs() < 0.01,
+            "空白/换行重置词块"
+        );
+        let runs = vec![(0usize, "甲乙丙（丁戊） ¥401.35".to_string())];
+        assert!(
+            (longest_token_width(&runs, &mut ctx) - 70.0).abs() < 0.01,
+            "CJK 逐字可断，只认 ¥401.35 词块"
+        );
+        assert_eq!(longest_token_width(&[], &mut ctx), 0.0);
+        let runs = vec![(0usize, "   ".to_string())];
+        assert_eq!(longest_token_width(&runs, &mut ctx), 0.0);
+    }
+
+    /// 端到端接线：两个长列都有缺口时，`render_table → longest_token_width →
+    /// allocate_table_cols` 的词块保底必须改变最终列宽（token_w 置零则首列 79.1）。
+    #[test]
+    fn table_token_floor_wiring_changes_column_width() {
+        let long_cjk = "甲".repeat(30);
+        let src = format!("| 日期 | 长 |\n| --- | --- |\n| 订 2026-12-19 08:23 | {long_cjk} |");
+        let doc = parse_markdown(&src);
+        // fixed 10px/字符，text_size 10 → T=50、token_cap=60；max_width 174：
+        // tight → pad 6、avail 150；soft=[60,50]，缺口 [120,250] → 首列 72.97（槽 84.97）。
+        let out = render_markdown(&doc, metrics(), 174.0, &mut fixed);
+        let table = out
+            .blocks
+            .iter()
+            .find(|b| b.kind == BlockKind::Table)
+            .unwrap();
+        let slot0 = table.table_cols[0];
+        assert!(
+            (slot0 - 84.97).abs() < 0.1,
+            "词块保底应让首列槽宽 ≈84.97（无 token_w 为 79.1）：{slot0}"
+        );
+    }
+
+    /// 紧预算判定边界：`sum + 20×cols == budget` 仍用宽裕 pad 10；越界 1px 降 6。
+    #[test]
+    fn table_padding_shrinks_only_when_compression_needed() {
+        let src = "| 甲 | 乙 |\n| --- | --- |\n| 甲甲甲甲甲 | 乙乙乙乙乙 |";
+        let doc = parse_markdown(src);
+        // natural=[50,50]、sum=100、20×cols=40 → 边界 budget=140。
+        let exact = render_markdown(&doc, metrics(), 140.0, &mut fixed);
+        let t_exact = exact
+            .blocks
+            .iter()
+            .find(|b| b.kind == BlockKind::Table)
+            .unwrap();
+        assert!(
+            (t_exact.table_cols[0] - 70.0).abs() < 0.01,
+            "等值边界应保持 pad 10（槽 70）：{}",
+            t_exact.table_cols[0]
+        );
+        let tight = render_markdown(&doc, metrics(), 139.0, &mut fixed);
+        let t_tight = tight
+            .blocks
+            .iter()
+            .find(|b| b.kind == BlockKind::Table)
+            .unwrap();
+        assert!(
+            (t_tight.table_cols[0] - 69.5).abs() < 0.01,
+            "紧 1px 应降 pad 6（槽 69.5）：{}",
+            t_tight.table_cols[0]
+        );
     }
 
     #[test]

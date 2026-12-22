@@ -255,7 +255,7 @@ struct RunPiece {
 /// 词块内字符（[`break_runs_words`]）：ASCII 可见字符与常见货币/乘号连续成块——
 /// 日期 `2026-12-19`、时间 `08:23`、金额 `¥401.35`、数字串 `10ml×10` 不被腰斩。
 /// 开括号 `( [ {` 不并块：单独成单位，交禁则追出，避免 `iPhone(` 收行。
-fn is_word_char(ch: char) -> bool {
+pub(crate) fn is_word_char(ch: char) -> bool {
     (ch.is_ascii_graphic() && !matches!(ch, '(' | '[' | '{')) || matches!(ch, '¥' | '￥' | '×')
 }
 
