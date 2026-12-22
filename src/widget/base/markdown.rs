@@ -1416,8 +1416,8 @@ mod tests {
         assert_eq!(rects.len(), 1, "表头下线 1（横向分隔线, 不画列线）");
     }
 
-    /// SPEC-table-wrap-spacing：单元格折行行内收紧（1.3×行高）、行间留白
-    /// （1.75×行高）；折行第二行仍可命中（命中与行模型同源）。
+    /// SPEC-table-wrap-spacing + W50：单元格折行行距与正文一致（1.0×行高）、
+    /// 行间留白（1.75×行高）；折行第二行仍可命中（命中与行模型同源）。
     #[test]
     fn table_wrapped_cell_lines_tighten_and_stay_hittable() {
         let mut md = Markdown::new("| 头 | 头 |\n| --- | --- |\n| 甲甲甲甲甲甲甲甲 | 乙 |");
@@ -1433,10 +1433,10 @@ mod tests {
             "表头到正文行距应 = 1.75×lh，实得 {inter}"
         );
         assert!(
-            (intra - lh * 1.3).abs() < 0.01,
-            "单元格折行行距应 = 1.3×lh，实得 {intra}"
+            (intra - lh * 1.0).abs() < 0.01,
+            "单元格折行行距应 = 1.0×lh（同正文行距），实得 {intra}"
         );
-        assert!((md.rows[1].height - lh * 1.3).abs() < 0.01);
+        assert!((md.rows[1].height - lh * 1.0).abs() < 0.01);
         let area = Rect::from_xywh(0.0, 0.0, size.width, size.height);
         let row = &md.rows[2];
         let pos = Point::new(row.x0 + row.starts[0] + 1.0, row.top + row.height * 0.5);
@@ -1491,8 +1491,8 @@ mod tests {
         );
     }
 
-    /// SPEC-table-wrap-spacing：绘制纵向走位同样随行几何（不是顺序累加
-    /// 行盒高）；首行表头/正文折行/下一行三段的字形 y 间距符合 1.3×/1.75×。
+    /// SPEC-table-wrap-spacing + W50：绘制纵向走位同样随行几何（不是顺序累加
+    /// 行盒高）；首行表头/正文折行/下一行三段的字形 y 间距符合 1.0×/1.75×。
     #[test]
     fn table_wrapped_cells_paint_rows_follow_line_geometry() {
         let mut md =
@@ -1514,8 +1514,8 @@ mod tests {
         let intra = ys[2] - ys[1];
         let inter = ys[3] - ys[2];
         assert!(
-            (intra - lh * 1.3).abs() < 1.0,
-            "行内折行绘制间距应 ≈1.3×lh，实得 {intra}"
+            (intra - lh * 1.0).abs() < 1.0,
+            "行内折行绘制间距应 ≈1.0×lh（同正文行距），实得 {intra}"
         );
         assert!(
             (inter - lh * 1.75).abs() < 1.0,
@@ -1541,8 +1541,8 @@ mod tests {
         assert!((grid_ys[0] - (table_y + table.row_top(1))).abs() < 0.01);
         assert!((grid_ys[1] - (table_y + table.row_top(2))).abs() < 0.01);
         assert!(
-            (table.row_top(2) - lh * 4.8).abs() < 0.01,
-            "折行行 + 下一行之后的行顶应 = 4.8×lh，实得 {}",
+            (table.row_top(2) - lh * 4.5).abs() < 0.01,
+            "折行行 + 下一行之后的行顶应 = 4.5×lh，实得 {}",
             table.row_top(2)
         );
     }
@@ -1567,7 +1567,7 @@ mod tests {
         let mut sel: Vec<Rect> = rects
             .instance_rects()
             .into_iter()
-            .filter(|r| (r.size.height - lh * 1.3).abs() < 0.01)
+            .filter(|r| (r.size.height - lh * 1.0).abs() < 0.01)
             .collect();
         sel.sort_by(|a, b| a.origin.y.total_cmp(&b.origin.y));
         assert_eq!(sel.len(), md.rows.len(), "每行一条选区底色");
@@ -1585,12 +1585,12 @@ mod tests {
                 rect.size.height
             );
         }
-        // 行内折行座位连续；行间留白 = 上下内边距合计 0.45×lh。
+        // 行内折行座位连续；行间留白 = 上下内边距合计 0.75×lh。
         assert!((md.rows[2].top - (md.rows[1].top + md.rows[1].height)).abs() < 0.01);
         let gap = md.rows[3].top - (md.rows[2].top + md.rows[2].height);
         assert!(
-            (gap - lh * 0.45).abs() < 0.01,
-            "行间留白应 = 0.45×lh，实得 {gap}"
+            (gap - lh * 0.75).abs() < 0.01,
+            "行间留白应 = 0.75×lh，实得 {gap}"
         );
     }
 
@@ -1602,18 +1602,18 @@ mod tests {
         let mut texts = TextBatch::new();
         let size = md.layout(Constraints::loose(Size::new(140.0, 900.0)), &mut texts);
         let lh = texts.line_height_in(md.font_family, f32::from(md.base_px));
-        // 表块：gap 0.5lh + 行区 4.8lh；尾段：gap 0.5lh + 1 行 lh。
-        let expect_tail_top = (0.5 + 4.8 + 0.5) * lh;
+        // 表块：gap 0.5lh + 行区 4.5lh；尾段：gap 0.5lh + 1 行 lh。
+        let expect_tail_top = (0.5 + 4.5 + 0.5) * lh;
         let tail = md.rows.last().expect("尾段行");
         assert_eq!(tail.text, "尾段");
         assert!(
             (tail.top - expect_tail_top).abs() < 0.01,
-            "尾段顶应 = 5.8×lh，实得 {}",
+            "尾段顶应 = 5.5×lh，实得 {}",
             tail.top
         );
         assert!(
             (size.height - (expect_tail_top + lh)).abs() < 0.01,
-            "总高应 = 6.8×lh，实得 {}",
+            "总高应 = 6.5×lh，实得 {}",
             size.height
         );
     }
