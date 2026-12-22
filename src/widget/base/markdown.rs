@@ -484,19 +484,21 @@ impl Markdown {
             self.divider_color.b,
             self.divider_color.a * 0.55,
         );
-        let lh = block.line_height;
         let table_w = block.lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
-        for (ri, &start) in block.table_rows.iter().enumerate() {
-            if ri == 0 {
-                continue; // 表格顶缘不画线。
-            }
+        for ri in 1..block.table_rows.len() {
             let (color, thick) = if ri == 1 {
                 (self.divider_color, 1.5) // 表头下线。
             } else {
                 (light, 1.0)
             };
+            // 行分隔线随行几何走（行盒顶 = 上一行下内边距之后）。
             rects.push_rect(
-                Rect::from_xywh(x0, y + start as f32 * lh, table_w, thick),
+                Rect::from_xywh(
+                    x0,
+                    y + block.extra_before + block.row_top(ri),
+                    table_w,
+                    thick,
+                ),
                 color,
                 0.0,
             );
@@ -602,7 +604,7 @@ fn block_tops(rendered: &RenderDoc) -> Vec<f32> {
         y += if block.lines.is_empty() {
             block.line_height * 0.5
         } else {
-            block.lines.len() as f32 * block.line_height
+            block.lines_height()
         };
         y += block.extra_after;
     }
@@ -618,9 +620,7 @@ fn code_geometry(rendered: &RenderDoc, width: f32) -> Vec<(Rect, String)> {
         .zip(block_tops(rendered))
         .filter(|(block, _)| block.kind == BlockKind::Code)
         .map(|(block, top)| {
-            let h = block.extra_before
-                + block.lines.len() as f32 * block.line_height
-                + block.extra_after;
+            let h = block.extra_before + block.lines_height() + block.extra_after;
             (
                 Rect::from_xywh(block.indent, top, (width - block.indent).max(0.0), h),
                 // 未折行原文（copy 取真码，不取折行拼接）。
@@ -750,9 +750,7 @@ impl Widget for Markdown {
             if in_code {
                 // 代码块容器：标题栏 + 上下内边距 + 圆角（2026-12-08 条 5，
                 // 元宝同款「标题栏 + 语言标签 + 右上复制」）。
-                let h = block.extra_before
-                    + block.lines.len() as f32 * block.line_height
-                    + block.extra_after;
+                let h = block.extra_before + block.lines_height() + block.extra_after;
                 rects.push_rect(
                     Rect::from_xywh(x0, block_y, (text_area_w - block.indent).max(0.0), h),
                     self.code_bg,
@@ -794,8 +792,9 @@ impl Widget for Markdown {
             // 代码行文字右移 CODE_TEXT_PAD_X（背景块左侧呼吸；右侧由
             // 换行预算同收给出）；首行额外下移到标题栏之下。
             let text_x0 = x0 + if in_code { CODE_TEXT_PAD_X } else { 0.0 };
-            let mut ty = block_y + block.extra_before;
-            for line in &block.lines {
+            let lines_y0 = block_y + block.extra_before;
+            for (li, line) in block.lines.iter().enumerate() {
+                let ty = lines_y0 + block.line_top(li);
                 // 选区底色（Theme selection）：x 直接取行模型的逐字符位置
                 //（命中/绘制同一份几何，混排不再错位，条 8）。
                 if let Some(sel) = sel
@@ -870,7 +869,6 @@ impl Widget for Markdown {
                     }
                     x += span.width;
                 }
-                ty += block.line_height;
                 row_i += 1;
             }
         }
@@ -1094,7 +1092,7 @@ fn build_rows(
             } else {
                 0.0
             };
-        for line in &block.lines {
+        for (li, line) in block.lines.iter().enumerate() {
             let mut text = String::new();
             let mut starts = Vec::new();
             let mut widths = Vec::new();
@@ -1128,7 +1126,7 @@ fn build_rows(
                 x += span.width;
             }
             rows.push(Row {
-                top: y,
+                top: y + block.line_top(li),
                 height: block.line_height,
                 x0,
                 text,
@@ -1136,8 +1134,8 @@ fn build_rows(
                 widths,
             });
             links.push(row_links);
-            y += block.line_height;
         }
+        y += block.lines_height();
         y += block.extra_after;
     }
     (rows, links)
@@ -1172,7 +1170,7 @@ fn total_height(doc: &RenderDoc) -> f32 {
                 + if last.lines.is_empty() {
                     last.line_height * 0.5
                 } else {
-                    last.lines.len() as f32 * last.line_height
+                    last.lines_height()
                 }
                 + last.extra_after
         }
@@ -1416,6 +1414,208 @@ mod tests {
             &mut texts,
         );
         assert_eq!(rects.len(), 1, "表头下线 1（横向分隔线, 不画列线）");
+    }
+
+    /// SPEC-table-wrap-spacing：单元格折行行内收紧（1.3×行高）、行间留白
+    /// （1.75×行高）；折行第二行仍可命中（命中与行模型同源）。
+    #[test]
+    fn table_wrapped_cell_lines_tighten_and_stay_hittable() {
+        let mut md = Markdown::new("| 头 | 头 |\n| --- | --- |\n| 甲甲甲甲甲甲甲甲 | 乙 |");
+        let mut texts = TextBatch::new();
+        let size = md.layout(Constraints::loose(Size::new(140.0, 900.0)), &mut texts);
+        let lh = texts.line_height_in(md.font_family, f32::from(md.base_px));
+        let texts_dbg: Vec<String> = md.rows.iter().map(|r| r.text.clone()).collect();
+        assert_eq!(md.rows.len(), 3, "表头一行 + 正文折两行：{texts_dbg:?}");
+        let inter = md.rows[1].top - md.rows[0].top;
+        let intra = md.rows[2].top - md.rows[1].top;
+        assert!(
+            (inter - lh * 1.75).abs() < 0.01,
+            "表头到正文行距应 = 1.75×lh，实得 {inter}"
+        );
+        assert!(
+            (intra - lh * 1.3).abs() < 0.01,
+            "单元格折行行距应 = 1.3×lh，实得 {intra}"
+        );
+        assert!((md.rows[1].height - lh * 1.3).abs() < 0.01);
+        let area = Rect::from_xywh(0.0, 0.0, size.width, size.height);
+        let row = &md.rows[2];
+        let pos = Point::new(row.x0 + row.starts[0] + 1.0, row.top + row.height * 0.5);
+        assert_eq!(
+            md.hit_test(area, pos).map(|(r, _)| r),
+            Some(2),
+            "折行第二行可命中"
+        );
+    }
+
+    /// SPEC-table-wrap-spacing：单行表格行距保持 1.75×lh（零回归），
+    /// 表头下线落在正文行顶（随行几何，不再用 start×新行盒高）。
+    #[test]
+    fn table_single_line_pitch_and_header_rule_unchanged() {
+        let mut md = Markdown::new("| 甲 | 乙 |\n| --- | --- |\n| 1 | 2 |");
+        let mut texts = TextBatch::new();
+        let size = md.layout(Constraints::loose(Size::new(400.0, 900.0)), &mut texts);
+        let lh = texts.line_height_in(md.font_family, f32::from(md.base_px));
+        assert_eq!(md.rows.len(), 2);
+        assert!(
+            ((md.rows[1].top - md.rows[0].top) - lh * 1.75).abs() < 0.01,
+            "单行表行距应保持 1.75×lh"
+        );
+        let (_, rendered) = md.cached.as_ref().expect("应已排版");
+        let (idx, table) = rendered
+            .blocks
+            .iter()
+            .enumerate()
+            .find(|(_, b)| b.kind == BlockKind::Table)
+            .expect("应有表格");
+        let table_y = block_tops(rendered)[idx];
+        let mut rects = RectBatch::new();
+        md.paint(
+            Rect::from_xywh(0.0, 0.0, size.width, size.height),
+            &mut rects,
+            &mut texts,
+        );
+        let grid = rects
+            .instance_rects()
+            .into_iter()
+            .find(|r| r.size.height <= 1.5)
+            .expect("表头下线");
+        let expect_y = table_y + table.row_top(1);
+        assert!(
+            (expect_y - (table_y + lh * 1.75)).abs() < 0.01,
+            "单行表正文行顶应 = 1.75×lh"
+        );
+        assert!(
+            (grid.origin.y - expect_y).abs() < 0.01,
+            "表头下线 y 应随行几何 {expect_y}，实得 {}",
+            grid.origin.y
+        );
+    }
+
+    /// SPEC-table-wrap-spacing：绘制纵向走位同样随行几何（不是顺序累加
+    /// 行盒高）；首行表头/正文折行/下一行三段的字形 y 间距符合 1.3×/1.75×。
+    #[test]
+    fn table_wrapped_cells_paint_rows_follow_line_geometry() {
+        let mut md =
+            Markdown::new("| 头 | 头 |\n| --- | --- |\n| 甲甲甲甲甲甲甲甲 | 乙 |\n| 丙 | 丁 |");
+        let mut texts = TextBatch::new();
+        let size = md.layout(Constraints::loose(Size::new(140.0, 900.0)), &mut texts);
+        let lh = texts.line_height_in(md.font_family, f32::from(md.base_px));
+        assert_eq!(md.rows.len(), 4, "表头 1 + 正文折 2 + 下一行 1");
+        let mut rects = RectBatch::new();
+        md.paint(
+            Rect::from_xywh(0.0, 0.0, size.width, size.height),
+            &mut rects,
+            &mut texts,
+        );
+        let mut ys: Vec<f32> = texts.instance_rects().iter().map(|r| r.origin.y).collect();
+        ys.sort_by(|a, b| a.total_cmp(b));
+        ys.dedup_by(|a, b| (*a - *b).abs() < 1.5);
+        assert_eq!(ys.len(), 4, "四条文字基线组：{ys:?}");
+        let intra = ys[2] - ys[1];
+        let inter = ys[3] - ys[2];
+        assert!(
+            (intra - lh * 1.3).abs() < 1.0,
+            "行内折行绘制间距应 ≈1.3×lh，实得 {intra}"
+        );
+        assert!(
+            (inter - lh * 1.75).abs() < 1.0,
+            "行间绘制间距应 ≈1.75×lh，实得 {inter}"
+        );
+        // 行间分隔线（表头下线 + 第二行下细线）同样随 row_top 走。
+        let (_, rendered) = md.cached.as_ref().expect("应已排版");
+        let (idx, table) = rendered
+            .blocks
+            .iter()
+            .enumerate()
+            .find(|(_, b)| b.kind == BlockKind::Table)
+            .expect("应有表格");
+        let table_y = block_tops(rendered)[idx];
+        let mut grid_ys: Vec<f32> = rects
+            .instance_rects()
+            .iter()
+            .filter(|r| r.size.height <= 1.5)
+            .map(|r| r.origin.y)
+            .collect();
+        grid_ys.sort_by(|a, b| a.total_cmp(b));
+        assert_eq!(grid_ys.len(), 2, "两条分隔线：{grid_ys:?}");
+        assert!((grid_ys[0] - (table_y + table.row_top(1))).abs() < 0.01);
+        assert!((grid_ys[1] - (table_y + table.row_top(2))).abs() < 0.01);
+        assert!(
+            (table.row_top(2) - lh * 4.8).abs() < 0.01,
+            "折行行 + 下一行之后的行顶应 = 4.8×lh，实得 {}",
+            table.row_top(2)
+        );
+    }
+
+    /// SPEC-table-wrap-spacing：选区底色随行几何画在行盒上（y/高与行模型
+    /// `md.rows` 逐行一致，行间留白不着色）。
+    #[test]
+    fn table_wrapped_cells_selection_rects_follow_rows() {
+        let mut md =
+            Markdown::new("| 头 | 头 |\n| --- | --- |\n| 甲甲甲甲甲甲甲甲 | 乙 |\n| 丙 | 丁 |");
+        let mut texts = TextBatch::new();
+        let size = md.layout(Constraints::loose(Size::new(140.0, 900.0)), &mut texts);
+        let lh = texts.line_height_in(md.font_family, f32::from(md.base_px));
+        assert_eq!(md.rows.len(), 4);
+        md.select_all();
+        let mut rects = RectBatch::new();
+        md.paint(
+            Rect::from_xywh(0.0, 0.0, size.width, size.height),
+            &mut rects,
+            &mut texts,
+        );
+        let mut sel: Vec<Rect> = rects
+            .instance_rects()
+            .into_iter()
+            .filter(|r| (r.size.height - lh * 1.3).abs() < 0.01)
+            .collect();
+        sel.sort_by(|a, b| a.origin.y.total_cmp(&b.origin.y));
+        assert_eq!(sel.len(), md.rows.len(), "每行一条选区底色");
+        for (rect, row) in sel.iter().zip(&md.rows) {
+            assert!(
+                (rect.origin.y - row.top).abs() < 0.01,
+                "选区底色顶应随行模型 {}，实得 {}",
+                row.top,
+                rect.origin.y
+            );
+            assert!(
+                (rect.size.height - row.height).abs() < 0.01,
+                "选区底色高应 = 行盒高 {}，实得 {}",
+                row.height,
+                rect.size.height
+            );
+        }
+        // 行内折行座位连续；行间留白 = 上下内边距合计 0.45×lh。
+        assert!((md.rows[2].top - (md.rows[1].top + md.rows[1].height)).abs() < 0.01);
+        let gap = md.rows[3].top - (md.rows[2].top + md.rows[2].height);
+        assert!(
+            (gap - lh * 0.45).abs() < 0.01,
+            "行间留白应 = 0.45×lh，实得 {gap}"
+        );
+    }
+
+    /// SPEC-table-wrap-spacing：表块行区高（含行上下内边距）参与块走位与
+    /// 总高——折行表之后的段落顶与 layout 返回高随之正确。
+    #[test]
+    fn table_wrapped_block_height_feeds_following_block() {
+        let mut md = Markdown::new("| 头 | 头 |\n| --- | --- |\n| 甲甲甲甲甲甲甲甲 | 乙 |\n\n尾段");
+        let mut texts = TextBatch::new();
+        let size = md.layout(Constraints::loose(Size::new(140.0, 900.0)), &mut texts);
+        let lh = texts.line_height_in(md.font_family, f32::from(md.base_px));
+        // 表块：gap 0.5lh + 行区 4.8lh；尾段：gap 0.5lh + 1 行 lh。
+        let expect_tail_top = (0.5 + 4.8 + 0.5) * lh;
+        let tail = md.rows.last().expect("尾段行");
+        assert_eq!(tail.text, "尾段");
+        assert!(
+            (tail.top - expect_tail_top).abs() < 0.01,
+            "尾段顶应 = 5.8×lh，实得 {}",
+            tail.top
+        );
+        assert!(
+            (size.height - (expect_tail_top + lh)).abs() < 0.01,
+            "总高应 = 6.8×lh，实得 {}",
+            size.height
+        );
     }
 
     /// review（2026-12-08）：离窗清 hover——按钮不得永久粘在 hover 提亮态。

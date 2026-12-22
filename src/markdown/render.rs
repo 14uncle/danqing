@@ -8,7 +8,8 @@
 
 use crate::markdown::highlight::{TokenClass, highlight};
 use crate::markdown::parse::{Block, Document, Inline};
-use crate::text::break_runs;
+use crate::text::line_layout::break_runs_words;
+use crate::text::{RunLine, break_runs};
 
 /// 文本样式槽位：语义描述（字号倍率/粗斜/等宽/链接/代码 token 类），
 /// 颜色由调用方经 `Theme` 解析。
@@ -102,6 +103,9 @@ pub struct RenderBlock {
     pub table_cols: Vec<f32>,
     /// 表格各行首行下标（仅 Table 块非空）：组件按行画分隔线（行内可多行折行）。
     pub table_rows: Vec<u32>,
+    /// 表格每行上/下内边距（px；仅 Table 块非空，其它块 0）：行内折行紧、
+    /// 行间留白松（SPEC-table-wrap-spacing，2026-12-22）。
+    pub table_row_pad: f32,
     /// 代码块原文（仅 Code 块非空）：折行只动 lines，复制取这份**未折行**
     /// 原文（从 lines 拼回会被 wrap 点劈出假换行，2026-12-08 review 抓获）。
     pub code_text: String,
@@ -140,6 +144,7 @@ impl RenderBlock {
             lines,
             table_cols: Vec::new(),
             table_rows: Vec::new(),
+            table_row_pad: 0.0,
             code_text: String::new(),
             code_lang: String::new(),
             extra_before: 0.0,
@@ -157,6 +162,51 @@ impl RenderBlock {
     fn with_table_rows(mut self, table_rows: Vec<u32>) -> Self {
         self.table_rows = table_rows;
         self
+    }
+
+    /// 表格每行上下内边距（仅 Table 块用）。
+    fn with_table_row_pad(mut self, table_row_pad: f32) -> Self {
+        self.table_row_pad = table_row_pad;
+        self
+    }
+
+    /// 第 `idx` 条行盒顶（相对块行区顶，不含 `extra_before`；调用方保证
+    /// `idx < self.lines.len()`）。
+    ///
+    /// 非表格块按统一 `line_height` 线性排布；表格块每行 = 上内边距 +
+    /// 若干等高行盒 + 下内边距（SPEC-table-wrap-spacing）。
+    pub fn line_top(&self, idx: usize) -> f32 {
+        if self.table_rows.is_empty() {
+            return idx as f32 * self.line_height;
+        }
+        let row = self.table_row_of(idx);
+        idx as f32 * self.line_height + row as f32 * (self.table_row_pad * 2.0) + self.table_row_pad
+    }
+
+    /// 表格第 `row` 行行盒顶（该行上内边距之前；非表格块按线性行距退化）。
+    pub fn row_top(&self, row: usize) -> f32 {
+        if self.table_rows.is_empty() {
+            return row as f32 * self.line_height;
+        }
+        let start = self
+            .table_rows
+            .get(row)
+            .copied()
+            .unwrap_or(self.lines.len() as u32);
+        start as f32 * self.line_height + row as f32 * (self.table_row_pad * 2.0)
+    }
+
+    /// 行区总高（各行行盒 + 表格每行上下内边距；不含 `extra_before/after`）。
+    pub fn lines_height(&self) -> f32 {
+        self.lines.len() as f32 * self.line_height
+            + self.table_rows.len() as f32 * (self.table_row_pad * 2.0)
+    }
+
+    /// 第 `idx` 条行盒所属表格行（`table_rows` 为升序行首下标）。
+    fn table_row_of(&self, idx: usize) -> usize {
+        self.table_rows
+            .partition_point(|&start| start as usize <= idx)
+            .saturating_sub(1)
     }
 
     /// 代码块未折行原文（仅 Code 块用）。
@@ -545,16 +595,85 @@ fn render_blocks(
 
 /// 单元格左右内边距（表格行不再贴边，元宝形制）。
 const TABLE_PAD_X: f32 = 10.0;
-/// 表格行高倍率：行距拉开，多行单元格可呼吸。
-const TABLE_LINE_MUL: f32 = 1.75;
+/// 单元格内折行行盒倍率：行内紧（SPEC-table-wrap-spacing：1.3×行高）。
+const TABLE_LINE_MUL: f32 = 1.3;
+/// 表格每行上/下内边距倍率：行间松（1.3 + 0.225×2 = 1.75，单行行高与旧口径一致）。
+const TABLE_ROW_PAD_MUL: f32 = 0.225;
+/// 短列保底阈值倍率（× 字号）：自然宽不超过它的列在压缩时保持自然宽
+/// （SPEC-table-column-widths：约 5 个汉字宽）。
+const TABLE_COL_LOCK_MUL: f32 = 5.0;
+
+/// 表格列宽分配（内容宽，不含左右内边距；正常分支总量 = `avail`，空列/极端
+/// 窄窗（`avail < cols`）因 `.max(1.0)` 兜底可能略超）。
+///
+/// `natural` 为各列自然宽，`header` 为表头行自然宽，`avail = budget - gaps`。
+/// 富余（`Σnatural ≤ avail`）按自然宽比例铺满（空列 natural=0 保持 0，槽宽仍
+/// 有左右 padding，沿用旧行为）；压缩时分档保底（SPEC-table-column-widths）：
+/// 1. `Σsoft ≤ avail`：短列（`natural ≤ T`）保自然宽，余量按缺口 `natural - soft` 分；
+/// 2. `Σhard < avail < Σsoft`：表头宽保底，余量按 `soft - hard` 比例分；
+/// 3. `Σhard ≥ avail`：按表头宽等比缩放（极端窄窗，行宽不溢出优先；`avail < cols`
+///    时 `.max(1.0)` 可能令总量略超 `avail`，与旧实现同局限）。
+///
+/// 其中 `T = text_size × TABLE_COL_LOCK_MUL`、`hard = max(header, 1)`、
+/// `soft = max(hard, min(natural, T))`。
+fn allocate_table_cols(natural: &[f32], header: &[f32], avail: f32, text_size: f32) -> Vec<f32> {
+    let cols = natural.len();
+    debug_assert_eq!(cols, header.len(), "natural 与 header 列数必须一致");
+    let sum: f32 = natural.iter().sum();
+    if sum <= avail {
+        if sum <= 0.0 {
+            return natural.to_vec();
+        }
+        let extra = avail - sum;
+        return natural.iter().map(|w| w + extra * (w / sum)).collect();
+    }
+    let threshold = text_size * TABLE_COL_LOCK_MUL;
+    let hard: Vec<f32> = header.iter().map(|h| h.max(1.0)).collect();
+    let soft: Vec<f32> = (0..cols)
+        .map(|i| hard[i].max(natural[i].min(threshold)))
+        .collect();
+    let sum_soft: f32 = soft.iter().sum();
+    let sum_hard: f32 = hard.iter().sum();
+    if sum_soft <= avail {
+        let rem = avail - sum_soft;
+        let deficits: Vec<f32> = (0..cols).map(|i| (natural[i] - soft[i]).max(0.0)).collect();
+        let total: f32 = deficits.iter().sum();
+        if total > 0.0 {
+            (0..cols)
+                .map(|i| soft[i] + rem * (deficits[i] / total))
+                .collect()
+        } else {
+            // 防御：有限输入下 sum > sum_soft 必存在正缺口（仅 NaN/舍入兜底）。
+            soft
+        }
+    } else if sum_hard < avail {
+        let rem = avail - sum_hard;
+        let needs: Vec<f32> = (0..cols).map(|i| (soft[i] - hard[i]).max(0.0)).collect();
+        let total: f32 = needs.iter().sum();
+        if total > 0.0 {
+            (0..cols)
+                .map(|i| hard[i] + rem * (needs[i] / total))
+                .collect()
+        } else {
+            // 防御：有限输入下 sum_soft > sum_hard 必存在正 soft-hard。
+            hard
+        }
+    } else {
+        hard.iter()
+            .map(|h| (h * (avail / sum_hard)).max(1.0))
+            .collect()
+    }
+}
 
 /// 表格块排版：单元格行内解析 → 列宽自适应 → 单元格内折行 → 网格元数据。
 ///
 /// 单元格过行内解析（`**粗体**`/`*斜*`/`` `码` `` 随正文语义——裸标记不再
 /// 上屏，2026-12-07 条 6）；表头整格加粗为基底。列宽按内容自然宽分配：
-/// 富余时按比例铺满可用宽，不足时等比压缩并**在单元格内折行**（2026-12-08
-/// 条 3：旧的截断补 `...` 让整表变成省略号墙）。列槽界进 `table_cols`，
-/// 各表格行首行下标进 `table_rows`；网格线（仅横向）由组件绘制。
+/// 富余时按比例铺满可用宽；不足时按 [`allocate_table_cols`] 分档保底（表头/
+/// 短列不压碎，长列吸收压缩）并**在单元格内折行**（2026-12-08 条 3：旧的
+/// 截断补 `...` 让整表变成省略号墙）。列槽界进 `table_cols`，
+/// 各表格行首行下标进 `table_rows`，行上下内边距进 `table_row_pad`；
+/// 网格线（仅横向）由组件绘制。
 fn render_table(
     header: &[String],
     rows: &[Vec<String>],
@@ -587,6 +706,7 @@ fn render_table(
                 .collect(),
         );
     }
+    let header_w: Vec<f32> = cells[0].iter().map(|runs| runs_width(runs, ctx)).collect();
     let mut natural = vec![0.0f32; cols];
     for row in &cells {
         for (ci, runs) in row.iter().enumerate().take(cols) {
@@ -604,19 +724,7 @@ fn render_table(
     let sum: f32 = natural.iter().sum();
     let mut col_w = vec![0.0f32; cols];
     if max_width.is_finite() && sum > 0.0 && budget > gaps {
-        let avail = budget - gaps;
-        if sum <= avail {
-            // 富余按内容比例铺满（表格与正文同宽，参考元宝表格观感）。
-            let extra = avail - sum;
-            for (ci, w) in col_w.iter_mut().enumerate() {
-                *w = natural[ci] + extra * (natural[ci] / sum);
-            }
-        } else {
-            // 不足：等比压缩，单元格内折行承接（不再截断）。
-            for (ci, w) in col_w.iter_mut().enumerate() {
-                *w = (natural[ci] * (avail / sum)).max(1.0);
-            }
-        }
+        col_w = allocate_table_cols(&natural, &header_w, budget - gaps, metrics.text_size);
     } else {
         // ∞ 宽 / 极窄：按自然宽，不做无意义的放大。
         for (ci, w) in col_w.iter_mut().enumerate() {
@@ -638,11 +746,12 @@ fn render_table(
     for row in &cells {
         let mut cell_lines = Vec::new();
         for ci in 0..cols {
-            cell_lines.push(wrap_runs(&row[ci], 0.0, col_w[ci].max(1.0), ctx));
+            cell_lines.push(wrap_cell(&row[ci], col_w[ci].max(1.0), ctx));
         }
         wrapped.push(cell_lines);
     }
     let line_height = metrics.line_height * TABLE_LINE_MUL;
+    let row_pad = metrics.line_height * TABLE_ROW_PAD_MUL;
     let mut lines = Vec::new();
     let mut table_rows = Vec::new();
     for row in &wrapped {
@@ -696,6 +805,7 @@ fn render_table(
     )
     .with_table_cols(table_cols)
     .with_table_rows(table_rows)
+    .with_table_row_pad(row_pad)
 }
 
 /// 行内序列 → 排版行：摊平样式段、按可用宽换行、回填段文本。
@@ -725,12 +835,34 @@ fn wrap_runs(
             width: 0.0,
         }];
     }
-    let concat: String = runs.iter().map(|(_, t)| t.as_str()).collect();
     let refs: Vec<(usize, &str)> = runs.iter().map(|(s, t)| (*s, t.as_str())).collect();
     let styles = ctx.styles.clone();
     let raw = break_runs(&refs, (max_width - indent).max(0.0), &mut |ch, s| {
         (ctx.measure)(ch, styles[s])
     });
+    render_lines_from(raw, runs)
+}
+
+/// 表格单元格换行：词块优先（SPEC-table-column-widths），不拆日期/金额/数字串；
+/// 映射口径与 [`wrap_runs`] 一致（仅影响表格，非表格块仍走 `wrap_runs`）。
+fn wrap_cell(runs: &[(usize, String)], max_width: f32, ctx: &mut Ctx) -> Vec<RenderLine> {
+    if runs.is_empty() {
+        return vec![RenderLine {
+            spans: Vec::new(),
+            width: 0.0,
+        }];
+    }
+    let refs: Vec<(usize, &str)> = runs.iter().map(|(s, t)| (*s, t.as_str())).collect();
+    let styles = ctx.styles.clone();
+    let raw = break_runs_words(&refs, max_width.max(0.0), &mut |ch, s| {
+        (ctx.measure)(ch, styles[s])
+    });
+    render_lines_from(raw, runs)
+}
+
+/// `RunLine` → `RenderLine`：按全局字符区间切回段文本（`wrap_runs`/`wrap_cell` 共用）。
+fn render_lines_from(raw: Vec<RunLine>, runs: &[(usize, String)]) -> Vec<RenderLine> {
+    let concat: String = runs.iter().map(|(_, t)| t.as_str()).collect();
     let offsets = char_offsets(&concat);
     raw.into_iter()
         .map(|line| RenderLine {
@@ -1072,6 +1204,251 @@ mod tests {
         assert!(style_of(&out, &table.lines[0].spans[1]).bold);
         // 每个表格行都记录首行下标。
         assert_eq!(table.table_rows, vec![0, 1]);
+    }
+
+    #[test]
+    fn table_single_line_rows_keep_pitch_and_height() {
+        // SPEC-table-wrap-spacing：单行行高 = 1.3 + 0.225×2 = 1.75（与旧 1.75× 精确一致）。
+        let doc = parse_markdown("| 甲 | 乙 |\n| --- | --- |\n| 1 | 2 |");
+        let out = render_markdown(&doc, metrics(), 400.0, &mut fixed);
+        let table = out
+            .blocks
+            .iter()
+            .find(|b| b.kind == BlockKind::Table)
+            .unwrap();
+        let lh = metrics().line_height;
+        assert!((table.table_row_pad - lh * 0.225).abs() < 0.01);
+        assert!((table.line_height - lh * 1.3).abs() < 0.01);
+        assert!((table.lines_height() - 2.0 * lh * 1.75).abs() < 0.01);
+        assert!((table.line_top(0) - lh * 0.225).abs() < 0.01);
+        assert!((table.line_top(1) - table.line_top(0) - lh * 1.75).abs() < 0.01);
+        assert!((table.row_top(1) - lh * 1.75).abs() < 0.01);
+    }
+
+    #[test]
+    fn table_wrapped_lines_tighten_inside_rows() {
+        // 行内折行 = 1.3×行高；行间（含行上下内边距）= 1.75×行高。
+        let doc = parse_markdown("| 头 | 头 |\n| --- | --- |\n| 甲甲甲甲甲甲甲甲 | 乙 |");
+        let out = render_markdown(&doc, metrics(), 104.0, &mut fixed);
+        let table = out
+            .blocks
+            .iter()
+            .find(|b| b.kind == BlockKind::Table)
+            .unwrap();
+        assert_eq!(table.lines.len(), 3, "表头 1 行 + 正文折 2 行");
+        assert_eq!(table.table_rows, vec![0, 1]);
+        let lh = metrics().line_height;
+        // 块行区高 = 3×1.3 + 2 行×0.45 = 4.8×lh。
+        assert!((table.lines_height() - 4.8 * lh).abs() < 0.01);
+        assert!((table.line_top(2) - table.line_top(1) - lh * 1.3).abs() < 0.01);
+        assert!((table.line_top(1) - table.line_top(0) - lh * 1.75).abs() < 0.01);
+        assert!((table.row_top(1) - lh * 1.75).abs() < 0.01);
+    }
+
+    #[test]
+    fn non_table_blocks_keep_uniform_line_pitch() {
+        let doc = parse_markdown("第一行  \n第二行");
+        let out = render_markdown(&doc, metrics(), 400.0, &mut fixed);
+        let block = &out.blocks[0];
+        assert_eq!(block.lines.len(), 2);
+        assert_eq!(block.table_row_pad, 0.0);
+        assert_eq!(block.line_top(0), 0.0);
+        assert!((block.line_top(1) - block.line_height).abs() < 0.01);
+        assert!((block.lines_height() - 2.0 * block.line_height).abs() < 0.01);
+    }
+
+    #[test]
+    fn allocate_table_cols_fill_when_spacious() {
+        let w = allocate_table_cols(&[100.0, 200.0], &[20.0, 20.0], 600.0, 10.0);
+        assert!((w[0] - 200.0).abs() < 0.01, "富余按自然宽比例铺满：{w:?}");
+        assert!((w[1] - 400.0).abs() < 0.01, "富余按自然宽比例铺满：{w:?}");
+    }
+
+    #[test]
+    fn allocate_table_cols_protects_short_columns() {
+        // 7 列示例（fixed 10px/字符，T = 10×5 = 50）：短列 数量20/实付50/状态40 保自然宽。
+        let natural = [160.0, 100.0, 300.0, 20.0, 50.0, 40.0, 400.0];
+        let header = [20.0; 7];
+        let w = allocate_table_cols(&natural, &header, 460.0, 10.0);
+        let total: f32 = w.iter().sum();
+        assert!((total - 460.0).abs() < 0.01, "Σ列宽 = avail：{w:?}");
+        assert!((w[3] - 20.0).abs() < 0.01, "数量短列保自然宽：{w:?}");
+        assert!((w[4] - 50.0).abs() < 0.01, "实付短列保自然宽：{w:?}");
+        assert!((w[5] - 40.0).abs() < 0.01, "状态短列保自然宽：{w:?}");
+        for i in [0usize, 1, 2, 6] {
+            assert!(w[i] >= 50.0 - 0.01, "长列不低于阈值 T：{w:?}");
+            assert!(w[i] >= header[i] - 0.01, "列不低于表头宽：{w:?}");
+        }
+        assert!(w[6] > w[0] && w[0] > 50.0, "长列按缺口分余量：{w:?}");
+    }
+
+    #[test]
+    fn allocate_table_cols_two_tier_fallback() {
+        // Σsoft(310) > avail(200) > Σhard(140)：表头保底，余量按 soft-hard 比例。
+        let natural = [160.0, 100.0, 300.0, 20.0, 50.0, 40.0, 400.0];
+        let header = [20.0; 7];
+        let soft = [50.0, 50.0, 50.0, 20.0, 50.0, 40.0, 50.0];
+        let w = allocate_table_cols(&natural, &header, 200.0, 10.0);
+        let total: f32 = w.iter().sum();
+        assert!((total - 200.0).abs() < 0.01, "Σ列宽 = avail：{w:?}");
+        for (i, wi) in w.iter().enumerate() {
+            assert!(*wi >= header[i] - 0.01, "列 {i} 不低于表头宽：{w:?}");
+            assert!(*wi <= soft[i] + 0.01, "两档兜底不超过 soft：{w:?}");
+        }
+        assert!((w[3] - 20.0).abs() < 0.01, "无缺口列保持表头宽：{w:?}");
+    }
+
+    #[test]
+    fn allocate_table_cols_extreme_narrow_scales_hard() {
+        // 非均匀表头 Σhard(120) > avail(60)：按 hard 等比缩放得 [5,10,15,5,10,5,10]，
+        // 与「等分 avail/cols」区分（后者全为 8.57）。
+        let natural = [160.0, 100.0, 300.0, 20.0, 50.0, 40.0, 400.0];
+        let header = [10.0, 20.0, 30.0, 10.0, 20.0, 10.0, 20.0];
+        let w = allocate_table_cols(&natural, &header, 60.0, 10.0);
+        let expect = [5.0, 10.0, 15.0, 5.0, 10.0, 5.0, 10.0];
+        for (i, wi) in w.iter().enumerate() {
+            assert!((wi - expect[i]).abs() < 0.01, "极端分支按 hard 等比：{w:?}");
+        }
+        let total: f32 = w.iter().sum();
+        assert!((total - 60.0).abs() < 0.01, "Σ列宽 = avail：{w:?}");
+        // 极小 avail：.max(1.0) 兜底，每列 ≥1（此时总量允许略超 avail）。
+        let w = allocate_table_cols(&[10.0, 10.0], &[10.0, 10.0], 1.5, 10.0);
+        assert!(w.iter().all(|wi| *wi >= 1.0), "列宽不得 <1：{w:?}");
+    }
+
+    #[test]
+    fn table_short_columns_keep_natural_width() {
+        // 端到端：7 列表在 600 宽下短列不压缩，表头/状态/实付各自单行。
+        let src = "| 日期 | 店铺 | 商品 | 数量 | 实付 | 状态 | 来源 |\n\
+| --- | --- | --- | --- | --- | --- | --- |\n\
+| 2026-12-19 08:23 | 中山宝纪脆皖鱼经营部 | 甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲 | 1 | 40.35 | 等待收货 | aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa |";
+        let doc = parse_markdown(src);
+        let out = render_markdown(&doc, metrics(), 600.0, &mut fixed);
+        let table = out
+            .blocks
+            .iter()
+            .find(|b| b.kind == BlockKind::Table)
+            .unwrap();
+        let width = table.lines[0].width;
+        assert!((width - 600.0).abs() < 0.01, "表格铺满可用宽：{width}");
+        assert!(
+            table.lines.iter().all(|l| l.width <= 600.0 + 0.01),
+            "正文各行也不得超预算"
+        );
+        // 列槽宽（含左右 pad 20）：数量 40、实付 70、状态 60。
+        let slot =
+            |i: usize| table.table_cols[i] - if i == 0 { 0.0 } else { table.table_cols[i - 1] };
+        assert!(
+            (slot(3) - 40.0).abs() < 0.01,
+            "数量列槽宽含 pad：{}",
+            slot(3)
+        );
+        assert!(
+            (slot(4) - 70.0).abs() < 0.01,
+            "实付列槽宽含 pad：{}",
+            slot(4)
+        );
+        assert!(
+            (slot(5) - 60.0).abs() < 0.01,
+            "状态列槽宽含 pad：{}",
+            slot(5)
+        );
+        let joined = |line: &RenderLine| -> String {
+            line.spans
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>()
+                .concat()
+        };
+        let all = table.lines.iter().map(joined).collect::<Vec<_>>();
+        assert!(
+            all.iter().any(|t| t == "日期店铺商品数量实付状态来源"),
+            "表头应各自单行：{all:?}"
+        );
+        assert!(
+            all.iter()
+                .any(|t| t.contains("40.35") && t.contains("等待收货")),
+            "实付/状态应同处一行且完整：{all:?}"
+        );
+    }
+
+    #[test]
+    fn table_cells_wrap_words_at_boundaries() {
+        // 日期列宽 110（fixed 10px/字符）+ 前缀 "订"：逐字符贪心会把首行塞成
+        // 「订 2026-12-1」，词块换行应拆成 订 / 2026-12-19 / 08:23。
+        let src = "| 日期 | 值 |\n| --- | --- |\n| 订 2026-12-19 08:23 |  |";
+        let doc = parse_markdown(src);
+        let out = render_markdown(&doc, metrics(), 160.0, &mut fixed);
+        let table = out
+            .blocks
+            .iter()
+            .find(|b| b.kind == BlockKind::Table)
+            .unwrap();
+        let joined: Vec<String> = table
+            .lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.text.as_str()).collect::<String>())
+            .collect();
+        assert_eq!(
+            joined,
+            vec!["日期值", "订", "2026-12-19", "08:23"],
+            "日期词块应在空格处断行、断点空白不入行首/行尾：{joined:?}"
+        );
+
+        // 金额列宽 85："¥401.35" 整块换行，不拆数字。
+        let src = "| 项 | 值 |\n| --- | --- |\n| AB ¥401.35 |  |";
+        let doc = parse_markdown(src);
+        let out = render_markdown(&doc, metrics(), 135.0, &mut fixed);
+        let table = out
+            .blocks
+            .iter()
+            .find(|b| b.kind == BlockKind::Table)
+            .unwrap();
+        let joined: Vec<String> = table
+            .lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.text.as_str()).collect::<String>())
+            .collect();
+        assert_eq!(
+            joined,
+            vec!["项值", "AB", "¥401.35"],
+            "金额词块应整块换行：{joined:?}"
+        );
+        assert!(
+            table.lines.iter().all(|l| l.width <= 135.0 + 0.01),
+            "行宽不得超预算"
+        );
+    }
+
+    /// 端到端混合样式：词块跨粗体段折行后 `RenderSpan` 文本与样式不丢不错位。
+    #[test]
+    fn table_cells_wrap_mixed_style_token_keeps_style() {
+        let src = "| 项 | 值 |\n| --- | --- |\n| **2026**-12-19 订单 |  |";
+        let doc = parse_markdown(src);
+        let out = render_markdown(&doc, metrics(), 160.0, &mut fixed);
+        let table = out
+            .blocks
+            .iter()
+            .find(|b| b.kind == BlockKind::Table)
+            .unwrap();
+        let joined: Vec<String> = table
+            .lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.text.as_str()).collect::<String>())
+            .collect();
+        assert_eq!(joined, vec!["项值", "2026-12-19", "订单"]);
+        let line = table
+            .lines
+            .iter()
+            .find(|l| l.spans.iter().map(|s| s.text.as_str()).collect::<String>() == "2026-12-19")
+            .expect("日期行");
+        let parts: Vec<(&str, bool)> = line
+            .spans
+            .iter()
+            .filter(|s| !s.text.is_empty())
+            .map(|s| (s.text.as_str(), style_of(&out, s).bold))
+            .collect();
+        assert_eq!(parts, vec![("2026", true), ("-12-19", false)]);
     }
 
     #[test]

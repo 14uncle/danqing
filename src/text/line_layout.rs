@@ -100,14 +100,30 @@ fn kinsoku_break_index<T>(
     width_at: impl Fn(&T) -> f32,
     max_width: f32,
 ) -> usize {
+    kinsoku_keep_index(
+        line, next, next_width, &char_at, &char_at, width_at, max_width,
+    )
+}
+
+/// 禁则断点选择（单位版）：`first_at`/`last_at` 分别取单位首/末字符——词块单位
+/// 首末不同，逐字符调用方二者传同一个访问器（[`kinsoku_break_index`] 即此包装）。
+fn kinsoku_keep_index<T>(
+    line: &[T],
+    next: char,
+    next_width: f32,
+    first_at: impl Fn(&T) -> char,
+    last_at: impl Fn(&T) -> char,
+    width_at: impl Fn(&T) -> f32,
+    max_width: f32,
+) -> usize {
     let n = line.len();
     for k in (1..=n).rev() {
         let pushed_width: f32 = next_width + line[k..].iter().map(&width_at).sum::<f32>();
         if pushed_width > max_width {
             return n;
         }
-        let first_new = if k < n { char_at(&line[k]) } else { next };
-        let last_old = char_at(&line[k - 1]);
+        let first_new = if k < n { first_at(&line[k]) } else { next };
+        let last_old = last_at(&line[k - 1]);
         if !cannot_start_line(first_new) && !cannot_end_line(last_old) {
             return k;
         }
@@ -234,6 +250,196 @@ struct RunPiece {
     style: usize,
     /// 段像素宽。
     width: f32,
+}
+
+/// 词块内字符（[`break_runs_words`]）：ASCII 可见字符与常见货币/乘号连续成块——
+/// 日期 `2026-12-19`、时间 `08:23`、金额 `¥401.35`、数字串 `10ml×10` 不被腰斩。
+/// 开括号 `( [ {` 不并块：单独成单位，交禁则追出，避免 `iPhone(` 收行。
+fn is_word_char(ch: char) -> bool {
+    (ch.is_ascii_graphic() && !matches!(ch, '(' | '[' | '{')) || matches!(ch, '¥' | '￥' | '×')
+}
+
+/// 空白单位（断行处丢弃：不落行首/行尾）。
+fn is_space_unit(unit: &WordUnit) -> bool {
+    !unit.hard_break && !unit.chars.is_empty() && unit.chars.iter().all(|p| p.ch.is_whitespace())
+}
+
+/// 词块单位（[`break_runs_words`] 内部）：一段尽量不拆的字符。
+struct WordUnit {
+    /// 单位内字符（保留各自全局序/样式/宽）。
+    chars: Vec<RunPiece>,
+    /// 单位总宽。
+    width: f32,
+    /// 硬换行标记（`\n`）。
+    hard_break: bool,
+}
+
+/// 词块感知的多样式换行（SPEC-table-column-widths；表格单元格专用）。
+///
+/// 与 [`break_runs`] 的区别：ASCII 可见字符（开括号除外，含词内连接符）连续成
+/// 词块尽量整块换行，空白/中文逐字可断；单个词块超 `max_width` 时拆回逐字符
+/// 贪心；禁则经 [`kinsoku_keep_index`] 单位级复用（与 `break_runs` 同口径）。
+/// 断行处空白丢弃（不落行首/行尾）。其余口径同 `break_runs`：`\n` 硬断计序、
+/// 单字符超宽独占、`max_width <= 0.0` 不换行仅分段。
+pub(crate) fn break_runs_words(
+    runs: &[(usize, &str)],
+    max_width: f32,
+    measure: &mut dyn FnMut(char, usize) -> f32,
+) -> Vec<RunLine> {
+    if runs.is_empty() {
+        return vec![RunLine {
+            spans: Vec::new(),
+            width: 0.0,
+        }];
+    }
+    let wrap = max_width > 0.0;
+    // 1. 切单位：ASCII 可见串成词块；空白/中文/其它符号每字符一块；\n 硬断。
+    let mut units: Vec<WordUnit> = Vec::new();
+    let mut gi = 0usize;
+    let mut word_chars: Vec<RunPiece> = Vec::new();
+    let mut word_w = 0.0f32;
+    let push_word = |units: &mut Vec<WordUnit>, chars: &mut Vec<RunPiece>, width: &mut f32| {
+        if !chars.is_empty() {
+            units.push(WordUnit {
+                chars: std::mem::take(chars),
+                width: *width,
+                hard_break: false,
+            });
+            *width = 0.0;
+        }
+    };
+    for &(style, text) in runs {
+        for ch in text.chars() {
+            if ch == '\n' {
+                push_word(&mut units, &mut word_chars, &mut word_w);
+                units.push(WordUnit {
+                    chars: Vec::new(),
+                    width: 0.0,
+                    hard_break: true,
+                });
+                gi += 1;
+                continue;
+            }
+            let w = measure(ch, style);
+            let piece = RunPiece {
+                gi,
+                ch,
+                style,
+                width: w,
+            };
+            if is_word_char(ch) {
+                word_chars.push(piece);
+                word_w += w;
+            } else {
+                push_word(&mut units, &mut word_chars, &mut word_w);
+                units.push(WordUnit {
+                    chars: vec![piece],
+                    width: w,
+                    hard_break: false,
+                });
+            }
+            gi += 1;
+        }
+    }
+    push_word(&mut units, &mut word_chars, &mut word_w);
+
+    // 2. 超宽词块拆回逐字符单位（回退贪心 + 禁则，保证行长 ≤ 列宽）。
+    let mut pieces: Vec<WordUnit> = Vec::new();
+    for unit in units {
+        if wrap && !unit.hard_break && unit.width > max_width && unit.chars.len() > 1 {
+            for p in unit.chars {
+                pieces.push(WordUnit {
+                    width: p.width,
+                    chars: vec![p],
+                    hard_break: false,
+                });
+            }
+        } else {
+            pieces.push(unit);
+        }
+    }
+
+    // 3. 逐单位贪心打包；放不下时按单位级禁则追出（ kinsoku_keep_index）；断行处空白丢弃。
+    let flatten_units = |units: &[WordUnit]| -> Vec<RunPiece> {
+        units
+            .iter()
+            .flat_map(|u| {
+                u.chars.iter().map(|p| RunPiece {
+                    gi: p.gi,
+                    ch: p.ch,
+                    style: p.style,
+                    width: p.width,
+                })
+            })
+            .collect()
+    };
+    let mut lines: Vec<RunLine> = Vec::new();
+    let mut cur: Vec<WordUnit> = Vec::new();
+    let mut cur_w = 0.0f32;
+    let mut ends_with_newline = false;
+    for unit in pieces {
+        if unit.hard_break {
+            lines.push(RunLine {
+                spans: line_spans(&flatten_units(&cur)),
+                width: cur_w,
+            });
+            cur.clear();
+            cur_w = 0.0;
+            ends_with_newline = true;
+            continue;
+        }
+        ends_with_newline = false;
+        if !wrap || cur.is_empty() || cur_w + unit.width <= max_width {
+            cur_w += unit.width;
+            cur.push(unit);
+            continue;
+        }
+        if is_space_unit(&unit) {
+            // 断行处的空白不落行首：当前行收尾，空格丢弃。
+            lines.push(RunLine {
+                spans: line_spans(&flatten_units(&cur)),
+                width: cur_w,
+            });
+            cur.clear();
+            cur_w = 0.0;
+            continue;
+        }
+        let keep = kinsoku_keep_index(
+            &cur,
+            unit.chars[0].ch,
+            unit.width,
+            |u: &WordUnit| u.chars[0].ch,
+            |u: &WordUnit| u.chars.last().map(|p| p.ch).unwrap_or('\0'),
+            |u: &WordUnit| u.width,
+            max_width,
+        );
+        let mut rest = cur.split_off(keep);
+        // 行尾空白不保留（旧行至少留一个单位）。
+        while rest.first().is_some_and(is_space_unit) {
+            rest.remove(0);
+        }
+        let mut old = cur;
+        let mut old_w: f32 = old.iter().map(|u| u.width).sum();
+        while old.len() > 1 && old.last().is_some_and(is_space_unit) {
+            if let Some(trimmed) = old.pop() {
+                old_w -= trimmed.width;
+            }
+        }
+        lines.push(RunLine {
+            spans: line_spans(&flatten_units(&old)),
+            width: old_w,
+        });
+        rest.push(unit);
+        cur_w = rest.iter().map(|u| u.width).sum();
+        cur = rest;
+    }
+    if !cur.is_empty() || lines.is_empty() || ends_with_newline {
+        lines.push(RunLine {
+            spans: line_spans(&flatten_units(&cur)),
+            width: cur_w,
+        });
+    }
+    lines
 }
 
 /// 把一行缓冲按样式合并切段：相邻同样式并入同一段，返回 [`RunSpan`] 序列。
@@ -803,5 +1009,221 @@ mod tests {
                 }
             }
         }
+    }
+
+    // ---- 词块换行（SPEC-table-column-widths-2026-12-22，表格单元格专用） ----
+
+    /// 按 RunSpan 区间把每行还原成字符串。
+    fn runs_line_texts(runs: &[(usize, &str)], lines: &[RunLine]) -> Vec<String> {
+        let chars: Vec<char> = runs.iter().flat_map(|(_, t)| t.chars()).collect();
+        lines
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .flat_map(|s| chars[s.start..s.end].iter().copied())
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// 日期/金额这类无空格词块在列宽放得下时整块不拆（断在空格，断点空白丢弃）。
+    #[test]
+    fn words_keep_date_and_amount_whole() {
+        let date = [(0usize, "2026-12-19 08:23")];
+        let lines = break_runs_words(&date, 110.0, &mut fixed_width_runs);
+        assert_eq!(
+            runs_line_texts(&date, &lines),
+            vec!["2026-12-19", "08:23"],
+            "日期应在空格处断行且空格不落行尾：{:?}",
+            runs_line_texts(&date, &lines)
+        );
+        assert!(lines.iter().all(|l| l.width <= 110.0 + 0.01));
+        // 空格本身放不下：不得出现在次行行首。
+        let lines = break_runs_words(&date, 100.0, &mut fixed_width_runs);
+        assert_eq!(runs_line_texts(&date, &lines), vec!["2026-12-19", "08:23"]);
+        assert!(lines[1].spans[0].start == 11, "行首不保留空格字符");
+
+        let pay = [(0usize, "AB ¥401.35")];
+        let lines = break_runs_words(&pay, 85.0, &mut fixed_width_runs);
+        assert_eq!(
+            runs_line_texts(&pay, &lines),
+            vec!["AB", "¥401.35"],
+            "金额词块不得被拆：{:?}",
+            runs_line_texts(&pay, &lines)
+        );
+        assert!(lines.iter().all(|l| l.width <= 85.0 + 0.01));
+    }
+
+    /// `×`/`￥` 同样并入词块：前缀词把整块推向次行，不被逐字符拆开。
+    #[test]
+    fn words_keep_multiplication_and_yen_tokens() {
+        let runs = [(0usize, "A 10ml×10支")];
+        let lines = break_runs_words(&runs, 85.0, &mut fixed_width_runs);
+        assert_eq!(
+            runs_line_texts(&runs, &lines),
+            vec!["A", "10ml×10支"],
+            "10ml×10 应整块不断：{:?}",
+            runs_line_texts(&runs, &lines)
+        );
+        let runs = [(0usize, "A ￥401")];
+        let lines = break_runs_words(&runs, 55.0, &mut fixed_width_runs);
+        assert_eq!(
+            runs_line_texts(&runs, &lines),
+            vec!["A", "￥401"],
+            "全角 ￥ 同样并入词块：{:?}",
+            runs_line_texts(&runs, &lines)
+        );
+    }
+
+    /// 开括号不并词块：放不下时整块追出到次行行首（禁则不被 `iPhone(` 绕过）。
+    #[test]
+    fn words_opening_bracket_is_not_glued_to_word() {
+        let runs = [(0usize, "iPhone(已发货)")];
+        let lines = break_runs_words(&runs, 75.0, &mut fixed_width_runs);
+        assert_eq!(
+            runs_line_texts(&runs, &lines),
+            vec!["iPhone", "(已发货)"],
+            "开括号不得收行：{:?}",
+            runs_line_texts(&runs, &lines)
+        );
+        assert!(lines.iter().all(|l| l.width <= 75.0 + 0.01));
+    }
+
+    /// 换行/空输入/尾行占位/非正宽与 `break_runs` 同口径（`\n` 计序不占宽）。
+    #[test]
+    fn words_newline_empty_and_non_positive_width() {
+        let runs = [(0usize, "ab\ncd")];
+        let lines = break_runs_words(&runs, 100.0, &mut fixed_width_runs);
+        assert_eq!(runs_line_texts(&runs, &lines), vec!["ab", "cd"]);
+        assert_eq!(
+            lines[1].spans[0],
+            RunSpan {
+                start: 3,
+                end: 5,
+                style: 0,
+                width: 20.0
+            },
+            "换行符计序占一位"
+        );
+        let runs = [(0usize, "ab\n")];
+        let lines = break_runs_words(&runs, 100.0, &mut fixed_width_runs);
+        assert_eq!(runs_line_texts(&runs, &lines), vec!["ab", ""]);
+        let lines = break_runs_words(&[], 100.0, &mut fixed_width_runs);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].spans.is_empty());
+        let runs = [(0usize, "2026-12-19 08:23")];
+        let lines = break_runs_words(&runs, 0.0, &mut fixed_width_runs);
+        assert_eq!(runs_line_texts(&runs, &lines), vec!["2026-12-19 08:23"]);
+    }
+
+    /// 纯中文/换行输入下 `break_runs_words` 与 `break_runs` 区间与宽度逐值一致。
+    #[test]
+    fn words_match_break_runs_on_cjk_and_newlines() {
+        for (text, max) in [
+            ("一二三。", 30.0),
+            ("一二（三）", 30.0),
+            ("一二）」三", 30.0),
+            ("一。二", 10.0),
+            ("一二三……", 30.0),
+            ("甲\n乙", 30.0),
+            ("甲\n\n", 30.0),
+            ("\n", 30.0),
+        ] {
+            let runs = [(0usize, text)];
+            let expected = break_runs(&runs, max, &mut fixed_width_runs);
+            let got = break_runs_words(&runs, max, &mut fixed_width_runs);
+            assert_eq!(got.len(), expected.len(), "文本：{text:?}");
+            for (g, e) in got.iter().zip(&expected) {
+                assert_eq!(g.width, e.width, "宽度不一致：{text:?}");
+                let g_range = (
+                    g.spans.first().map(|s| s.start),
+                    g.spans.last().map(|s| s.end),
+                );
+                let e_range = (
+                    e.spans.first().map(|s| s.start),
+                    e.spans.last().map(|s| s.end),
+                );
+                assert_eq!(g_range, e_range, "区间不一致：{text:?}");
+            }
+        }
+    }
+
+    /// 单个词块超列宽时回退逐字符断：行宽不越界、不丢字。
+    #[test]
+    fn words_fallback_breaks_oversized_token() {
+        let url = "local-cfc74686d9e2073d";
+        let runs = [(0usize, url)];
+        let lines = break_runs_words(&runs, 85.0, &mut fixed_width_runs);
+        assert!(lines.len() >= 3, "22 字符宽 220 在 85 列宽下应折多行");
+        assert!(
+            lines.iter().all(|l| l.width <= 85.0 + 0.01),
+            "行长不得超列宽：{:?}",
+            lines.iter().map(|l| l.width).collect::<Vec<_>>()
+        );
+        assert_eq!(runs_line_texts(&runs, &lines).concat(), url);
+    }
+
+    /// 单位级禁则追出与既有 break_runs 同口径（收尾标点不起行、开括号不收行）。
+    #[test]
+    fn words_kinsoku_units_push_out() {
+        let t1 = [(0usize, "一二三。")];
+        let lines = break_runs_words(&t1, 30.0, &mut fixed_width_runs);
+        assert_eq!(
+            runs_line_texts(&t1, &lines),
+            vec!["一二", "三。"],
+            "收尾标点不得起行"
+        );
+        let t2 = [(0usize, "一二（三）")];
+        let lines = break_runs_words(&t2, 30.0, &mut fixed_width_runs);
+        assert_eq!(
+            runs_line_texts(&t2, &lines),
+            vec!["一二", "（三）"],
+            "开括号不得收行"
+        );
+        // ASCII 标点样本与 break_runs 同口径（超宽词块拆回逐字符后走禁则）。
+        for (text, max, expect) in [
+            ("abc,", 30.0, vec!["ab", "c,"]),
+            ("ab(c", 30.0, vec!["ab", "(c"]),
+        ] {
+            let runs = [(0usize, text)];
+            let lines = break_runs_words(&runs, max, &mut fixed_width_runs);
+            assert_eq!(runs_line_texts(&runs, &lines), expect, "文本：{text:?}");
+        }
+    }
+
+    /// 词块跨样式段时整块不拆，样式随字符保留、相邻同样式合并；断点空格丢弃。
+    #[test]
+    fn words_keep_mixed_style_token() {
+        let runs = [(0usize, "2026"), (1, "-12-19 订单")];
+        let lines = break_runs_words(&runs, 110.0, &mut fixed_width_runs);
+        assert_eq!(runs_line_texts(&runs, &lines), vec!["2026-12-19", "订单"]);
+        assert_eq!(
+            lines[0].spans,
+            vec![
+                RunSpan {
+                    start: 0,
+                    end: 4,
+                    style: 0,
+                    width: 40.0
+                },
+                RunSpan {
+                    start: 4,
+                    end: 10,
+                    style: 1,
+                    width: 60.0
+                },
+            ]
+        );
+        assert_eq!(lines[0].width, 100.0);
+        assert_eq!(
+            lines[1].spans,
+            vec![RunSpan {
+                start: 11,
+                end: 13,
+                style: 1,
+                width: 20.0
+            }]
+        );
     }
 }
